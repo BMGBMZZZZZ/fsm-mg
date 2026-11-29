@@ -1,0 +1,568 @@
+{
+  "schemaVersion": 1,
+  "ruleTableVersion": "1.2",
+  "cases": [
+    {
+      "name": "grid-loss-bridge",
+      "input": "examples/grid-loss-bridge.json",
+      "status": "completed",
+      "interpretersMatch": true,
+      "throughMin": 15,
+      "finalMode": "I",
+      "intervals": 6,
+      "committedTransitions": 7,
+      "modeChanges": [
+        {
+          "timeMin": 4,
+          "rule": "M01",
+          "from": "G",
+          "to": "I"
+        }
+      ],
+      "servedMWh": 0.3,
+      "physicalENSMWh": 0,
+      "networkCompliance": "unverified"
+    },
+    {
+      "name": "ems-day",
+      "input": "examples/ems-day.json",
+      "status": "completed",
+      "interpretersMatch": true,
+      "throughMin": 1440,
+      "finalMode": "G",
+      "intervals": 105,
+      "committedTransitions": 15,
+      "modeChanges": [
+        {
+          "timeMin": 4,
+          "rule": "M01",
+          "from": "G",
+          "to": "I"
+        },
+        {
+          "timeMin": 20.5,
+          "rule": "M04",
+          "from": "I",
+          "to": "G"
+        }
+      ],
+      "servedMWh": 28.805500000000013,
+      "physicalENSMWh": 0,
+      "networkCompliance": "unverified"
+    },
+    {
+      "name": "blackstart",
+      "input": "examples/blackstart.json",
+      "status": "completed",
+      "interpretersMatch": true,
+      "throughMin": 12,
+      "finalMode": "G",
+      "intervals": 10,
+      "committedTransitions": 11,
+      "modeChanges": [
+        {
+          "timeMin": 1,
+          "rule": "M03",
+          "from": "G",
+          "to": "D"
+        },
+        {
+          "timeMin": 2,
+          "rule": "M07",
+          "from": "D",
+          "to": "B"
+        },
+        {
+          "timeMin": 5.5,
+          "rule": "M08",
+          "from": "B",
+          "to": "I"
+        },
+        {
+          "timeMin": 11,
+          "rule": "M04",
+          "from": "I",
+          "to": "G"
+        }
+      ],
+      "servedMWh": 0.03166666666666667,
+      "physicalENSMWh": 0.008333333333333333,
+      "networkCompliance": "unverified"
+    }
+  ],
+  "totals": {
+    "observed": 18,
+    "unobserved": 18,
+    "disabled": 3
+  },
+  "ruleCoverage": [
+    {
+      "id": "M01",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 1,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "M02",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "M03",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 1
+      },
+      "total": 1,
+      "status": "observed"
+    },
+    {
+      "id": "M04",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 1
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "M05",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "M06",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "M07",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 1
+      },
+      "total": 1,
+      "status": "observed"
+    },
+    {
+      "id": "M08",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 1
+      },
+      "total": 1,
+      "status": "observed"
+    },
+    {
+      "id": "M09",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "M10",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "M11",
+      "layer": "M",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "F01",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 1,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "F02",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "F03",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "F04",
+      "layer": "F",
+      "enabled": false,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "disabled"
+    },
+    {
+      "id": "F05",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "F06",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "F07",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 1,
+      "status": "observed"
+    },
+    {
+      "id": "F08",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 4
+      },
+      "total": 5,
+      "status": "observed"
+    },
+    {
+      "id": "U01",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 1,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "U02",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 1,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "U03",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 1,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "U04",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 1,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "U05",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 1,
+      "status": "observed"
+    },
+    {
+      "id": "U06",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 1,
+      "status": "observed"
+    },
+    {
+      "id": "U07",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 0
+      },
+      "total": 1,
+      "status": "observed"
+    },
+    {
+      "id": "U08",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "U09",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "U10",
+      "layer": "U",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "X01",
+      "layer": "X",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 1,
+        "ems-day": 1,
+        "blackstart": 1
+      },
+      "total": 3,
+      "status": "observed"
+    },
+    {
+      "id": "X02",
+      "layer": "X",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "X03",
+      "layer": "X",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 1
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "X04",
+      "layer": "X",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 1,
+        "blackstart": 1
+      },
+      "total": 2,
+      "status": "observed"
+    },
+    {
+      "id": "X05",
+      "layer": "X",
+      "enabled": false,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "disabled"
+    },
+    {
+      "id": "X06",
+      "layer": "X",
+      "enabled": false,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "disabled"
+    },
+    {
+      "id": "L01",
+      "layer": "L",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "L02",
+      "layer": "L",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "L03",
+      "layer": "L",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    },
+    {
+      "id": "L04",
+      "layer": "L",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
+    }
+  ]
+}

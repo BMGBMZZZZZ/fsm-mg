@@ -23,3 +23,4 @@ jobs:
           python-version: '3.12'
       - run: python tools/build_model.py
       - run: node --test
+      - run: node tools/verify_acceptance.cjs

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "path_base": "repository_root",
+  "guide": "history/README.md",
+  "model": "docs/model.md",
+  "rules": "engine/model/transition_rules.json",
+  "current_receipt": "history/current/receipt.json",
+  "current_coverage": "history/current/README.md",
+  "replay_examples": [
+    "examples/grid-loss-bridge.json",
+    "examples/ems-day.json",
+    "examples/blackstart.json"
+  ],
+  "checks": [
+    [
+      "python",
+      "tools/build_model.py",
+      "--check"
+    ],
+    [
+      "node",
+      "--test"
+    ],
+    [
+      "node",
+      "tools/verify_acceptance.cjs"
+    ]
+  ],
+  "tr4_reference": "https://github.com/BMGBMZZZZZ/cases/tree/d1b943a1b79b3884cb315ab7fa1f77734e5e7dba/projects/tr4"
+}
