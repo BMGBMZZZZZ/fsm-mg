@@ -1,0 +1,126 @@
+{
+  "passed": true,
+  "python": "3.14.5",
+  "node": "v26.2.0",
+  "cases": [
+    {
+      "case": "1sharp",
+      "seconds": 14.901,
+      "status": "completed",
+      "sha256": {
+        "hourly.json": "23c590a2b92bc152499859072e71fd8dbf67a75e08e3fecd8fbe38fa590699de",
+        "verified_intervals.json": "84cf556bb3892eced0904ba149dc8a644f871c5e5ab6e71a352beab4b71e3085",
+        "transitions.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+      },
+      "different_files": [],
+      "passed": true,
+      "v10_wall_seconds": 14.718,
+      "strict_adapter_seconds": 8.739,
+      "strict_adapter_sha256_matches_all_three": true
+    },
+    {
+      "case": "TR4_S1",
+      "seconds": 10.567,
+      "status": "completed",
+      "sha256": {
+        "hourly.json": "ece8e0c3d040576cc5ce5b4278d891d9df7c6c9d3ae63ee246908162ab42a719",
+        "verified_intervals.json": "fc41a9d4c7a7f868856b9db9181e69881b1f65c505bd5a54fbd5496e8ea74e8c",
+        "transitions.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+      },
+      "different_files": [],
+      "passed": true,
+      "v10_wall_seconds": 2.896,
+      "strict_adapter_seconds": 4.889,
+      "strict_adapter_sha256_matches_all_three": true
+    },
+    {
+      "case": "annual_limit3",
+      "seconds": 28.908,
+      "status": "completed",
+      "sha256": {
+        "hourly.json": "bbae037002840e4ec76fc234dcbfcdd4d108f4edfa2db6f1c961d66ad3efaee2",
+        "verified_intervals.json": "056cffa253b959cf7ad30ef9dc5efe31945898cf19ec5911c0184f9d977903a4",
+        "transitions.json": "8f393c8a491c99027c9d2ea24eca1998c1bfc62fe80a3c9fa55444c3bb263285"
+      },
+      "different_files": [],
+      "passed": true,
+      "limit_seconds": 60.0,
+      "within_limit": true,
+      "v10_wall_seconds": 155.172,
+      "strict_adapter_seconds": 20.44,
+      "strict_adapter_sha256_matches_all_three": true,
+      "input_curve_sha256": "8a0ab430eaaa2f33b0877dfc4567855055f3de50477a3a3d433ed64035a3ba6d",
+      "engine_telemetry": {
+        "formalStartMin": 0,
+        "formalEndMin": 525600,
+        "engine_version": "1.1.0",
+        "probe_count": 741,
+        "checkpoint_resumes": 740,
+        "replay_count": 0,
+        "replay_hours": 0
+      },
+      "shed": 247,
+      "restore": 246,
+      "transitions": 739
+    }
+  ],
+  "v10_zip_sha256": "ca192c596d00e8a1f24958841fe2ef2809cccaa8594b116eb57520dec2796e48",
+  "test_date_local": "2026-11-24",
+  "reference_curve_note": "评估所用原始 CSV 未附。247/246 压力样例用归档的 demo_grid_curve.csv 首个典型日构造，转换规则固化在 verify_archive.py。",
+  "independent_1sharp_audit": {
+    "source_class": "synthetic_derived",
+    "case_id": "1#-R2-ANNUAL-VIRTUAL",
+    "status": "passed",
+    "tolerance": 1e-09,
+    "hour_count": 8760,
+    "month_count": 12,
+    "comparisons": {
+      "annual": {
+        "fields_compared": 112,
+        "numeric_fields_compared": 98,
+        "max_abs_delta": 5.684341886080802e-14,
+        "difference_count": 0,
+        "examples": []
+      },
+      "monthly": {
+        "fields_compared": 204,
+        "numeric_fields_compared": 192,
+        "max_abs_delta": 9.094947017729282e-13,
+        "difference_count": 0,
+        "examples": []
+      },
+      "hourly": {
+        "fields_compared": 446761,
+        "numeric_fields_compared": 420481,
+        "max_abs_delta": 5.684341886080802e-14,
+        "difference_count": 0,
+        "examples": []
+      }
+    }
+  },
+  "node_suite": {
+    "test_files": 49,
+    "tests": 251,
+    "passed": 251,
+    "skipped": 0,
+    "failed": 0,
+    "duration_seconds": 245.596,
+    "scope": "48 个历史测试文件和新增增量回归文件；已还原年度基准、离线 HiGHS 和压力断面凭证。",
+    "command": "EL_GRID_PERF_TEST=1; node --test --test-concurrency=6 tests/*.test.cjs"
+  },
+  "extended_stress": {
+    "note": "并网演示日逐日重复 365 天，限购 3 MW；独立加强测试",
+    "shed": 730,
+    "restore": 729,
+    "v10_standard_wall_seconds": 1103.9934883,
+    "compiled_adapter_seconds": 7.983243799993943,
+    "strict_adapter_seconds": 15.285954500002845,
+    "v10_sha256": {
+      "hourly.json": "802923280a9b09cad247e161f8f6522648cd7d7aa2bc5b30882ee36ee096c4e1",
+      "verified_intervals.json": "83234410753bc9dbc2f2b80a99eb953d3f02c86556d69fd0ba62d0e9a261bb9a",
+      "transitions.json": "eafa5eb878a1beb9099bda0396c814a0527176188346b612d63d3ee1b5899496"
+    },
+    "compiled_matches": true,
+    "strict_matches": true
+  }
+}

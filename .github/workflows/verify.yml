@@ -24,3 +24,5 @@ jobs:
       - run: python tools/build_model.py
       - run: node --test
       - run: node tools/verify_acceptance.cjs
+      - run: python -X utf8 history/stage1/verify_evidence.py
+      - run: node history/ems/verify.cjs

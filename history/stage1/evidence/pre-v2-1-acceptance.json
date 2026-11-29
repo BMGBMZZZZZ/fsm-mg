@@ -1,0 +1,78 @@
+{
+  "status": "passed",
+  "scope": "local_synthetic_phase1",
+  "tests": {
+    "passed": 228,
+    "failed": 0,
+    "evidence": "results/phase1_total_regression_01.log"
+  },
+  "frozen_reference": {
+    "matched": 34,
+    "checked": 34
+  },
+  "sections": {
+    "count": 861,
+    "pools": 44,
+    "blackstart_B_sections": 4
+  },
+  "rolling_lp": {
+    "combined_annual_classes": 19,
+    "verified_constraint_classes": [
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5",
+      "A6",
+      "A7",
+      "B1",
+      "B2",
+      "B3",
+      "B4",
+      "B5",
+      "C1",
+      "C2",
+      "C3",
+      "C4",
+      "C5",
+      "D1",
+      "D2",
+      "E1",
+      "E2",
+      "E3",
+      "E4",
+      "F1",
+      "F2",
+      "F3",
+      "F4",
+      "G1",
+      "G2"
+    ],
+    "joint_optimal_windows": 2192
+  },
+  "browser": {
+    "annual_run": "results/console/145c543a-2628-4d39-9565-391cba5165bf",
+    "images": [
+      "results/wp5_browser_queue_01.jpg",
+      "results/wp5_browser_compare_01.jpg"
+    ]
+  },
+  "evidence": {
+    "pressure": "results/wp8_pressure_coverage_02/pressure_coverage_acceptance.json",
+    "blackstart": "results/phase1_blackstart_acceptance_02/blackstart_acceptance.json",
+    "peak": "results/wp3_peak_active_annual_02/active_peak_acceptance.json",
+    "jointLP": "results/wp4_lp_combination_03/combination_acceptance.json",
+    "caseA2": "results/phase1_lp_event_A2_01/A2_acceptance.json",
+    "caseA4A6A7": "results/phase1_lp_event_A4A6A7_02/A4A6A7_acceptance.json",
+    "caseA5": "results/phase1_lp_event_A5_01/A5_acceptance.json",
+    "caseB1B5": "results/phase1_lp_event_B1B5_02/B1B5_acceptance.json",
+    "caseB3Exhaustion": "results/phase1_lp_event_B3Exhaustion_01/B3Exhaustion_acceptance.json",
+    "s9": "results/wp6_s9_annual_n20/wp78_acceptance.json"
+  },
+  "remaining_design_scope": [
+    "three_additional_genset_policies",
+    "vendored_solver_distribution",
+    "advanced_calendar_gestures",
+    "continuous_queue_progress"
+  ]
+}

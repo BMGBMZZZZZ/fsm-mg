@@ -1,0 +1,22 @@
+{
+  "source_class": "synthetic_derived",
+  "status": "passed",
+  "trajectories": 29,
+  "stopped": {
+    "LOCAL_SUPPLY_INFEASIBLE": 3,
+    "TRANSFER_PROFILE_MISMATCH": 2
+  },
+  "trajectory_issue_counts": {
+    "UNRESOLVED": 5
+  },
+  "catalog_rows": 63,
+  "same_time_groups": 37,
+  "sections": 295,
+  "pools": 23,
+  "exact_interval_replays": 295,
+  "excluded_trajectories": 6,
+  "maintenance_windows": 2,
+  "fully_verified_maintenance_windows": 2,
+  "maintenance_output_violations": 0,
+  "reviews": 3
+}

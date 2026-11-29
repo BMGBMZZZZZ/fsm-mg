@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "source_class": "synthetic_input",
+  "source_ref": "virtual-k15/independent-evidence",
+  "entries": [
+    {
+      "constraint_id": "K15-APPROVED",
+      "timeMin": 510,
+      "reference": {
+        "kind": "ess",
+        "id": "SIM-PCS-A"
+      },
+      "evidence": {
+        "preparation": {
+          "confirmed": true,
+          "observedAtMin": 510,
+          "validUntilMin": 510,
+          "evidenceRef": "virtual-k15/K15-APPROVED/preparation",
+          "source_class": "synthetic_input",
+          "targetPccMW": 0,
+          "pccToleranceMW": 0.1
+        },
+        "permissions": {
+          "K01": {
+            "confirmed": true,
+            "observedAtMin": 510,
+            "validUntilMin": 510,
+            "evidenceRef": "virtual-k15/K15-APPROVED/K01",
+            "source_class": "synthetic_input"
+          },
+          "K02": {
+            "confirmed": true,
+            "observedAtMin": 510,
+            "validUntilMin": 510,
+            "evidenceRef": "virtual-k15/K15-APPROVED/K02",
+            "source_class": "synthetic_input"
+          },
+          "K03": {
+            "confirmed": true,
+            "observedAtMin": 510,
+            "validUntilMin": 510,
+            "evidenceRef": "virtual-k15/K15-APPROVED/K03",
+            "source_class": "synthetic_input"
+          },
+          "K04": {
+            "confirmed": true,
+            "observedAtMin": 510,
+            "validUntilMin": 510,
+            "evidenceRef": "virtual-k15/K15-APPROVED/K04",
+            "source_class": "synthetic_input"
+          },
+          "operation": {
+            "confirmed": true,
+            "observedAtMin": 510,
+            "validUntilMin": 510,
+            "evidenceRef": "virtual-k15/K15-APPROVED/operation",
+            "source_class": "synthetic_input"
+          }
+        },
+        "switchOpen": {
+          "confirmed": true,
+          "observedAtMin": 510,
+          "validUntilMin": 510,
+          "evidenceRef": "virtual-k15/K15-APPROVED/open-feedback",
+          "source_class": "synthetic_input",
+          "id": "SIM-PCC",
+          "actual": true,
+          "closed": false
+        },
+        "referenceTakeover": {
+          "confirmed": true,
+          "observedAtMin": 510,
+          "validUntilMin": 510,
+          "evidenceRef": "virtual-k15/K15-APPROVED/reference-feedback",
+          "source_class": "synthetic_input",
+          "actual": true,
+          "reference": {
+            "kind": "ess",
+            "id": "SIM-PCS-A"
+          }
+        },
+        "transferEnvelope": {
+          "timeMin": 510,
+          "validFromMin": 510,
+          "validUntilMin": 510,
+          "source": "virtual-k15/K15-APPROVED/transfer",
+          "source_class": "synthetic_input",
+          "controlsComplete": true,
+          "checks": {
+            "pathApproved": true,
+            "localReference": true,
+            "qCurrent": true,
+            "response": true,
+            "bridge": true,
+            "steady": true,
+            "takeover": true
+          }
+        }
+      }
+    },
+    {
+      "constraint_id": "K15-NO-SWITCH",
+      "timeMin": 600,
+      "reference": {
+        "kind": "ess",
+        "id": "SIM-PCS-A"
+      },
+      "evidence": {
+        "preparation": {
+          "confirmed": true,
+          "observedAtMin": 600,
+          "validUntilMin": 600,
+          "evidenceRef": "virtual-k15/K15-NO-SWITCH/preparation",
+          "source_class": "synthetic_input",
+          "targetPccMW": 0,
+          "pccToleranceMW": 0.1
+        },
+        "permissions": {
+          "K01": {
+            "confirmed": true,
+            "observedAtMin": 600,
+            "validUntilMin": 600,
+            "evidenceRef": "virtual-k15/K15-NO-SWITCH/K01",
+            "source_class": "synthetic_input"
+          },
+          "K02": {
+            "confirmed": true,
+            "observedAtMin": 600,
+            "validUntilMin": 600,
+            "evidenceRef": "virtual-k15/K15-NO-SWITCH/K02",
+            "source_class": "synthetic_input"
+          },
+          "K03": {
+            "confirmed": true,
+            "observedAtMin": 600,
+            "validUntilMin": 600,
+            "evidenceRef": "virtual-k15/K15-NO-SWITCH/K03",
+            "source_class": "synthetic_input"
+          },
+          "K04": {
+            "confirmed": true,
+            "observedAtMin": 600,
+            "validUntilMin": 600,
+            "evidenceRef": "virtual-k15/K15-NO-SWITCH/K04",
+            "source_class": "synthetic_input"
+          },
+          "operation": {
+            "confirmed": true,
+            "observedAtMin": 600,
+            "validUntilMin": 600,
+            "evidenceRef": "virtual-k15/K15-NO-SWITCH/operation",
+            "source_class": "synthetic_input"
+          }
+        },
+        "referenceTakeover": {
+          "confirmed": true,
+          "observedAtMin": 600,
+          "validUntilMin": 600,
+          "evidenceRef": "virtual-k15/K15-NO-SWITCH/reference-feedback",
+          "source_class": "synthetic_input",
+          "actual": true,
+          "reference": {
+            "kind": "ess",
+            "id": "SIM-PCS-A"
+          }
+        },
+        "transferEnvelope": {
+          "timeMin": 600,
+          "validFromMin": 600,
+          "validUntilMin": 600,
+          "source": "virtual-k15/K15-NO-SWITCH/transfer",
+          "source_class": "synthetic_input",
+          "controlsComplete": true,
+          "checks": {
+            "pathApproved": true,
+            "localReference": true,
+            "qCurrent": true,
+            "response": true,
+            "bridge": true,
+            "steady": true,
+            "takeover": true
+          }
+        }
+      }
+    }
+  ]
+}

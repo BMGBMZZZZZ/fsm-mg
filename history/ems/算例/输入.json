@@ -1,0 +1,2430 @@
+{
+  "metadata": {
+    "schemaVersion": "1.0.0",
+    "caseId": "EMS-SIM-24H-01",
+    "startTimestamp": "2026-11-20T08:00:00+08:00",
+    "timezoneOffsetMinutes": 480,
+    "dataClass": "synthetic",
+    "source": "TR4 单岛 EMS 合成回放，所有设备、源荷曲线、设备反馈、限额和定值映射为算例假设",
+    "scope": "单岛 24 小时、96 个 15 分钟箱。事件层为准稳态分段，无外部验证潮流或 EMT/RMS 输出。"
+  },
+  "evidenceMode": "simulation",
+  "scenario": {
+    "islandId": "ISLAND-SIM",
+    "stepMin": 15,
+    "endMin": 1440,
+    "init": {
+      "projectType": "grid_tied",
+      "initialMode": "G",
+      "approved": true
+    },
+    "config": {
+      "reference": {
+        "kind": "grid",
+        "id": "PCC"
+      },
+      "pccSwitchId": "PCC",
+      "switches": [
+        {
+          "id": "PCC",
+          "closed": true
+        }
+      ],
+      "sources": [
+        {
+          "id": "ESS1",
+          "kind": "ess",
+          "online": true
+        },
+        {
+          "id": "PV1",
+          "kind": "pv",
+          "online": false
+        }
+      ],
+      "storage": [
+        {
+          "id": "ESS1",
+          "baseMWh": 1,
+          "energyMWh": 0.54,
+          "minMWh": 0.1,
+          "maxMWh": 1,
+          "chargeEfficiency": 0.95,
+          "dischargeEfficiency": 0.95,
+          "chargeMaxMW": 0.45,
+          "dischargeMaxMW": 1.5
+        }
+      ],
+      "soc": {
+        "ids": [
+          "ESS1"
+        ],
+        "bs": null,
+        "shed": 0.25,
+        "start": 0.5,
+        "delta": 0.01
+      },
+      "startUnit": "DG1",
+      "autoStartPermitted": true,
+      "units": [
+        {
+          "id": "DG1",
+          "phase": "OFF",
+          "offSinceMs": -1800000,
+          "minOffMs": 1800000,
+          "minOnMs": 900000,
+          "startMs": 120000,
+          "warmMs": 120000,
+          "coolMs": 180000
+        }
+      ],
+      "loads": [
+        {
+          "id": "LOAD_CRIT",
+          "stage": "never",
+          "served": true
+        },
+        {
+          "id": "LOAD_FLEX",
+          "stage": 1,
+          "served": true,
+          "restoreHoldMin": 10
+        }
+      ],
+      "restMs": 300000
+    },
+    "network": {
+      "energizedBuses": [
+        "BUS-SIM"
+      ],
+      "sc": {
+        "topologyKey": "SIM-TOPOLOGY",
+        "modelKey": "SIM-SEQUENCE-REFERENCE",
+        "protectionProfile": "SIM-G",
+        "sources": [
+          {
+            "id": "ESS1",
+            "bus": "BUS-SIM",
+            "modelKey": "SIM-ESS"
+          },
+          {
+            "id": "DG1",
+            "bus": "BUS-SIM",
+            "modelKey": "SIM-DG"
+          },
+          {
+            "id": "PV1",
+            "bus": "BUS-SIM",
+            "modelKey": "SIM-PV",
+            "capacityMW": 0.75
+          }
+        ],
+        "pccs": [
+          {
+            "id": "PCC",
+            "skKey": "SIM-GRID"
+          }
+        ],
+        "motors": [],
+        "groundingPoints": [
+          "SIM-GROUND-G"
+        ]
+      }
+    },
+    "demandMW": {
+      "LOAD_CRIT": 0.78,
+      "LOAD_FLEX": 0.42
+    },
+    "renewableAvailableMW": {
+      "PV1": 0
+    },
+    "supply": {
+      "balanceBy": "grid",
+      "renewableMW": {
+        "PV1": 0
+      }
+    },
+    "events": [
+      {
+        "id": "PCC-LOSS",
+        "timeMin": 4,
+        "actions": [
+          {
+            "rule": "X01",
+            "id": "PCC",
+            "token": "PCC-OPEN",
+            "reason": "SIM_GRID_LOSS",
+            "closed": false,
+            "actual": true
+          }
+        ],
+        "facts": {
+          "gridLost": true
+        },
+        "reference": {
+          "kind": "ess",
+          "id": "ESS1"
+        },
+        "network": {
+          "energizedBuses": [
+            "BUS-SIM"
+          ],
+          "sc": {
+            "topologyKey": "SIM-TOPOLOGY",
+            "modelKey": "SIM-SEQUENCE-REFERENCE",
+            "protectionProfile": "SIM-I",
+            "sources": [
+              {
+                "id": "ESS1",
+                "bus": "BUS-SIM",
+                "modelKey": "SIM-ESS"
+              },
+              {
+                "id": "DG1",
+                "bus": "BUS-SIM",
+                "modelKey": "SIM-DG"
+              },
+              {
+                "id": "PV1",
+                "bus": "BUS-SIM",
+                "modelKey": "SIM-PV",
+                "capacityMW": 0.75
+              }
+            ],
+            "pccs": [
+              {
+                "id": "PCC",
+                "skKey": "SIM-GRID"
+              }
+            ],
+            "motors": [],
+            "groundingPoints": [
+              "SIM-GROUND-I"
+            ]
+          }
+        },
+        "supply": {
+          "balanceBy": "ESS1",
+          "renewableMW": {
+            "PV1": 0
+          }
+        },
+        "transferEvidence": {
+          "timeMin": 4,
+          "source": "合成接管证据 SIM-K01-K03",
+          "validFromMin": 4,
+          "validUntilMin": 4,
+          "demandMW": {
+            "LOAD_CRIT": 0.78,
+            "LOAD_FLEX": 0.42
+          },
+          "acAuxMW": 0,
+          "lossMW": 0,
+          "sources": [
+            {
+              "id": "ESS1",
+              "preMW": 0,
+              "minMW": 0,
+              "maxMW": 1.5
+            }
+          ],
+          "checks": {
+            "pathApproved": true,
+            "localReference": true,
+            "qCurrent": true,
+            "response": true,
+            "bridge": true,
+            "steady": true,
+            "takeover": true
+          }
+        }
+      },
+      {
+        "id": "DG-START-FEEDBACK",
+        "timeMin": 8,
+        "actions": [
+          {
+            "rule": "U02",
+            "id": "DG1",
+            "token": "DG-START",
+            "approved": true,
+            "actual": true
+          }
+        ]
+      },
+      {
+        "id": "DG-WARM-FEEDBACK",
+        "timeMin": 10,
+        "actions": [
+          {
+            "rule": "U03",
+            "id": "DG1",
+            "token": "DG-WARM",
+            "approved": true,
+            "actual": true
+          }
+        ]
+      },
+      {
+        "id": "DG-BREAKER-CLOSE",
+        "timeMin": 12,
+        "actions": [
+          {
+            "rule": "U04",
+            "id": "DG1",
+            "token": "DG-ONLINE",
+            "approved": true,
+            "actual": true
+          }
+        ],
+        "unitRanges": {
+          "DG1": {
+            "minMW": 0.35,
+            "maxMW": 0.75
+          }
+        },
+        "supply": {
+          "balanceBy": "ESS1",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "unitMW": {
+            "DG1": 0.6
+          }
+        }
+      },
+      {
+        "id": "GRID-RESTORED",
+        "timeMin": 20,
+        "actions": [
+          {
+            "rule": "X04",
+            "id": "PCC",
+            "token": "PCC-REPAIR",
+            "reason": "SIM_GRID_LOSS",
+            "actual": true
+          }
+        ]
+      },
+      {
+        "id": "PCC-RESYNC",
+        "timeMin": 20.5,
+        "facts": {
+          "resyncComplete": true
+        },
+        "reference": {
+          "kind": "grid",
+          "id": "PCC"
+        },
+        "network": {
+          "energizedBuses": [
+            "BUS-SIM"
+          ],
+          "sc": {
+            "topologyKey": "SIM-TOPOLOGY",
+            "modelKey": "SIM-SEQUENCE-REFERENCE",
+            "protectionProfile": "SIM-G",
+            "sources": [
+              {
+                "id": "ESS1",
+                "bus": "BUS-SIM",
+                "modelKey": "SIM-ESS"
+              },
+              {
+                "id": "DG1",
+                "bus": "BUS-SIM",
+                "modelKey": "SIM-DG"
+              },
+              {
+                "id": "PV1",
+                "bus": "BUS-SIM",
+                "modelKey": "SIM-PV",
+                "capacityMW": 0.75
+              }
+            ],
+            "pccs": [
+              {
+                "id": "PCC",
+                "skKey": "SIM-GRID"
+              }
+            ],
+            "motors": [],
+            "groundingPoints": [
+              "SIM-GROUND-G"
+            ]
+          }
+        },
+        "actions": [
+          {
+            "rule": "X03",
+            "id": "PCC",
+            "token": "PCC-CLOSE",
+            "closed": true,
+            "actual": true,
+            "approved": true,
+            "resyncPermits": {
+              "path": true,
+              "operation": true,
+              "grounding": true,
+              "sync": true
+            }
+          }
+        ],
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "unitMW": {
+            "DG1": 0.4
+          },
+          "storageMW": {
+            "ESS1": -0.2
+          }
+        }
+      },
+      {
+        "id": "PROFILE-30",
+        "timeMin": 30,
+        "demandMW": {
+          "LOAD_CRIT": 0.7709,
+          "LOAD_FLEX": 0.4396
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.4566
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.4566
+          },
+          "storageMW": {
+            "ESS1": -0.4
+          },
+          "unitMW": {
+            "DG1": 0.25
+          }
+        },
+        "actions": [
+          {
+            "rule": "U05",
+            "id": "DG1",
+            "token": "DG-UNLOAD",
+            "approved": true,
+            "actual": true
+          },
+          {
+            "rule": "F08",
+            "id": "PV1",
+            "token": "PV-ONLINE",
+            "online": true,
+            "actual": true,
+            "approved": true
+          }
+        ],
+        "unitRanges": {
+          "DG1": {
+            "minMW": 0,
+            "maxMW": 0.3
+          }
+        }
+      },
+      {
+        "id": "DG-BREAKER-OPEN",
+        "timeMin": 31,
+        "actions": [
+          {
+            "rule": "U06",
+            "id": "DG1",
+            "token": "DG-OFFLINE",
+            "approved": true,
+            "actual": true
+          }
+        ],
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.4566
+          },
+          "storageMW": {
+            "ESS1": -0.4
+          },
+          "unitMW": {}
+        }
+      },
+      {
+        "id": "DG-COOLDOWN-FINISHED",
+        "timeMin": 34,
+        "actions": [
+          {
+            "rule": "U07",
+            "id": "DG1",
+            "token": "DG-STOP",
+            "approved": true,
+            "actual": true
+          }
+        ]
+      },
+      {
+        "id": "PROFILE-45",
+        "timeMin": 45,
+        "demandMW": {
+          "LOAD_CRIT": 0.7754,
+          "LOAD_FLEX": 0.4493
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.4945
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.4945
+          },
+          "storageMW": {
+            "ESS1": -0.4
+          }
+        }
+      },
+      {
+        "id": "PROFILE-60",
+        "timeMin": 60,
+        "demandMW": {
+          "LOAD_CRIT": 0.78,
+          "LOAD_FLEX": 0.4588
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.5303
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.5303
+          },
+          "storageMW": {
+            "ESS1": -0.4
+          }
+        }
+      },
+      {
+        "id": "PROFILE-75",
+        "timeMin": 75,
+        "demandMW": {
+          "LOAD_CRIT": 0.7846,
+          "LOAD_FLEX": 0.4682
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.5639
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.5639
+          },
+          "storageMW": {
+            "ESS1": -0.4
+          }
+        }
+      },
+      {
+        "id": "PROFILE-90",
+        "timeMin": 90,
+        "demandMW": {
+          "LOAD_CRIT": 0.7891,
+          "LOAD_FLEX": 0.4774
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.595
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.595
+          },
+          "storageMW": {
+            "ESS1": -0.4
+          }
+        }
+      },
+      {
+        "id": "PROFILE-105",
+        "timeMin": 105,
+        "demandMW": {
+          "LOAD_CRIT": 0.7937,
+          "LOAD_FLEX": 0.4863
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6236
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.6236
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-120",
+        "timeMin": 120,
+        "demandMW": {
+          "LOAD_CRIT": 0.7981,
+          "LOAD_FLEX": 0.495
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6495
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.6495
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-135",
+        "timeMin": 135,
+        "demandMW": {
+          "LOAD_CRIT": 0.8025,
+          "LOAD_FLEX": 0.5033
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6727
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-150",
+        "timeMin": 150,
+        "demandMW": {
+          "LOAD_CRIT": 0.8068,
+          "LOAD_FLEX": 0.5113
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6929
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-165",
+        "timeMin": 165,
+        "demandMW": {
+          "LOAD_CRIT": 0.811,
+          "LOAD_FLEX": 0.5189
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7102
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-180",
+        "timeMin": 180,
+        "demandMW": {
+          "LOAD_CRIT": 0.815,
+          "LOAD_FLEX": 0.5261
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7244
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-195",
+        "timeMin": 195,
+        "demandMW": {
+          "LOAD_CRIT": 0.8189,
+          "LOAD_FLEX": 0.5328
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7356
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-210",
+        "timeMin": 210,
+        "demandMW": {
+          "LOAD_CRIT": 0.8226,
+          "LOAD_FLEX": 0.539
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7436
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-225",
+        "timeMin": 225,
+        "demandMW": {
+          "LOAD_CRIT": 0.8262,
+          "LOAD_FLEX": 0.5447
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7484
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-240",
+        "timeMin": 240,
+        "demandMW": {
+          "LOAD_CRIT": 0.8295,
+          "LOAD_FLEX": 0.5499
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.75
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-255",
+        "timeMin": 255,
+        "demandMW": {
+          "LOAD_CRIT": 0.8326,
+          "LOAD_FLEX": 0.5545
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7484
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-270",
+        "timeMin": 270,
+        "demandMW": {
+          "LOAD_CRIT": 0.8355,
+          "LOAD_FLEX": 0.5586
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7436
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-285",
+        "timeMin": 285,
+        "demandMW": {
+          "LOAD_CRIT": 0.8382,
+          "LOAD_FLEX": 0.562
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7356
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-300",
+        "timeMin": 300,
+        "demandMW": {
+          "LOAD_CRIT": 0.8406,
+          "LOAD_FLEX": 0.5649
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7244
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-315",
+        "timeMin": 315,
+        "demandMW": {
+          "LOAD_CRIT": 0.8428,
+          "LOAD_FLEX": 0.5671
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.7102
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-330",
+        "timeMin": 330,
+        "demandMW": {
+          "LOAD_CRIT": 0.8447,
+          "LOAD_FLEX": 0.5687
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6929
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-345",
+        "timeMin": 345,
+        "demandMW": {
+          "LOAD_CRIT": 0.8463,
+          "LOAD_FLEX": 0.5697
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6727
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.65
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-360",
+        "timeMin": 360,
+        "demandMW": {
+          "LOAD_CRIT": 0.8476,
+          "LOAD_FLEX": 0.57
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6495
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.6495
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-375",
+        "timeMin": 375,
+        "demandMW": {
+          "LOAD_CRIT": 0.8487,
+          "LOAD_FLEX": 0.5697
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.6236
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.6236
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-390",
+        "timeMin": 390,
+        "demandMW": {
+          "LOAD_CRIT": 0.8494,
+          "LOAD_FLEX": 0.5687
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.595
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.595
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-405",
+        "timeMin": 405,
+        "demandMW": {
+          "LOAD_CRIT": 0.8499,
+          "LOAD_FLEX": 0.5671
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.5639
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.5639
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-420",
+        "timeMin": 420,
+        "demandMW": {
+          "LOAD_CRIT": 0.85,
+          "LOAD_FLEX": 0.5649
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.5303
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.5303
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-435",
+        "timeMin": 435,
+        "demandMW": {
+          "LOAD_CRIT": 0.8499,
+          "LOAD_FLEX": 0.562
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.4945
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.4945
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-450",
+        "timeMin": 450,
+        "demandMW": {
+          "LOAD_CRIT": 0.8494,
+          "LOAD_FLEX": 0.5586
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.4566
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.4566
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-465",
+        "timeMin": 465,
+        "demandMW": {
+          "LOAD_CRIT": 0.8487,
+          "LOAD_FLEX": 0.5545
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.4167
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.4167
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-480",
+        "timeMin": 480,
+        "demandMW": {
+          "LOAD_CRIT": 0.8476,
+          "LOAD_FLEX": 0.5499
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.375
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.375
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-495",
+        "timeMin": 495,
+        "demandMW": {
+          "LOAD_CRIT": 0.8463,
+          "LOAD_FLEX": 0.5447
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.3317
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.3317
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-510",
+        "timeMin": 510,
+        "demandMW": {
+          "LOAD_CRIT": 0.8447,
+          "LOAD_FLEX": 0.539
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.287
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.287
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-525",
+        "timeMin": 525,
+        "demandMW": {
+          "LOAD_CRIT": 0.8428,
+          "LOAD_FLEX": 0.5328
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.2411
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.2411
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-540",
+        "timeMin": 540,
+        "demandMW": {
+          "LOAD_CRIT": 0.8406,
+          "LOAD_FLEX": 0.5261
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.1941
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.1941
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-555",
+        "timeMin": 555,
+        "demandMW": {
+          "LOAD_CRIT": 0.8382,
+          "LOAD_FLEX": 0.5189
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.1463
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.1463
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-570",
+        "timeMin": 570,
+        "demandMW": {
+          "LOAD_CRIT": 0.8355,
+          "LOAD_FLEX": 0.5113
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.0979
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.0979
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-585",
+        "timeMin": 585,
+        "demandMW": {
+          "LOAD_CRIT": 0.8326,
+          "LOAD_FLEX": 0.5033
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.0491
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.0491
+          },
+          "storageMW": {
+            "ESS1": 0.1
+          }
+        }
+      },
+      {
+        "id": "PROFILE-600",
+        "timeMin": 600,
+        "demandMW": {
+          "LOAD_CRIT": 0.8295,
+          "LOAD_FLEX": 0.495
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-615",
+        "timeMin": 615,
+        "demandMW": {
+          "LOAD_CRIT": 0.8262,
+          "LOAD_FLEX": 0.4863
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-630",
+        "timeMin": 630,
+        "demandMW": {
+          "LOAD_CRIT": 0.8226,
+          "LOAD_FLEX": 0.4774
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-645",
+        "timeMin": 645,
+        "demandMW": {
+          "LOAD_CRIT": 0.8189,
+          "LOAD_FLEX": 0.4682
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-660",
+        "timeMin": 660,
+        "demandMW": {
+          "LOAD_CRIT": 0.815,
+          "LOAD_FLEX": 0.4588
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-675",
+        "timeMin": 675,
+        "demandMW": {
+          "LOAD_CRIT": 0.811,
+          "LOAD_FLEX": 0.4493
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-690",
+        "timeMin": 690,
+        "demandMW": {
+          "LOAD_CRIT": 0.8068,
+          "LOAD_FLEX": 0.4396
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-705",
+        "timeMin": 705,
+        "demandMW": {
+          "LOAD_CRIT": 0.8025,
+          "LOAD_FLEX": 0.4298
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-720",
+        "timeMin": 720,
+        "demandMW": {
+          "LOAD_CRIT": 0.7981,
+          "LOAD_FLEX": 0.42
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-735",
+        "timeMin": 735,
+        "demandMW": {
+          "LOAD_CRIT": 0.7937,
+          "LOAD_FLEX": 0.4102
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-750",
+        "timeMin": 750,
+        "demandMW": {
+          "LOAD_CRIT": 0.7891,
+          "LOAD_FLEX": 0.4004
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-765",
+        "timeMin": 765,
+        "demandMW": {
+          "LOAD_CRIT": 0.7846,
+          "LOAD_FLEX": 0.3907
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-780",
+        "timeMin": 780,
+        "demandMW": {
+          "LOAD_CRIT": 0.78,
+          "LOAD_FLEX": 0.3812
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-795",
+        "timeMin": 795,
+        "demandMW": {
+          "LOAD_CRIT": 0.7754,
+          "LOAD_FLEX": 0.3718
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-810",
+        "timeMin": 810,
+        "demandMW": {
+          "LOAD_CRIT": 0.7709,
+          "LOAD_FLEX": 0.3626
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-825",
+        "timeMin": 825,
+        "demandMW": {
+          "LOAD_CRIT": 0.7663,
+          "LOAD_FLEX": 0.3537
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-840",
+        "timeMin": 840,
+        "demandMW": {
+          "LOAD_CRIT": 0.7619,
+          "LOAD_FLEX": 0.345
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-855",
+        "timeMin": 855,
+        "demandMW": {
+          "LOAD_CRIT": 0.7575,
+          "LOAD_FLEX": 0.3367
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-870",
+        "timeMin": 870,
+        "demandMW": {
+          "LOAD_CRIT": 0.7532,
+          "LOAD_FLEX": 0.3287
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-885",
+        "timeMin": 885,
+        "demandMW": {
+          "LOAD_CRIT": 0.749,
+          "LOAD_FLEX": 0.3211
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-900",
+        "timeMin": 900,
+        "demandMW": {
+          "LOAD_CRIT": 0.745,
+          "LOAD_FLEX": 0.3139
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-915",
+        "timeMin": 915,
+        "demandMW": {
+          "LOAD_CRIT": 0.7411,
+          "LOAD_FLEX": 0.3072
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-930",
+        "timeMin": 930,
+        "demandMW": {
+          "LOAD_CRIT": 0.7374,
+          "LOAD_FLEX": 0.301
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-945",
+        "timeMin": 945,
+        "demandMW": {
+          "LOAD_CRIT": 0.7338,
+          "LOAD_FLEX": 0.2953
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-960",
+        "timeMin": 960,
+        "demandMW": {
+          "LOAD_CRIT": 0.7305,
+          "LOAD_FLEX": 0.2901
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-975",
+        "timeMin": 975,
+        "demandMW": {
+          "LOAD_CRIT": 0.7274,
+          "LOAD_FLEX": 0.2855
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-990",
+        "timeMin": 990,
+        "demandMW": {
+          "LOAD_CRIT": 0.7245,
+          "LOAD_FLEX": 0.2814
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1005",
+        "timeMin": 1005,
+        "demandMW": {
+          "LOAD_CRIT": 0.7218,
+          "LOAD_FLEX": 0.278
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1020",
+        "timeMin": 1020,
+        "demandMW": {
+          "LOAD_CRIT": 0.7194,
+          "LOAD_FLEX": 0.2751
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1035",
+        "timeMin": 1035,
+        "demandMW": {
+          "LOAD_CRIT": 0.7172,
+          "LOAD_FLEX": 0.2729
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1050",
+        "timeMin": 1050,
+        "demandMW": {
+          "LOAD_CRIT": 0.7153,
+          "LOAD_FLEX": 0.2713
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1065",
+        "timeMin": 1065,
+        "demandMW": {
+          "LOAD_CRIT": 0.7137,
+          "LOAD_FLEX": 0.2703
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1080",
+        "timeMin": 1080,
+        "demandMW": {
+          "LOAD_CRIT": 0.7124,
+          "LOAD_FLEX": 0.27
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1095",
+        "timeMin": 1095,
+        "demandMW": {
+          "LOAD_CRIT": 0.7113,
+          "LOAD_FLEX": 0.2703
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1110",
+        "timeMin": 1110,
+        "demandMW": {
+          "LOAD_CRIT": 0.7106,
+          "LOAD_FLEX": 0.2713
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1125",
+        "timeMin": 1125,
+        "demandMW": {
+          "LOAD_CRIT": 0.7101,
+          "LOAD_FLEX": 0.2729
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1140",
+        "timeMin": 1140,
+        "demandMW": {
+          "LOAD_CRIT": 0.71,
+          "LOAD_FLEX": 0.2751
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1155",
+        "timeMin": 1155,
+        "demandMW": {
+          "LOAD_CRIT": 0.7101,
+          "LOAD_FLEX": 0.278
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1170",
+        "timeMin": 1170,
+        "demandMW": {
+          "LOAD_CRIT": 0.7106,
+          "LOAD_FLEX": 0.2814
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1185",
+        "timeMin": 1185,
+        "demandMW": {
+          "LOAD_CRIT": 0.7113,
+          "LOAD_FLEX": 0.2855
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1200",
+        "timeMin": 1200,
+        "demandMW": {
+          "LOAD_CRIT": 0.7124,
+          "LOAD_FLEX": 0.2901
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1215",
+        "timeMin": 1215,
+        "demandMW": {
+          "LOAD_CRIT": 0.7137,
+          "LOAD_FLEX": 0.2953
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1230",
+        "timeMin": 1230,
+        "demandMW": {
+          "LOAD_CRIT": 0.7153,
+          "LOAD_FLEX": 0.301
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1245",
+        "timeMin": 1245,
+        "demandMW": {
+          "LOAD_CRIT": 0.7172,
+          "LOAD_FLEX": 0.3072
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1260",
+        "timeMin": 1260,
+        "demandMW": {
+          "LOAD_CRIT": 0.7194,
+          "LOAD_FLEX": 0.3139
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1275",
+        "timeMin": 1275,
+        "demandMW": {
+          "LOAD_CRIT": 0.7218,
+          "LOAD_FLEX": 0.3211
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1290",
+        "timeMin": 1290,
+        "demandMW": {
+          "LOAD_CRIT": 0.7245,
+          "LOAD_FLEX": 0.3287
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1305",
+        "timeMin": 1305,
+        "demandMW": {
+          "LOAD_CRIT": 0.7274,
+          "LOAD_FLEX": 0.3367
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1320",
+        "timeMin": 1320,
+        "demandMW": {
+          "LOAD_CRIT": 0.7305,
+          "LOAD_FLEX": 0.345
+        },
+        "renewableAvailableMW": {
+          "PV1": 0
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1335",
+        "timeMin": 1335,
+        "demandMW": {
+          "LOAD_CRIT": 0.7338,
+          "LOAD_FLEX": 0.3537
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.0491
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.0491
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1350",
+        "timeMin": 1350,
+        "demandMW": {
+          "LOAD_CRIT": 0.7374,
+          "LOAD_FLEX": 0.3626
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.0979
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.0979
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1365",
+        "timeMin": 1365,
+        "demandMW": {
+          "LOAD_CRIT": 0.7411,
+          "LOAD_FLEX": 0.3718
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.1463
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.1463
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1380",
+        "timeMin": 1380,
+        "demandMW": {
+          "LOAD_CRIT": 0.745,
+          "LOAD_FLEX": 0.3812
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.1941
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.1941
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1395",
+        "timeMin": 1395,
+        "demandMW": {
+          "LOAD_CRIT": 0.749,
+          "LOAD_FLEX": 0.3907
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.2411
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.2411
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1410",
+        "timeMin": 1410,
+        "demandMW": {
+          "LOAD_CRIT": 0.7532,
+          "LOAD_FLEX": 0.4004
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.287
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.287
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      },
+      {
+        "id": "PROFILE-1425",
+        "timeMin": 1425,
+        "demandMW": {
+          "LOAD_CRIT": 0.7575,
+          "LOAD_FLEX": 0.4102
+        },
+        "renewableAvailableMW": {
+          "PV1": 0.3317
+        },
+        "supply": {
+          "balanceBy": "grid",
+          "renewableMW": {
+            "PV1": 0.3317
+          },
+          "storageMW": {
+            "ESS1": 0
+          }
+        }
+      }
+    ]
+  },
+  "protection": {
+    "replayId": "EMS-SIM-24H-01",
+    "version": "SIM-MAP-V1",
+    "approvalRef": "仅联调，合成装置映射",
+    "devices": [
+      {
+        "id": "RELAY-SIM",
+        "debounceSec": 3,
+        "cooldownSec": 10,
+        "ackTimeoutSec": 4,
+        "initialActive": {
+          "profile": "SIM-G",
+          "controlWords": {
+            "67": "SIM-G-FWD",
+            "51V": false
+          },
+          "evidenceRef": "合成初态"
+        },
+        "rules": [
+          {
+            "id": "G",
+            "mode": "G",
+            "topologyKey": "SIM-TOPOLOGY",
+            "reference": {
+              "kind": "grid",
+              "id": "PCC"
+            },
+            "switches": {
+              "PCC": true
+            },
+            "groundingPoints": [
+              "SIM-GROUND-G"
+            ],
+            "profile": "SIM-G",
+            "controlWords": {
+              "67": "SIM-G-FWD",
+              "51V": false
+            }
+          },
+          {
+            "id": "I",
+            "mode": "I",
+            "topologyKey": "SIM-TOPOLOGY",
+            "reference": {
+              "kind": "ess",
+              "id": "ESS1"
+            },
+            "switches": {
+              "PCC": false
+            },
+            "groundingPoints": [
+              "SIM-GROUND-I"
+            ],
+            "profile": "SIM-I",
+            "controlWords": {
+              "67": "SIM-I-FWD",
+              "51V": true
+            }
+          }
+        ]
+      }
+    ],
+    "receipts": [
+      {
+        "id": "SIM-RECEIPT-I",
+        "deviceId": "RELAY-SIM",
+        "requestId": "EMS-SIM-24H-01/ISLAND-SIM/RELAY-SIM/1",
+        "mappingVersion": "SIM-MAP-V1",
+        "profile": "SIM-I",
+        "controlWords": {
+          "67": "SIM-I-FWD",
+          "51V": true
+        },
+        "effectiveAtSec": 247,
+        "receivedAtSec": 249,
+        "evidenceRef": "合成装置生效回执 I"
+      },
+      {
+        "id": "SIM-RECEIPT-G",
+        "deviceId": "RELAY-SIM",
+        "requestId": "EMS-SIM-24H-01/ISLAND-SIM/RELAY-SIM/2",
+        "mappingVersion": "SIM-MAP-V1",
+        "profile": "SIM-G",
+        "controlWords": {
+          "67": "SIM-G-FWD",
+          "51V": false
+        },
+        "effectiveAtSec": 1237,
+        "receivedAtSec": 1239,
+        "evidenceRef": "合成装置生效回执 G"
+      }
+    ]
+  },
+  "dispatchReference": {
+    "pcc": {
+      "id": "PCC",
+      "importLimitMW": 1.8,
+      "exportLimitMW": 0
+    }
+  }
+}

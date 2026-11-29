@@ -1,0 +1,119 @@
+{
+  "status": "passed",
+  "replay24h": {
+    "exitCode": 0,
+    "elapsedMs": 2177,
+    "signal": null,
+    "error": null,
+    "passed": true,
+    "status": "completed",
+    "differences": [],
+    "files": [
+      {
+        "name": "秒级事件表.csv",
+        "expectedSha256": "6955880237100088d63e4bfb41a1198dceb99102f5c3a9e09c0a2fecb083fea0",
+        "actualSha256": "6955880237100088d63e4bfb41a1198dceb99102f5c3a9e09c0a2fecb083fea0",
+        "identical": true
+      },
+      {
+        "name": "15分钟轨迹.csv",
+        "expectedSha256": "61df5b7ba8dcdabe3aae117cf83006e03887c159f4586592a7f5ef61f4c82049",
+        "actualSha256": "61df5b7ba8dcdabe3aae117cf83006e03887c159f4586592a7f5ef61f4c82049",
+        "identical": true
+      },
+      {
+        "name": "小时级轨迹.csv",
+        "expectedSha256": "8e4ecee81f4ce56156bdf47325de9e0a20abe79b77e76968b2102b4e95b5968b",
+        "actualSha256": "8e4ecee81f4ce56156bdf47325de9e0a20abe79b77e76968b2102b4e95b5968b",
+        "identical": true
+      },
+      {
+        "name": "分时调度约束表.csv",
+        "expectedSha256": "529d31848b3b605f9a4cea3f4fb06256a94846825775f50e78d351d6c19af950",
+        "actualSha256": "529d31848b3b605f9a4cea3f4fb06256a94846825775f50e78d351d6c19af950",
+        "identical": true
+      },
+      {
+        "name": "算例结果.json",
+        "expectedSha256": "5f70c75933498eae7b396f59696f5aae13a129d4be2eaa95d97fb66aa54a875d",
+        "actualSha256": "5f70c75933498eae7b396f59696f5aae13a129d4be2eaa95d97fb66aa54a875d",
+        "identical": true
+      },
+      {
+        "name": "核验摘要.json",
+        "expectedSha256": "d809813c4a64437e4118a7170679c4d04cdca4499ba21d7affc338b496667b6b",
+        "actualSha256": "d809813c4a64437e4118a7170679c4d04cdca4499ba21d7affc338b496667b6b",
+        "identical": true
+      }
+    ],
+    "summary": {
+      "schemaVersion": "1.0.0",
+      "caseId": "EMS-SIM-24H-01",
+      "startTimestamp": "2026-11-20T08:00:00+08:00",
+      "timezoneOffsetMinutes": 480,
+      "dataClass": "synthetic",
+      "source": "TR4 单岛 EMS 合成回放，所有设备、源荷曲线、设备反馈、限额和定值映射为算例假设",
+      "scope": "单岛 24 小时、96 个 15 分钟箱。事件层为准稳态分段，无外部验证潮流或 EMT/RMS 输出。",
+      "islandId": "ISLAND-SIM",
+      "status": "completed",
+      "verifiedThroughSec": 86400,
+      "plannedEndSec": 86400,
+      "networkCompliance": "unverified",
+      "tableRows": {
+        "秒级事件表.csv": 24,
+        "15分钟轨迹.csv": 96,
+        "小时级轨迹.csv": 24,
+        "分时调度约束表.csv": 4305
+      },
+      "maxHourlyReconciliationDeltaMWh": 0,
+      "verifiedIntervals": 105,
+      "maxAcPowerResidualMW": 2.220446049250313e-16,
+      "storageBalanceResidualMWhById": {
+        "ESS1": 3.3306690738754696e-16
+      }
+    }
+  },
+  "demo": {
+    "exitCode": 0,
+    "elapsedMs": 14656,
+    "signal": null,
+    "error": null,
+    "passed": true,
+    "status": "completed",
+    "differences": [],
+    "summary": {
+      "year": 2025,
+      "status": "completed",
+      "throughMin": 525600,
+      "verifiedMinutes": 525600,
+      "unverifiedMinutes": 0,
+      "demandMWh": 8760.000000000007,
+      "hourRows": 8760,
+      "networkCompliance": "unverified",
+      "modeHours": {
+        "G": 8759.816666666668,
+        "I": 0.18333333333333332,
+        "B": 0,
+        "D": 0
+      },
+      "audit": {
+        "verifiedIntervals": 8765,
+        "maxResidualMW": 0,
+        "balanceToleranceMW": 1e-8,
+        "comparedWithFullLedger": true,
+        "checkedStorageEndpoints": 8765,
+        "storage": {
+          "ESS1": {
+            "chargeMWh": 0,
+            "dischargeMWh": 0.19,
+            "dcAuxMWh": 0,
+            "startMWh": 0.54,
+            "actualEndMWh": 0.3500000000000001,
+            "calculatedEndMWh": 0.35000000000000003,
+            "residualMWh": 5.551115123125783e-17
+          }
+        }
+      }
+    }
+  }
+}

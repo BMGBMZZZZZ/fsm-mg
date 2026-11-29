@@ -1,0 +1,2 @@
+﻿constraint_id,class,target_id,start_min,end_min,status,code,event_id,impact_amount,impact_unit,source_class,proxy_pf,minimum_pf,p_mw,q_estimate_mvar,approximation,dispatch_effect,upper_mw,peak_import_mw,excess_mw,excess_mwh,excess_hours,measured_through_min,coverage_status,penalty_yuan,eligible_grid_hours,requested_reduction_mwh,observed_reduction_mwh,verified_response_mwh,compensated_response_mwh,compensation_yuan
+"C1-IMPOSSIBLE","C1","SIM-PCS-B",30,30,"violated","STORAGE_SCHEDULED_ENERGY_OUTSIDE_RANGE","dispatch@30",1,"event","synthetic_derived",,,,,,,,,,,,,,,,,,,,

@@ -1,0 +1,139 @@
+{
+  "status": "passed",
+  "source_class": "synthetic_result",
+  "annual_verified_hours": 8760,
+  "annual_residual_mw": 1.990074771640593e-14,
+  "annual_physical_ens_mwh": 34.40474259536926,
+  "annual_assessed_ens_mwh": 34.40474259536926,
+  "mode_transfers": [
+    {
+      "rule": "M03",
+      "timeMin": 600
+    },
+    {
+      "rule": "M07",
+      "timeMin": 601
+    },
+    {
+      "rule": "M08",
+      "timeMin": 604.5
+    },
+    {
+      "rule": "M04",
+      "timeMin": 610
+    }
+  ],
+  "verified_steps": [
+    {
+      "step_id": "BS-ESS-VOLTAGE",
+      "time_min": 602,
+      "quality": "pending"
+    },
+    {
+      "step_id": "BS-AUX-RESTORATION",
+      "time_min": 603,
+      "quality": "pending"
+    },
+    {
+      "step_id": "BS-PV-TAKEOVER-ASSESSMENT",
+      "time_min": 604.5,
+      "quality": "validated"
+    }
+  ],
+  "sections": 16,
+  "state_issues": 0,
+  "pool_id": "908542a1b55a464baee055e4eb70e174837b6e1581cad1171445ac5b9c2a99d9",
+  "input_sha256": "673805ad5ac52bae200b43b2e9c3212c83b7217852024d78b47ab901be3a5421",
+  "result_sha256": "3ad6f760faad8c1a0739732865aaea0364c49b51b93fdc1d687c8b8568a66043",
+  "verified_intervals_sha256": "7fc64a8d4bb2117245a62776f41a6d3e759b3af352bc59f75a81734c79760af9",
+  "raw_B_intervals": 6,
+  "verified_B_minutes": 3.5,
+  "selected_B_sections": [
+    {
+      "section_id": "cfb52facebe430ef6dd4c8031b28e8a03af204bc7bca36ae2813cd8d70283716",
+      "start_min": 603.5,
+      "end_min": 604.5,
+      "pcc_mw": 0,
+      "pcs_mw": -22.80024498360138,
+      "pv_mw": 27.954090833333336,
+      "supplied_mw": 4.947638871671755,
+      "pcs_soc_start": 0.7063263651058936,
+      "pcs_soc_end": 0.7082259688545272
+    },
+    {
+      "section_id": "985fc9aaeee90a0b59eca0ae6ec79887681a3e2d38e652468c3c6c42ab6a46b0",
+      "start_min": 601,
+      "end_min": 601.5,
+      "pcc_mw": 0,
+      "pcs_mw": 0,
+      "pv_mw": 0,
+      "supplied_mw": 0,
+      "pcs_soc_start": 0.7067882704435895,
+      "pcs_soc_end": 0.7067880621102561
+    },
+    {
+      "section_id": "0dbb61095d7b6b36821355dfad273192d6d1db2a013bff5fafe99bc3c058fd95",
+      "start_min": 602.5,
+      "end_min": 603,
+      "pcc_mw": 0,
+      "pcs_mw": 5.153845849731953,
+      "pv_mw": 0,
+      "supplied_mw": 4.947638871671755,
+      "pcs_soc_start": 0.706778873513765,
+      "pcs_soc_end": 0.7065526193098293
+    },
+    {
+      "section_id": "857781933d9f74b5acab0baaf9aa55efa8754ed87404bbfb4a49eb7f48f6600b",
+      "start_min": 601.5,
+      "end_min": 602,
+      "pcc_mw": 0,
+      "pcs_mw": 0.1,
+      "pv_mw": 0,
+      "supplied_mw": 0,
+      "pcs_soc_start": 0.7067880621102561,
+      "pcs_soc_end": 0.7067834678120106
+    }
+  ],
+  "negative_controls": [
+    {
+      "variant": "missing_dynamic_permit",
+      "status": "unresolved",
+      "through_min": 602,
+      "final_mode": "B",
+      "reason": "UNKNOWN_DYNAMIC_PERMIT",
+      "mode_transfers": [
+        {
+          "rule": "M03",
+          "timeMin": 600
+        },
+        {
+          "rule": "M07",
+          "timeMin": 601
+        }
+      ],
+      "verified_B_minutes": 1
+    },
+    {
+      "variant": "step_powerflow_failure",
+      "status": "completed",
+      "through_min": 612,
+      "final_mode": "D",
+      "reason": "STEP_POWERFLOW_FAILED",
+      "mode_transfers": [
+        {
+          "rule": "M03",
+          "timeMin": 600
+        },
+        {
+          "rule": "M07",
+          "timeMin": 601
+        },
+        {
+          "rule": "M09",
+          "timeMin": 604.5
+        }
+      ],
+      "verified_B_minutes": 3.5
+    }
+  ]
+}

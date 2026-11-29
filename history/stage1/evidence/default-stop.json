@@ -1,0 +1,61 @@
+{
+  "status": "passed",
+  "source_class": "synthetic_result",
+  "frozen_matched_files": 34,
+  "a1_switch_inventory": {
+    "pcc": "SIM-PCC",
+    "pcc_isolation": [],
+    "switches": [
+      {
+        "id": "SIM-PCC",
+        "closed": true
+      },
+      {
+        "id": "SIM-TIE35",
+        "closed": true
+      },
+      {
+        "id": "SIM-TIE10",
+        "closed": false
+      }
+    ],
+    "locked": [
+      {
+        "id": "SIM-TIE35",
+        "reason": "母联操作 X05/X06 在阶段一锁定"
+      },
+      {
+        "id": "SIM-TIE10",
+        "reason": "母联操作 X05/X06 在阶段一锁定"
+      }
+    ],
+    "a1_candidates": []
+  },
+  "g1_default": {
+    "policy": "stop",
+    "run": {
+      "status": "unresolved",
+      "throughMin": 30,
+      "stop": {
+        "islandId": "1#-R2-ANNUAL-VIRTUAL",
+        "timeMin": 30,
+        "eventId": "dispatch@30",
+        "code": "STORAGE_SCHEDULED_ENERGY_OUTSIDE_RANGE",
+        "detail": {
+          "code": "STORAGE_SCHEDULED_ENERGY_OUTSIDE_RANGE",
+          "id": "SIM-PCS-B",
+          "constraintIds": [
+            "C1-IMPOSSIBLE"
+          ],
+          "minimumMWh": 20,
+          "maximumMWh": 80,
+          "actualMWh": 101.1975
+        }
+      },
+      "reason_code": "STORAGE_SCHEDULED_ENERGY_OUTSIDE_RANGE"
+    },
+    "verified_minutes": 30,
+    "first_hour_status": "partial",
+    "first_hour_verified_demand_mwh": 7.634024330457676
+  }
+}

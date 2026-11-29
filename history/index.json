@@ -1,30 +1,38 @@
 {
   "schema_version": 1,
   "path_base": "repository_root",
-  "guide": "history/README.md",
-  "model": "docs/model.md",
+  "handoff": "history/README.md",
+  "model": "engine/model/TR4_V1_2.scxml",
   "rules": "engine/model/transition_rules.json",
-  "current_receipt": "history/current/receipt.json",
-  "current_coverage": "history/current/README.md",
-  "replay_examples": [
-    "examples/grid-loss-bridge.json",
-    "examples/ems-day.json",
-    "examples/blackstart.json"
+  "collections": [
+    {
+      "id": "ems_24h",
+      "scope": "合成算例，历史执行器完整复跑及输出字节校验",
+      "guide": "history/ems/README.md",
+      "evidence": ["history/ems/数据/核验摘要.json", "history/ems/expected-output-sha256.json"],
+      "verify": ["node", "history/ems/verify.cjs"]
+    },
+    {
+      "id": "stage1_host",
+      "scope": "历史宿主报告与静态凭证校验，年度宿主回归结果取自各自版本记录",
+      "guide": "history/stage1/README.md",
+      "evidence": ["history/stage1/sources.json", "history/stage1/evidence/baseline-probes.json", "history/stage1/evidence/final-regression.json"],
+      "verify": ["python", "-X", "utf8", "history/stage1/verify_evidence.py"]
+    },
+    {
+      "id": "tr4_integration",
+      "scope": "工程联调及历史版本对照，完整年度复算入口见 guide",
+      "guide": "history/integration/README.md",
+      "evidence": ["history/integration/v1.2-verification.json", "history/integration/v2-comparison.csv", "history/integration/historical-traces.json"]
+    },
+    {
+      "id": "current_kernel",
+      "scope": "三个合成输入的双执行器完整输出及实际提交的逐规则覆盖",
+      "guide": "history/current/README.md",
+      "evidence": ["history/current/receipt.json"],
+      "verify": ["node", "tools/verify_acceptance.cjs"]
+    }
   ],
-  "checks": [
-    [
-      "python",
-      "tools/build_model.py",
-      "--check"
-    ],
-    [
-      "node",
-      "--test"
-    ],
-    [
-      "node",
-      "tools/verify_acceptance.cjs"
-    ]
-  ],
-  "tr4_reference": "https://github.com/BMGBMZZZZZ/cases/tree/d1b943a1b79b3884cb315ab7fa1f77734e5e7dba/projects/tr4"
+  "model_build_check": ["python", "tools/build_model.py", "--check"],
+  "regression_suite": ["node", "--test"]
 }

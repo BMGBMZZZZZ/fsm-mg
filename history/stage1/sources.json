@@ -1,0 +1,236 @@
+[
+  {
+    "file": "reports/method.md",
+    "el_grid_source": "阶段一/工程/交付/阶段一方法说明.md",
+    "source_sha256": "3f85e93e0e9e65a23f07aed9d0615f6b57261ac3792a295155c3981f88313bcf",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/constraints.md",
+    "el_grid_source": "阶段一/工程/交付/约束实现对照表.md",
+    "source_sha256": "3519057519762c8dfe3e6d30a370df2db8837335a2ea2e39c9824e64e900d9c5",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/open-items.md",
+    "el_grid_source": "阶段一/工程/交付/待现场确认清单.md",
+    "source_sha256": "637280227306d1a100349801e30fd43bd07b414c23b3a3e7f6618df4348599bd",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/baseline.md",
+    "el_grid_source": "阶段一/工程/交付/WP0_基线复现与核验.md",
+    "source_sha256": "2ba4f87499335b23c47ed75fea276dadc19055f90a3c65cab30bc9448b2aee2b",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/island-switch-and-stop.md",
+    "el_grid_source": "阶段一/工程/交付/A1单岛开关与G1默认停算.md",
+    "source_sha256": "0a817da637ef7ea43c0a3054d4026b5b92306107542ceba73d5c874343af8578",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/planned-islanding.md",
+    "el_grid_source": "阶段一/工程/交付/A2计划离网合成证据.md",
+    "source_sha256": "b6912a0626b96dc9c198f61ef0cea03fbd4d11b56101dd200d5c20b4a0618559",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/outage-recovery.md",
+    "el_grid_source": "阶段一/工程/交付/A2与G6失网恢复验收.md",
+    "source_sha256": "8da5fe9e5095cb50cd85249e71a4dd80483791470efadfbc7a2c0e062f2d7365",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/blackstart.md",
+    "el_grid_source": "阶段一/工程/交付/WP8_黑启动断面合成验收.md",
+    "source_sha256": "12b861b6c2eef11867af0314e89ebdf39a9bff3996271967422aa790df7e68bc",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/state-and-sections.md",
+    "el_grid_source": "阶段一/工程/交付/WP7与WP8_状态审计与断面验收.md",
+    "source_sha256": "395738d34b0f9577b9da0faed688d0f2564f2f1af3d4ef9042ba1e5a76b6ab3c",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/section-coverage.md",
+    "el_grid_source": "阶段一/工程/交付/压力场景断面补足验收.md",
+    "source_sha256": "d061cab2e67787f6033a50a60cbb593a6acc3504fcd52acfd08e55e37a5e5580",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/diesel-commitment.md",
+    "el_grid_source": "阶段一/工程/交付/WP3_柴发启停原则合成验收.md",
+    "source_sha256": "22731ab1f413c9244bad95221473ac6470152ab774de96b44218bc42928973c6",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/s9-stress.md",
+    "el_grid_source": "阶段一/工程/交付/WP6_S9_主方案合成压力复算.md",
+    "source_sha256": "3034d551ebead3dda94684f51b5186c96cedd33eafe293bef0675aa688ca1181",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/total-acceptance.md",
+    "el_grid_source": "阶段一/工程/交付/阶段一_总验收报告.md",
+    "source_sha256": "7fd8ab076bafa06fdeeb572e195b3c2a6f071d51612005e1b03eac503b1825c5",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/stage2-interface.md",
+    "el_grid_source": "阶段一/工程/交付/阶段二接口说明.md",
+    "source_sha256": "e69b1204944f820c0c26204298d79d207f1ffefc500c0c1599c536b2506bb8ce",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/v1-1-notes.md",
+    "el_grid_source": "归档/阶段一/软件/阶段一/工程/扩展/版本记录.md",
+    "source_sha256": "90108db437134edb50f8ad84a0122971b2fa82baf6c608d9882bb534ff4399dd",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "reports/v1-1-regression.md",
+    "el_grid_source": "归档/阶段一/验证/回归实测.md",
+    "source_sha256": "c0d64708a5878d6a710f29730b13139dd408e1276f4679f98740d8e7cca83301",
+    "copy": "text_with_relocated_references"
+  },
+  {
+    "file": "evidence/reference-replay.json",
+    "el_grid_source": "阶段一/工程/results/wp0_reference/node24/reference_replay_report.json",
+    "source_sha256": "9761afcb02939870d4a3ebd4ee050aeac7f1cbf785f8e6dde882b0b7f3c0126b",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/baseline-comparison.json",
+    "el_grid_source": "阶段一/工程/results/wp0/annual-direct-02/baseline_comparison.json",
+    "source_sha256": "ef896f9fb87c066c988093babcbf14f8c4c656018d3987e33e238122a64628a4",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/baseline-probes.json",
+    "el_grid_source": "阶段一/工程/results/wp0_reference/engine_probes_02/probe_report.json",
+    "source_sha256": "c7eb2c7d3f5b06255e0567fb13ba7c1e02aaabab80f0cf804d7ae7a017046201",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/default-stop.json",
+    "el_grid_source": "阶段一/工程/results/wp1b_g1_default_01/g1_default_acceptance.json",
+    "source_sha256": "36faa4b2e815117851170312bfe9aa0ef9c7cf3ad636c49f1f8feabec610573f",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/default-stop-log.csv",
+    "el_grid_source": "阶段一/工程/results/wp1b_g1_default_01/default_stop/constraint_events.csv",
+    "source_sha256": "bd53f84f112c99967e0a54b54ac8f62b75b8d3cc332bb37876cf2768b7f04e3a",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/planned-islanding.json",
+    "el_grid_source": "阶段一/工程/results/wp2_k15_annual_01/k15_acceptance.json",
+    "source_sha256": "23f434b57f6646663a8cc0c532a0d0a05954feecdad77ae93580efdf43ba2c4d",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/planned-evidence.json",
+    "el_grid_source": "阶段一/工程/results/wp2_k15_annual_01/evidence.json",
+    "source_sha256": "c140bd1a1b62118c139049490ca59142fc6937e53f154111807e9e22a864b821",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/planned-islanding-log.csv",
+    "el_grid_source": "阶段一/工程/results/wp2_k15_annual_01/with_evidence/constraint_events.csv",
+    "source_sha256": "92a7e5b0dc0257e8dc587ab7ee5d23a5c8cf4e570f45d15737eedb377a9b5787",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/outage-recovery.json",
+    "el_grid_source": "阶段一/工程/results/wp1b_grid_windows_annual_02/a2_g6_acceptance.json",
+    "source_sha256": "b6ca9098ce7834e0624684b3f8f51b617648a82217452c781a81b8533e57e410",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/outage-recovery-log.csv",
+    "el_grid_source": "阶段一/工程/results/wp1b_grid_windows_annual_02/a2_g6/constraint_events.csv",
+    "source_sha256": "f0e681bb296ab668c593a49066698fc40d20082ef0fb5080ee1ee7b8893fbc55",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/blackstart.json",
+    "el_grid_source": "阶段一/工程/results/phase1_blackstart_acceptance_02/blackstart_acceptance.json",
+    "source_sha256": "e74fdc1050cdf0617eddb2e0e4c9cd96fb3b2f49d572e5cc66505b638f3c42a0",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/blackstart-first.json",
+    "el_grid_source": "阶段一/工程/results/phase1_blackstart_acceptance_01/blackstart_acceptance.json",
+    "source_sha256": "0fa657a1571c15d304e1d7a15a2fd205915a467bc931b39aeaa520e2a3b53b12",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/blackstart-reachability.csv",
+    "el_grid_source": "阶段一/工程/results/phase1_blackstart_acceptance_02/state_reachability.csv",
+    "source_sha256": "f3dfaa9395a625bc1c6571bc7c1dc2ddf151a9553e6c3a8aba3dbb49796fcd90",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/blackstart-dwell.csv",
+    "el_grid_source": "阶段一/工程/results/phase1_blackstart_acceptance_02/state_dwell.csv",
+    "source_sha256": "60a1d73ac28e5d001f5592ba1f96362020ab677c81e0b0509218d700e96ede9e",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/state-audit-sections.json",
+    "el_grid_source": "阶段一/工程/results/wp78_synthetic_02/wp78_acceptance.json",
+    "source_sha256": "10a6e39f3a651cb1f2128b8bdea8469c3c7481a82061815d866d59578d5b0325",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/pressure-sections.json",
+    "el_grid_source": "阶段一/工程/results/wp6_pressure_annual_01/wp78_acceptance.json",
+    "source_sha256": "ba49756cf4f2d1165bbc21ef57b3d25b007dd3d73a62cc639cd5a9712cd9a3e8",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/pressure-coverage.json",
+    "el_grid_source": "阶段一/工程/results/wp8_pressure_coverage_02/pressure_coverage_acceptance.json",
+    "source_sha256": "939be8ec5de5e5222d20d435ad4534d7b7b3a6cfce7ae9b8853efcd739dd5bd7",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/s9-sections.json",
+    "el_grid_source": "阶段一/工程/results/wp6_s9_annual_n20/wp78_acceptance.json",
+    "source_sha256": "5775290a6d07f6712f91ea0c5dd7061d62af921780c00911edd6adf0e5d3802e",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/final-regression.json",
+    "el_grid_source": "阶段一/工程/results/phase1_review_regression_01/verification_summary_v4.json",
+    "source_sha256": "f7a2900846ea3feba84590507b6d23c34192b488deb6856554c1239332d4fc59",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/final-acceptance.json",
+    "el_grid_source": "阶段一/工程/results/phase1_review_final_acceptance_01.json",
+    "source_sha256": "40cca8b4075246b79fcfede425fb5567f357e6df6119d94ac6068a95d82636b9",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/v2-1-acceptance.json",
+    "el_grid_source": "阶段一/工程/results/phase1_v21_acceptance_01.json",
+    "source_sha256": "b916cfee8d73c0315bb9a4c1ee9f07e88eae54c2a9924fbdd73b502c9192a78c",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/pre-v2-1-acceptance.json",
+    "el_grid_source": "阶段一/工程/results/phase1_total_acceptance_01.json",
+    "source_sha256": "a302545363ecc041b8f450e50ad1f2258fb306d80af5d96a26981e53f835f821",
+    "copy": "original_bytes"
+  },
+  {
+    "file": "evidence/v1-1-regression.json",
+    "el_grid_source": "归档/阶段一/验证/regression_results.json",
+    "source_sha256": "3ac5a0391fc67a86e9fadb5872a14b6ade82339180a730d8d1d46ad075db5bd0",
+    "copy": "original_bytes"
+  }
+]

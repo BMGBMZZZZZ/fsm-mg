@@ -1,0 +1,7 @@
+﻿constraint_id,class,target_id,start_min,end_min,status,code,event_id,impact_amount,impact_unit,source_class,proxy_pf,minimum_pf,p_mw,q_estimate_mvar,approximation,dispatch_effect,upper_mw,peak_import_mw,excess_mw,excess_mwh,excess_hours,measured_through_min,coverage_status,penalty_yuan,eligible_grid_hours,requested_reduction_mwh,observed_reduction_mwh,verified_response_mwh,compensated_response_mwh,compensation_yuan
+"A2-CAP","A2","SIM-PCC",4323,4337,"blocked_action","SCHEDULED_DISPATCH_LIMIT","dispatch@4323",2.4350467722918268,"MWh_setpoint","synthetic_derived",,,,,,,,,,,,,,,,,,,,
+"A2-LOSE","A2","SIM-PCC",4380,4680,"satisfied_active","M01","grid/A2-LOSE/0/trip",5,"h","synthetic_derived",,,,,,,,,,,,,,,,,,,,
+"A2-LOSE","A2","SIM-PCC",4680,4680,"satisfied_active","M04","grid/A2-LOSE/0/return",1,"event","synthetic_derived",,,,,,,,,,,,,,,,,,,,
+"G6-DEAD","G6","SIM-PCC",4740,4770,"satisfied_active","M03","grid/G6-DEAD/0/trip",0.5,"h","synthetic_derived",,,,,,,,,,,,,,,,,,,,
+"G6-DEAD","G6","SIM-PCC",4770,4770,"satisfied_active","M06","grid/G6-DEAD/0/return",1,"event","synthetic_derived",,,,,,,,,,,,,,,,,,,,
+"A2-PLAN","A2","SIM-PCC",4780,4780,"blocked_action","PLAN_BLOCKED","grid/A2-PLAN/0/plan-blocked",1,"event","synthetic_derived",,,,,,,,,,,,,,,,,,,,

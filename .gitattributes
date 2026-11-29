@@ -1,3 +1,5 @@
 * text=auto eol=lf
 # Model integrity and checkpoint fingerprints depend on the original file bytes.
 engine/** -text
+history/integration/v1.2-verification.json -text
+history/integration/v2-comparison.csv -text

@@ -1,0 +1,121 @@
+{
+  "status": "passed",
+  "scope": "local_synthetic_phase1",
+  "version": "V2.1",
+  "tests": {
+    "passed": 234,
+    "failed": 0,
+    "evidence": "results/phase1_v21_regression_01.log"
+  },
+  "frozen_reference": {
+    "matched": 34,
+    "checked": 34
+  },
+  "sections": {
+    "count": 861,
+    "pools": 44,
+    "blackstart_B_sections": 4
+  },
+  "genset_policies": {
+    "capacity_shortfall": {
+      "annual_verified_min": 525600,
+      "critical_ens_mwh": 0,
+      "physical_ens_mwh": 12.33404326757461,
+      "rolling_lp_verified_min": 480
+    },
+    "economic": {
+      "annual_verified_min": 525600,
+      "critical_ens_mwh": 0,
+      "physical_ens_mwh": 0,
+      "rolling_lp_verified_min": 480
+    },
+    "forecast_lead": {
+      "annual_verified_min": 525600,
+      "critical_ens_mwh": 0,
+      "physical_ens_mwh": 0,
+      "rolling_lp_verified_min": 480,
+      "foresight": "perfect"
+    }
+  },
+  "rolling_lp": {
+    "combined_annual_classes": 19,
+    "verified_constraint_classes": [
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5",
+      "A6",
+      "A7",
+      "B1",
+      "B2",
+      "B3",
+      "B4",
+      "B5",
+      "C1",
+      "C2",
+      "C3",
+      "C4",
+      "C5",
+      "D1",
+      "D2",
+      "E1",
+      "E2",
+      "E3",
+      "E4",
+      "F1",
+      "F2",
+      "F3",
+      "F4",
+      "G1",
+      "G2"
+    ],
+    "joint_optimal_windows": 2192,
+    "default_backend": "vendored_wasm",
+    "offline_annual_optimal_windows": 2190
+  },
+  "browser": {
+    "calendar_csv_rows": 5,
+    "s6_verified_minute_samples": [
+      25260,
+      238800,
+      525600
+    ],
+    "s6_run": "results/console/a0b63f49-bfc9-45e8-af07-7245cdc4f1e2/runs/legacy_grid_first/S6",
+    "s6_result_sha256": "4754d3e60f5582664382c1b3a983ce27ed1b14722fa2f98da8f9fba93dafb655",
+    "s6_verified_intervals_sha256": "278f0f3f69f6f03477ef32c40a8e387ebbd05585f3d30f449519f7ac8bec85a5",
+    "shift_drag": {
+      "status": "passed",
+      "browser": "Chrome/157.0.8103.79",
+      "selected_windows": 2,
+      "selected_delta_min": 60,
+      "unselected_windows": 1,
+      "unselected_delta_min": 0,
+      "screenshots": [
+        "results/wp5_browser_shift_01/before.jpg",
+        "results/wp5_browser_shift_01/after.jpg"
+      ]
+    }
+  },
+  "evidence": {
+    "pressure": "results/wp8_pressure_coverage_02/pressure_coverage_acceptance.json",
+    "blackstart": "results/phase1_blackstart_acceptance_02/blackstart_acceptance.json",
+    "peak": "results/wp3_peak_active_annual_02/active_peak_acceptance.json",
+    "jointLP": "results/wp4_lp_combination_03/combination_acceptance.json",
+    "caseA2": "results/phase1_lp_event_A2_01/A2_acceptance.json",
+    "caseA4A6A7": "results/phase1_lp_event_A4A6A7_02/A4A6A7_acceptance.json",
+    "caseA5": "results/phase1_lp_event_A5_01/A5_acceptance.json",
+    "caseB1B5": "results/phase1_lp_event_B1B5_02/B1B5_acceptance.json",
+    "caseB3Exhaustion": "results/phase1_lp_event_B3Exhaustion_01/B3Exhaustion_acceptance.json",
+    "s9": "results/wp6_s9_annual_n20/wp78_acceptance.json",
+    "prior_phase1": "results/phase1_total_acceptance_01.json",
+    "genset_policies": "results/wp3_commitment_acceptance_01.json",
+    "legacy_s6": "results/wp3_legacy_s6_post_commitment_01/regression_verification.json",
+    "offline_solver": "results/wp4_highs_offline_acceptance_03/offline_solver_acceptance.json",
+    "joint_rolling_lp": "results/wp4_lp_combination_bundled_01/combination_acceptance.json",
+    "browser": "results/wp5_browser_v21_01/browser_acceptance.json",
+    "sse": "results/wp5_console_live_progress_01/live_progress_acceptance.json",
+    "browser_shift_drag": "results/wp5_browser_shift_01/shift_drag_acceptance.json"
+  },
+  "remaining_design_scope": []
+}

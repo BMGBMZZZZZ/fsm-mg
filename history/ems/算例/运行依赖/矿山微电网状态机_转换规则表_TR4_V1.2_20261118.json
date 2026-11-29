@@ -1,0 +1,1547 @@
+{
+  "name": "矿山微电网状态机转换规则表",
+  "version": "1.2",
+  "date": "2026-11-18",
+  "sources": [
+    {
+      "id": "详设 V1.1",
+      "file": "微电网状态机详细设计_时序潮流与短路用_V1.1_20261118.md",
+      "sections": [
+        "2.2–2.5",
+        "3.3–3.6",
+        "4–10",
+        "12.4"
+      ]
+    },
+    {
+      "id": "方法 V1.0",
+      "file": "状态机驱动时序潮流与短路_方法说明_V1.0_20261118.md",
+      "sections": [
+        "3–5",
+        "10"
+      ]
+    },
+    {
+      "id": "上一版规则表",
+      "file": "矿山微电网状态机_转换规则表_TR4.json",
+      "sections": [
+        "公共守卫、转换、同刻执行阶段"
+      ]
+    }
+  ],
+  "field_contract": {
+    "id": "全表唯一编号，编号不表示优先级。",
+    "layer": "M 岛级主模式，F 在线源组合与参考，U 逐台机组，X 元件与开关，L 负荷级别与负荷组。",
+    "from": "源状态数组。* 表示跟踪当前物理拓扑。",
+    "to": "目标数组。$same 为原值，$actual_topology 由开关实际反馈和有效退出掩码重建；$shed_stage、$restored_stage 按实际发生的组级投切更新，允许等级不变。",
+    "trigger": "事件和条件逻辑，含必要的宿主与 SCXML 分工。",
+    "guards": "本次 ready 或本层判定所引用的 K 守卫编号；正、反及条件分支按 trigger 解释。M07 的条件 K16 和 M11 放宽资格的 K11 分开列入 refs。",
+    "actions": "有序动作说明；发令只预约，按实际完成事实提交。",
+    "commit": "提交或更新时间条件。",
+    "on_fail": "阻塞、物理失效、未知及后续分支说明。",
+    "snapshots": "本条原表明确指定的快照类型（零时长）。空数组表示无逐条指定；事件、负荷分批恢复及 B 步骤仍按快照规程留痕。",
+    "refs": "来源章节与相关分支、后续恢复或专项语义的索引。",
+    "phase1_enabled": "本期是否允许分派此条；true 仍需符合对应项目类型、许可、范围及全部适用守卫。",
+    "mode_to_source": "每条 cases[].predicate 读取当前转换提交后实际参考类型 reference_kind 及实际连接、具备带载条件的机组台数。online_gensets_min 与 online_gensets_max 为闭区间，null 表示该端不限制；blackstart 与 none 为 B、D 的抽象参考标签，两端均为 null。不得用未来可启动机组或发出的参考切换命令匹配。"
+  },
+  "phase1": {
+    "island_count": 1,
+    "mixed_enabled": false,
+    "provisional_blackstart_enabled": false,
+    "disabled_rules": [
+      "F04",
+      "X05",
+      "X06"
+    ],
+    "topology_scope": "X01/X04 跟踪单岛内设备掩码、故障、修复与重识别；X02/X03 仅限单岛内转供与倒闸。拟分裂、合并、跨岛供电、出现多个需分别推演的供电岛时，保留动作事实与时间，标记超出首期，停止向后发布该范围的单岛结果并交多岛扩展。普通负荷／馈线退出按实际隔离、失供计量。",
+    "source_scope": "F04 特殊直接接替保留给扩展。M01/M02 的获准机组参考、IEG→IG 的 F03 与 B→I 的合法 IG 仍按实际状态处理。",
+    "blackstart_scope": "逐步校核后正式推进。待验证或纯数值不收敛停在当前检查点，已发生的能耗和供电区间照录；关键步骤明确物理失败按 M09 或已配置安全回退。AT45 的 provisional 分支归后续。",
+    "project_scope": "纯离网禁止通往 G，并强制启用黑启动能量保护；并离网型 I 态按 Q13 配置。",
+    "project_options": "M10 为可配置路径，默认关闭；并网柴发及再并网退出和临时并网许可按 Q02。"
+  },
+  "runtime": {
+    "initialization": "用实际开关、能源、带电范围和有效参考识别单岛，将首次装载归入 G、I、D；全停不等于所有设备均故障。 非法初态返回 INIT_REJECTED，并用 initError 记录原因；修正初始化事实后须新建实例重新装载。",
+    "guard_values": [
+      "true",
+      "false",
+      "unknown"
+    ],
+    "unknown": "unknown 附原因；无充分证据不能正式提交，本期不生成暂定 B 成功后缀。实际仍带电但保护／接地配置未获准时记违规。",
+    "transition_log_fields": [
+      "transition_id",
+      "source_state",
+      "trigger_ids",
+      "guard_results",
+      "actions",
+      "effective_time",
+      "target_state",
+      "reason_codes",
+      "snapshot_ids"
+    ],
+    "idempotence": "同级外部事件按 target_id、event_id 稳定排序；实际动作按 operation_token 去重；同刻重复状态/动作指纹记 LOGIC_CYCLE。",
+    "online_units": "n_G_online 包含实际连接且可带载的 ONLINE、尚未分闸的 UNLOADING；后者按当前卸载进度和反向取消许可计入能力。",
+    "bs_step_phases": [
+      "WAIT",
+      "EXECUTE",
+      "HOLD",
+      "CHECK",
+      "DONE"
+    ],
+    "bs_failure": "FAILED 后按路径处理；默认中止，重试或退步须有明确路径、间隔和次数。",
+    "snapshot_policy": "快照时长为零，能量与缺供仅在正时长区间积分。M03/M05 的失电原因、M11 的受控停机原因、M09 的失败步骤与 S_BS 关联；M06 首批送电后按后续各批实际恢复留痕。M07 的 S_BS 在首步执行时记录，M08 的 S_BS 对应已验证末步。",
+    "p2_island_order": [
+      "M05",
+      "M04",
+      "M11"
+    ],
+    "m07_ready": "ready.M07 由宿主提供普通黑启动路径合取；k16 独立上报，SCXML 按 controlledShutdown 条件检查。M06 已具备或仍在途时优先，纯离网排除公网路径。",
+    "m11_ready": "SCXML 使用同一 socSeq 的 bsEdge；f03Ready、reserveRelease 均须明确 false 才能提交 M11。无接管候选机时 f03Ready=false，未知值不能视为失败。"
+  },
+  "soc_policy": {
+    "event": "fsm.soc",
+    "fields": [
+      "socSeq",
+      "socPrev",
+      "socNow",
+      "socBs",
+      "socShed",
+      "deltaSoc",
+      "netDischarge"
+    ],
+    "outputs": [
+      "bsEdge",
+      "shedEdge",
+      "bsArmed",
+      "shedArmed",
+      "socSampleValid"
+    ],
+    "sequence": "每岛 socSeq 递增。fsm.evaluate 引用最新有效 fsm.soc 的相同 socSeq。重复、过期或无效样本不触发低 SOC 转换。",
+    "basis": "按参与供电／接管储能的最小 SOC 等项目批准口径输入；netDischarge 为本段净放电事实，须与边界积分一致，不能由 SOC 处于低位替代。",
+    "thresholds": "socBs、socShed、deltaSoc 均采用 SOC 的原始 0～1 比例。δ=deltaSoc 由项目配置，需满足阈值加回差可达。grid_tied 的 I 态未启用预留保护时显式传 socBs=null，仅计算 shedEdge；off_grid 必须给有效 socBs。",
+    "edges": "对每个有效阈值 T 独立维护 armed。仅 armed、netDischarge===true、socPrev>T 且 socNow≤T 时产生本次有效下穿边沿，消费后不复用。连续保持低于阈值、中间增加子步或主步换页都不产生新边沿。",
+    "rearm": "M08 后两门闩分别解除武装。各门闩仅在其阈值 T+deltaSoc 处或以上重新武装；首有效样本若 socPrev 已达相应复位点，可在同一帧识别随后真实下穿。低位充电期间抑制 M11 和 L01 的 SOC 单独分支。",
+    "enforcement": "回差只限制重复的 SOC 转换。L01 容量不足分支仍即时评估。到／低于有效保留边界时切断未获豁免的储能交流放电，必要时按实际供给能力减载、接管或明确物理无解后执行 M05。直流辅电按本机边界单列，不因清除边沿而释放储备。"
+  },
+  "revision_notes": [
+    {
+      "source": "详设 V1.1 §3.3、M11、AT47/48/50",
+      "previous": "以到达 SOC_bs 边界描述受控停机，未就黑启动后 SOC 已低于储备且正在充电规定方向与回差。",
+      "current": "M11 使用已武装的净放电向下穿越；M08 低位充电期先解除武装，各阈值独立按回差重武装。仍逐区间执行储备下限。"
+    },
+    {
+      "source": "详设 V1.1 §8.2、AT19",
+      "previous": "仅 SOC≤SOC_shed 时每主步最多减一阶段；持续低 SOC 可在后续主步继续提升。",
+      "current": "仅 SOC 分支改为一次真实向下穿越只触发一次，并保留每主步最多一级的限制。持续低位跨主步不再叠加阶段；恢复至重武装点后再次真实下穿才产生下一次。容量不足可同刻连续减载，仍按 AT18 处理。"
+    },
+    {
+      "source": "详设 V1.1 §9.3、AT45；方法 V1.0 §10",
+      "previous": "定义潮流待验证时生成 provisional 后缀及回放的扩展方法。",
+      "current": "首期逐步验证并关闭 provisional 成功，明确启用后方可扩展。"
+    },
+    {
+      "source": "详设 V1.1 §6.1、§7；方法 V1.0 §10",
+      "previous": "完整规格包含 F04、分合岛及系统 MIXED 摘要。",
+      "current": "首期单岛。F04/X05/X06 禁用，仅在保留的扩展契约中描述，多岛轨迹及统计不计入首期。"
+    },
+    {
+      "source": "详设 V1.1 §5、§10.2；原岛级模型 I 态规则顺序",
+      "previous": "旧 SCXML 在 I 中先检查 M05，再检查 M11、M04。",
+      "current": "按 P2 已反馈的物理事实与边沿裁定 I 的同时刻优先级 M05 > M04 > M11。M07 的普通 ready 与 SCXML 核定是否适用 K16 分开。"
+    }
+  ],
+  "dispatch_phases": [
+    {
+      "id": "P0",
+      "operation": "确认上一子区间已积分到 t_e，保存 t_e^-",
+      "constraint": "若已在区间结束时积分不得重复；不先使用 t_e 后的新源能力积分过去"
+    },
+    {
+      "id": "P1",
+      "operation": "合并同刻外部事件、硬故障和能量边界；计算最终可用性",
+      "constraint": "同刻修复不能覆盖新故障；故障优先于计划合闸和普通恢复"
+    },
+    {
+      "id": "P2",
+      "operation": "处理已到期操作的实际反馈",
+      "constraint": "合闸若被 P1 闭锁则取消；跳闸始终保留；修复仅解除对应原因 已实际完成的合法合闸先更新供电事实，在 P3 可参与 M04 仲裁。仅发令或检测到外侧来电均不满足。"
+    },
+    {
+      "id": "P3",
+      "operation": "重识岛，执行参考接管、许可快切／快限发和失电确认",
+      "constraint": "按第 5.1 节核对连续接管和真实失电；首期只调度单岛。P2 反馈后 I 中同时可提交的 M 转换按 M05、M04、M11 优先级仲裁。"
+    },
+    {
+      "id": "P4",
+      "operation": "当前能力校核，连续减载升级，申请机组启动／变更",
+      "constraint": "启动请求不增加当前容量；同一机组不得重复启动"
+    },
+    {
+      "id": "P5",
+      "operation": "电网恢复／普通负荷恢复／正常停机的低优先级请求",
+      "constraint": "先合格电源恢复，后普通负荷恢复；不得撤销当步安全动作"
+    },
+    {
+      "id": "P6",
+      "operation": "按策略生成出力，计算下一关键时刻，输出区间／快照",
+      "constraint": "只有稳定且合法的状态进入正时长区间"
+    }
+  ],
+  "guards": [
+    {
+      "id": "K01",
+      "name": "ENERGIZE_OK",
+      "definition": "目标路径故障已隔离、无有效检修闭锁、操作权限成立、辅助电源可用、接地配置及保护配置获准"
+    },
+    {
+      "id": "K02",
+      "name": "LOCAL_REF_READY",
+      "definition": "至少一个实际可带载的本地源构网就绪，已连接或有获准的连续接管动作；相关最少储能台数与保护配置满足"
+    },
+    {
+      "id": "K03",
+      "name": "FAST_BALANCE_OK",
+      "definition": "第 3.5 节双向快速平衡、Q／电流、动作延时和短时持续能力均通过"
+    },
+    {
+      "id": "K04",
+      "name": "STEADY_OK(r)",
+      "definition": "第 3.4 节存在可行稳态出力，并满足备用目标 r；含桥接等待阶段的能量条件"
+    },
+    {
+      "id": "K05",
+      "name": "GRID_READY",
+      "definition": "grid_tied 项目；目标 PCC 外侧可用且连续稳定时间≥T_stab；该端口无闭锁；K01 成立"
+    },
+    {
+      "id": "K06",
+      "name": "SYNC_OK",
+      "definition": "两侧带电时有独立输入的检同期许可；一侧无压时有检无压送电许可；不由普通潮流相角自行推断同期过程"
+    },
+    {
+      "id": "K07",
+      "name": "START_OK(j)",
+      "definition": "j 无故障、检修、闭锁；停机时长≥T_off_min；燃料及启动／辅助电源足够；未超重试限制"
+    },
+    {
+      "id": "K08",
+      "name": "STOP_OK(j)",
+      "definition": "j 已运行≥T_on_min；孤网正常停机要求相关 SOC 达 SOC_stop、停 j 后 K02 和 K04(R) 成立；并网按已授权退出策略检查有效外部参考及停 j 后 K04(R)，不无条件要求本地参考；均不得破坏当前恢复路径"
+    },
+    {
+      "id": "K09",
+      "name": "SHED_AVAILABLE",
+      "definition": "尚有本岛在供、允许切除的负荷组；含合岛后 shed_stage≤L 但仍在供的组；按第 8.2 节顺序选择并重算 P/Q"
+    },
+    {
+      "id": "K10",
+      "name": "RESTORE_OK(group)",
+      "definition": "组不受故障／检修隔离；恢复后含冷负荷满足 K04(R)、ΔP_hys、能量和工艺启动条件，且未被当步安全锁禁止"
+    },
+    {
+      "id": "K11",
+      "name": "BLACKSTART_OK",
+      "definition": "合格黑启动源、K01、步骤表和必要判据齐全；准备时间满足；预计可覆盖等待与步骤耗能；重试许可成立"
+    },
+    {
+      "id": "K12",
+      "name": "BS_STEP_OK(k)",
+      "definition": "当前步骤动作实际完成，保持时间满足，步骤潮流有效且满足项目 V／I／投入量判据；所需动态／涌流许可为有效输入"
+    },
+    {
+      "id": "K13",
+      "name": "POLICY_START",
+      "definition": "孤网 SOC 触发或容量／前瞻不足；并网则必须由并网柴发许可及对应容量／计划策略授权"
+    },
+    {
+      "id": "K14",
+      "name": "REF_TRANSFER_OK",
+      "definition": "候选参考源满足 K02，转移操作许可有效，前后快速与稳态能力可行；不能用未来可启动源代替当前可接管源"
+    },
+    {
+      "id": "K15",
+      "name": "PLAN_ISLAND_OK",
+      "definition": "计划预处理已完成，SOC≥SOC_isl，K01～K04 成立，PCC 预调至项目容差内且操作许可成立"
+    },
+    {
+      "id": "K16",
+      "name": "RESTORE_WINDOW_OK",
+      "definition": "仅用于受控停机（M11）后的再次黑启动。存在可用柴发作为后续电源时直接成立；否则要求当前光伏可用功率连续 T_pv_stable 不低于“必保负荷 + 最小充电功率”。只用当前和已发生的数据，不使用未来曲线，避免前瞻泄露。不成立时保持 D，防止黑启动后再次耗尽"
+    }
+  ],
+  "mode_to_source": [
+    {
+      "id": "M01",
+      "target_mode": "I",
+      "cases": [
+        {
+          "when": "当前实际参考为具备资格和能力的储能，n_G_online=0。",
+          "set_F": "IE",
+          "predicate": {
+            "reference_kind": "ess",
+            "online_gensets_min": 0,
+            "online_gensets_max": 0
+          }
+        },
+        {
+          "when": "当前实际参考为具备资格和能力的储能，n_G_online≥1。",
+          "set_F": "IEG",
+          "predicate": {
+            "reference_kind": "ess",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        },
+        {
+          "when": "当前实际参考为获准并已带载、具备构网能力的机组，n_G_online≥1。",
+          "set_F": "IG",
+          "predicate": {
+            "reference_kind": "genset",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "依据故障后存活源、快切及实际交接决定；有柴发并不必然为 IEG，实际机组作参考应为 IG。"
+    },
+    {
+      "id": "M02",
+      "target_mode": "I",
+      "cases": [
+        {
+          "when": "当前实际参考为具备资格和能力的储能，n_G_online=0。",
+          "set_F": "IE",
+          "predicate": {
+            "reference_kind": "ess",
+            "online_gensets_min": 0,
+            "online_gensets_max": 0
+          }
+        },
+        {
+          "when": "当前实际参考为具备资格和能力的储能，n_G_online≥1。",
+          "set_F": "IEG",
+          "predicate": {
+            "reference_kind": "ess",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        },
+        {
+          "when": "当前实际参考为获准并已带载、具备构网能力的机组，n_G_online≥1。",
+          "set_F": "IG",
+          "predicate": {
+            "reference_kind": "genset",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "计划离网动作已完成后按实际参考判型，包括已由获准机组建压的 IG。"
+    },
+    {
+      "id": "M03",
+      "target_mode": "D",
+      "cases": [
+        {
+          "when": "该岛已确认失电。",
+          "set_F": "NONE",
+          "predicate": {
+            "reference_kind": "none",
+            "online_gensets_min": null,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "清除供电参考，保留设备可用性、独立能量和辅电。"
+    },
+    {
+      "id": "M04",
+      "target_mode": "G",
+      "cases": [
+        {
+          "when": "外部参考实际可达，n_G_online=0。",
+          "set_F": "G0",
+          "predicate": {
+            "reference_kind": "grid",
+            "online_gensets_min": 0,
+            "online_gensets_max": 0
+          }
+        },
+        {
+          "when": "外部参考实际可达，n_G_online≥1。",
+          "set_F": "GG",
+          "predicate": {
+            "reference_kind": "grid",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "合闸成功后外网作参考，仍带载的机组保留为 GG。存在授权退出请求时挂 stop_pending，待适用 K08、实际卸载分闸后才归 G0。若禁止长期并网，Q02 必须明确短时过渡许可和退出规程。"
+    },
+    {
+      "id": "M05",
+      "target_mode": "D",
+      "cases": [
+        {
+          "when": "该岛已确认失电。",
+          "set_F": "NONE",
+          "predicate": {
+            "reference_kind": "none",
+            "online_gensets_min": null,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "恢复等待时保留已发启动动作并重评安全性。"
+    },
+    {
+      "id": "M06",
+      "target_mode": "G",
+      "cases": [
+        {
+          "when": "外部参考实际可达，n_G_online=0。",
+          "set_F": "G0",
+          "predicate": {
+            "reference_kind": "grid",
+            "online_gensets_min": 0,
+            "online_gensets_max": 0
+          }
+        },
+        {
+          "when": "外部参考实际可达，n_G_online≥1。",
+          "set_F": "GG",
+          "predicate": {
+            "reference_kind": "grid",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "死母线直接由电网复电时通常为 G0；仅当并网供电范围内机组已实际连接并能够带载时归 GG。恢复队列和最小运行计时按实保留。"
+    },
+    {
+      "id": "M07",
+      "target_mode": "B",
+      "cases": [
+        {
+          "when": "已进入受控黑启动步序。",
+          "set_F": "BS",
+          "predicate": {
+            "reference_kind": "blackstart",
+            "online_gensets_min": null,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "F=BS 代表执行步序，逐步写入起始源和实际送电范围；不能在首步 WAIT 就记为全岛带电。"
+    },
+    {
+      "id": "M08",
+      "target_mode": "I",
+      "cases": [
+        {
+          "when": "当前实际参考为具备资格和能力的储能，n_G_online=0。",
+          "set_F": "IE",
+          "predicate": {
+            "reference_kind": "ess",
+            "online_gensets_min": 0,
+            "online_gensets_max": 0
+          }
+        },
+        {
+          "when": "当前实际参考为具备资格和能力的储能，n_G_online≥1。",
+          "set_F": "IEG",
+          "predicate": {
+            "reference_kind": "ess",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        },
+        {
+          "when": "当前实际参考为获准并已带载、具备构网能力的机组，n_G_online≥1。",
+          "set_F": "IG",
+          "predicate": {
+            "reference_kind": "genset",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "最终验证时按实际参考和带载机组确认 IE、IEG、IG。仅充电或 SOC 回升不自动改变参考源。"
+    },
+    {
+      "id": "M09",
+      "target_mode": "D",
+      "cases": [
+        {
+          "when": "该岛已确认失电。",
+          "set_F": "NONE",
+          "predicate": {
+            "reference_kind": "none",
+            "online_gensets_min": null,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "保留本次恢复周期是否源自 M11 的标志，以及已发生的供电和能耗。"
+    },
+    {
+      "id": "M10",
+      "target_mode": "G",
+      "cases": [
+        {
+          "when": "外部参考实际可达，n_G_online=0。",
+          "set_F": "G0",
+          "predicate": {
+            "reference_kind": "grid",
+            "online_gensets_min": 0,
+            "online_gensets_max": 0
+          }
+        },
+        {
+          "when": "外部参考实际可达，n_G_online≥1。",
+          "set_F": "GG",
+          "predicate": {
+            "reference_kind": "grid",
+            "online_gensets_min": 1,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "中止 B 且电网送电实际完成，按实际在网带载机组取 G0 或 GG。Q02 避免未授权并网或提前退出；原已带电范围按实移交。"
+    },
+    {
+      "id": "M11",
+      "target_mode": "D",
+      "cases": [
+        {
+          "when": "该岛已确认失电。",
+          "set_F": "NONE",
+          "predicate": {
+            "reference_kind": "none",
+            "online_gensets_min": null,
+            "online_gensets_max": null
+          }
+        }
+      ],
+      "note": "取消供电参考，切除剩余负荷，但保留独立能量、实际辅电和受控停机标志。"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "M01",
+      "layer": "M",
+      "from": [
+        "G"
+      ],
+      "to": [
+        "I"
+      ],
+      "trigger": "公网路径失去；K01、K02、K03；后续可达 K04(R_min)",
+      "guards": [
+        "K01",
+        "K02",
+        "K03",
+        "K04"
+      ],
+      "actions": [
+        "冻结事件前设定，按实际分闸更新拓扑和在线源。",
+        "执行获准快切、快限发及连续参考转移，校核本岛后续稳态及桥接条件。"
+      ],
+      "commit": "PCC 已分闸，事件后本岛的连续接管或获准快速动作满足相应时序。",
+      "on_fail": "即时物理保供失败进 M03；仅桥接能量不足先评估允许减载；仅审批／配置不合格而实际仍带电时记录配置违规。若故障产生多个需独立推演的供电岛，记录实际拓扑并结束本条首期推演，转多岛扩展。",
+      "snapshots": [
+        "S_PRE",
+        "S_RAW",
+        "S_FAST",
+        "S_STEADY"
+      ],
+      "refs": [
+        "详设 V1.1 §5",
+        "M03"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M02",
+      "layer": "M",
+      "from": [
+        "G"
+      ],
+      "to": [
+        "I"
+      ],
+      "trigger": "计划离网命令；K15",
+      "guards": [
+        "K15"
+      ],
+      "actions": [
+        "完成预调后发分闸命令，至动作生效才切参考；按实际在线源确定 F"
+      ],
+      "commit": "PCC 实际分闸并完成参考转换。",
+      "on_fail": "保持 G，输出 PLAN_BLOCKED；若公网实际失去则转 M01/M03",
+      "snapshots": [
+        "S_PRE",
+        "S_FAST",
+        "S_STEADY"
+      ],
+      "refs": [
+        "详设 V1.1 §5",
+        "M01",
+        "M03"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M03",
+      "layer": "M",
+      "from": [
+        "G"
+      ],
+      "to": [
+        "D"
+      ],
+      "trigger": "公网已失且 M01 无即时保供方案",
+      "guards": [],
+      "actions": [
+        "隔离无效路径，置失电组，保留设备能量及辅电，启动恢复等待"
+      ],
+      "commit": "实际失网后的受影响岛无即时物理供电方案。",
+      "on_fail": "仅当已确认本岛无法即时保供时提交；M01 未知不会确认失电。若事故形成多个需独立推演的供电岛，记录实际拓扑并转多岛扩展。",
+      "snapshots": [
+        "S_PRE",
+        "S_RAW"
+      ],
+      "refs": [
+        "详设 V1.1 §5",
+        "M01"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M04",
+      "layer": "M",
+      "from": [
+        "I"
+      ],
+      "to": [
+        "G"
+      ],
+      "trigger": "并离网型。K05、K06 且合闸后各端口约束可行，P2 已收到有效合闸成功反馈。",
+      "guards": [
+        "K05",
+        "K06"
+      ],
+      "actions": [
+        "发出获准合闸命令，收到实际反馈后更新外部参考。",
+        "保留减载与负荷恢复记忆。按实际连接和带载状态确定 GG 或 G0，并按 Q02 处理后续退出请求。"
+      ],
+      "commit": "P2 已确认合闸生效、外部参考可达，并排除独立物理失电 M05。",
+      "on_fail": "公网仅可用、同期许可失效或合闸仍在途时保持 I。缺少 Q02 过渡许可时阻塞依赖该许可的计划合闸；若已经实际接入则如实记录并网机组及违规／待确认事实。",
+      "snapshots": [
+        "S_PRE",
+        "S_STEADY"
+      ],
+      "refs": [
+        "详设 V1.1 §5、§6.1、Q02",
+        "F07",
+        "U05",
+        "U06"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M05",
+      "layer": "M",
+      "from": [
+        "I"
+      ],
+      "to": [
+        "D"
+      ],
+      "trigger": "存在独立证实的物理失电事实：当前参考已经丧失且 K14 已知不成立；或 L3 后连必保负荷仍不能取得实际平衡且无获准转供。单纯到达 SOC_bs 归 M11 专项判断。",
+      "guards": [
+        "K14"
+      ],
+      "actions": [
+        "记录失电时刻、受影响负荷与原因；保留已发启动动作，重评安全性"
+      ],
+      "commit": "P1 故障及 P2 反馈生效后确认供电事实，优先于 M04、M11。",
+      "on_fail": "只是未满足完整备用但仍能供电：不自动 D，记 DEGRADED_RESERVE；数值未知：unresolved",
+      "snapshots": [
+        "S_PRE",
+        "S_RAW"
+      ],
+      "refs": [
+        "详设 V1.1 §5"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M06",
+      "layer": "M",
+      "from": [
+        "D"
+      ],
+      "to": [
+        "G"
+      ],
+      "trigger": "K05；检无压许可；目标路径可送电",
+      "guards": [
+        "K05",
+        "K06"
+      ],
+      "actions": [
+        "先送空母线／首批许可负荷，G 态保留恢复队列，按分组冷负荷恢复"
+      ],
+      "commit": "获准路径已送电，转 G 后逐批恢复负荷。",
+      "on_fail": "保持 D；路径或容量不满足则阻塞，不将全部负荷当作已恢复",
+      "snapshots": [
+        "S_PRE",
+        "S_STEADY"
+      ],
+      "refs": [
+        "详设 V1.1 §5、§8.3",
+        "K06：单侧无压分支",
+        "M07：同刻后备路径"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M07",
+      "layer": "M",
+      "from": [
+        "D"
+      ],
+      "to": [
+        "B"
+      ],
+      "trigger": "ready.M07 仅包含 K11、准备定时到期、启动步骤和重试资格等本路径前提。并离网型另须已排除可执行或在途的 M06；由 SCXML 按 controlledShutdown 决定是否额外要求 k16===true。",
+      "guards": [
+        "K11"
+      ],
+      "actions": [
+        "选定启动源和步骤序列，锁定 sequence_id，保留 controlledShutdown 恢复周期标志。",
+        "进入首步 WAIT，预约动作和超时。"
+      ],
+      "commit": "选定序列并进入首步 WAIT；服务范围随各步实际操作更新。",
+      "on_fail": "保持 D，记录原因及 retry_due。有效或在途的 M06 优先；受控停机后的 K16 未满足或未知时等待。普通失电和普通失电恢复失败的重试无 K16 要求。",
+      "snapshots": [
+        "S_BS"
+      ],
+      "refs": [
+        "详设 V1.1 §5、§9、§10.2",
+        "M06：直接送电优先",
+        "K16：SCXML 依据 controlledShutdown 条件单独判断，不计入 ready.M07",
+        "M09：重试期间继承同一受控停机标志"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M08",
+      "layer": "M",
+      "from": [
+        "B"
+      ],
+      "to": [
+        "I"
+      ],
+      "trigger": "每一步的实际动作、保持期、K12 潮流和必需的动态许可均已验证；末步确认完成且 K02、K04(R_min) 成立。 SCXML 同时要求 ready.M08===true 且 bsStepQuality==='validated'，质量未达 validated 或缺项均停在 B。",
+      "guards": [
+        "K02",
+        "K04",
+        "K12"
+      ],
+      "actions": [
+        "按顺序确认每一步，在最后一步验证后提交完成记录。",
+        "按实际参考和带载机组选 F；保留待恢复负荷队列。恢复后低 SOC 且正在充电时执行 soc_policy 的回差与重武装逻辑。"
+      ],
+      "commit": "仅在最后一步和此前各步都已验证后正式进入 I。首期禁止 provisional DONE、I 或依赖后缀。",
+      "on_fail": "缺失证据、待潮流或纯数值不收敛时止于当前步骤，正式成功不推进；明确物理失败按路径处理（默认 M09）。保留已发生的动作、耗能及供电区间。",
+      "snapshots": [
+        "S_BS",
+        "S_STEADY"
+      ],
+      "refs": [
+        "详设 V1.1 §5、§9.1–9.3",
+        "方法 V1.0 §10：暂定历史门控列入后续",
+        "M09",
+        "L01",
+        "M11"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M09",
+      "layer": "M",
+      "from": [
+        "B"
+      ],
+      "to": [
+        "D"
+      ],
+      "trigger": "源故障、辅电失效、步超时或明确的关键步骤校核失败",
+      "guards": [],
+      "actions": [
+        "按路径表退出／隔离，取消失效操作，累计实际耗能与失供，增加失败次数。",
+        "保留本轮进入 B 时的 controlledShutdown 标志，使受控停机后的重试仍检查 K16。"
+      ],
+      "commit": "失败事实确认，执行已配置的安全退出；已耗能量及真实供电保留。",
+      "on_fail": "经有时间间隔的重试许可后才能再 M07；纯数值不收敛记 unresolved 并暂停正式推进",
+      "snapshots": [
+        "S_BS"
+      ],
+      "refs": [
+        "详设 V1.1 §5",
+        "M07"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M10",
+      "layer": "M",
+      "from": [
+        "B"
+      ],
+      "to": [
+        "G"
+      ],
+      "trigger": "仅当配置允许中止；K05、K06；受控退出 B 路径具备",
+      "guards": [
+        "K05",
+        "K06"
+      ],
+      "actions": [
+        "取消未执行 B 操作，保持实际已带电范围，完成电网送电后进入 G 恢复队列"
+      ],
+      "commit": "获准中止并完成电网送电。",
+      "on_fail": "项目默认不允许中止 B。若条件不满足保持 B，按既定步骤进入 I 后再按 M04 同期；若有在线机组，还须按 Q02 核定并网或过渡许可。",
+      "snapshots": [
+        "S_PRE",
+        "S_STEADY"
+      ],
+      "refs": [
+        "详设 V1.1 §5、Q02、Q09",
+        "M04"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "M11",
+      "layer": "M",
+      "from": [
+        "I"
+      ],
+      "to": [
+        "D"
+      ],
+      "trigger": "仅在 I 且黑启动预留保护启用。在参考储能有效 SOC_bs 向下穿越（bsEdge）且净放电时评估。无已带载接管机组或连续接管 K14 已知不成立，且储备放宽明确不成立。首次恢复低 SOC 充电及未重武装时不视为新穿越。 bsEdge 必须来自与当前 fsm.evaluate 的 socSeq 一致的最新有效 fsm.soc。",
+      "guards": [
+        "K14"
+      ],
+      "actions": [
+        "切除本岛剩余负荷（含 never 组），储能停止交流输出转待机。",
+        "记录 CONTROLLED_SHUTDOWN、时刻及保留能量，置 controlledShutdown=true。D 中按实际策略继续积分辅电。"
+      ],
+      "commit": "精确到界；在独立失电 M05、已实际合闸 M04、可连续接替 F03 和允许释放预留均排除后，按已确认的受控停机提交。",
+      "on_fail": "有带载柴发且可连续接替时先执行 F03 并停止储能交流放电；合格放宽成立按允许的下限继续；接管或放宽未知时标记 unresolved、停止越界推演。屏蔽 SOC 重复触发期间仍执行预留放电下限和物理失电处理。",
+      "snapshots": [
+        "S_PRE"
+      ],
+      "refs": [
+        "详设 V1.1 §3.3、§5；V1.2 方向与回差修订",
+        "F03：是否能连续接替由 K14 核定",
+        "K11：仅在 release_if_genset_blackstart 已启用时，验证具有独立启动电源的合格柴发，作为放宽条件",
+        "M07：停机后的恢复另行判断 K11、K16；两者不属于本次停机的直接守卫",
+        "M05、M04：P2 反馈后 I 态仲裁"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "F01",
+      "layer": "F",
+      "from": [
+        "IE"
+      ],
+      "to": [
+        "IEG"
+      ],
+      "trigger": "I/IE 中首台机组已走完启动、暖机和同期，实际合闸且具备带载能力。",
+      "guards": [],
+      "actions": [
+        "继续使用储能参考，更新实际机组集合。"
+      ],
+      "commit": "首台机组实际并机且可带载，储能仍参考。",
+      "on_fail": "启动中仍 IE；并机失败保留 IE 并重评桥接",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "F02",
+      "layer": "F",
+      "from": [
+        "IEG"
+      ],
+      "to": [
+        "IE"
+      ],
+      "trigger": "末台机组正常退出获准 K08，储能 K02、K04 成立。",
+      "guards": [
+        "K02",
+        "K04",
+        "K08"
+      ],
+      "actions": [
+        "先卸载再分闸，按实际反馈移出最后一台机组。"
+      ],
+      "commit": "末台机组实际分闸，储能保持参考与供电能力。",
+      "on_fail": "条件不足不发普通停机；强制跳闸按故障路径处理",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "F03",
+      "layer": "F",
+      "from": [
+        "IEG"
+      ],
+      "to": [
+        "IG"
+      ],
+      "trigger": "IEG 中储能失去参考资格或到达受保护 SOC_bs，已在线机组满足 K14 且可连续接替。",
+      "guards": [
+        "K14"
+      ],
+      "actions": [
+        "完成参考转移到机组，维持 I；遇 SOC_bs 时停止储能放电以保留预留能量。"
+      ],
+      "commit": "已带载机组完成获准连续接管。",
+      "on_fail": "一般参考故障无法连续接管时按 M05；因受保护 SOC_bs 到界、接管失败且放宽条件不成立时走 M11；未知标记 unresolved。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1",
+        "M05",
+        "M11"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "F04",
+      "layer": "F",
+      "from": [
+        "IE"
+      ],
+      "to": [
+        "IG"
+      ],
+      "trigger": "已具备即时接管能力的机组满足 K14，操作可在旧源退出前完成。",
+      "guards": [
+        "K14"
+      ],
+      "actions": [
+        "切换本地参考至接管机组；此特殊路径留作扩展。"
+      ],
+      "commit": "机组在旧参考退出前完成获准交接。",
+      "on_fail": "首期不调度 F04；冷备、仅可用或需失电启动的机组不能作为连续参考。已证实物理失电走 M05，此后依 D/B 恢复；若实际设备发生此特殊直接接管，标记超出首期并交扩展处理。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1"
+      ],
+      "phase1_enabled": false
+    },
+    {
+      "id": "F05",
+      "layer": "F",
+      "from": [
+        "IG"
+      ],
+      "to": [
+        "IEG"
+      ],
+      "trigger": "储能健康、恢复能量及并列许可满足，机组继续在线。",
+      "guards": [],
+      "actions": [
+        "完成参考交接，储能成为参考，机组继续带载。"
+      ],
+      "commit": "储能完成构网交接，机组仍在线。",
+      "on_fail": "SOC 回升本身不等于已经交接；不满足则保留 IG",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "F06",
+      "layer": "F",
+      "from": [
+        "G0"
+      ],
+      "to": [
+        "GG"
+      ],
+      "trigger": "并网运行柴发获准，首台机组实际并机且具备带载能力。",
+      "guards": [],
+      "actions": [
+        "电网继续作为参考，更新机组集合。"
+      ],
+      "commit": "首台机组实际并机带载。",
+      "on_fail": "未获准不得因容量不足静默启用",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "F07",
+      "layer": "F",
+      "from": [
+        "GG"
+      ],
+      "to": [
+        "G0"
+      ],
+      "trigger": "末台在线机组满足适用的普通停机许可 K08，并完成实际退出。",
+      "guards": [
+        "K08"
+      ],
+      "actions": [
+        "依授权策略卸载、分闸，更改在线集合。"
+      ],
+      "commit": "末台机组实际退出。",
+      "on_fail": "再并网后未到最小运行时间，保留 GG 并挂 stop_pending",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "F08",
+      "layer": "F",
+      "from": [
+        "G0",
+        "GG",
+        "IE",
+        "IEG",
+        "IG",
+        "BS",
+        "NONE"
+      ],
+      "to": [
+        "$same"
+      ],
+      "trigger": "增减非末台机组，或储能／光伏实际投退且未改变原 F 分类。",
+      "guards": [],
+      "actions": [
+        "更新在线源和计算签名并重评参考、保护与能力。"
+      ],
+      "commit": "实际在线集合变更时更新计算签名。",
+      "on_fail": "状态名称相同也必须更新源集合和计算签名",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.1"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U01",
+      "layer": "U",
+      "from": [
+        "OFF"
+      ],
+      "to": [
+        "STARTING"
+      ],
+      "trigger": "K13、K07；或 B 步骤显式请求启动",
+      "guards": [
+        "K07",
+        "K13"
+      ],
+      "actions": [
+        "发启动命令并扣一次启动耗量，预约 start_complete；启动中的机组容量为零。"
+      ],
+      "commit": "启动命令获准后记 STARTING。",
+      "on_fail": "启动申请未获准时保持原阶段；B 路径仍受其启动源资格和步骤许可约束。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U02",
+      "layer": "U",
+      "from": [
+        "STARTING"
+      ],
+      "to": [
+        "WARMING"
+      ],
+      "trigger": "厂家启动时长到期且无失败事件",
+      "guards": [],
+      "actions": [
+        "进入暖机阶段；暖机零时长时仍逐条记录动作。"
+      ],
+      "commit": "厂家启动时长到期且无失败反馈。",
+      "on_fail": "尚未到期则等待；启动失败按 U08。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2",
+        "U08"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U03",
+      "layer": "U",
+      "from": [
+        "WARMING"
+      ],
+      "to": [
+        "READY"
+      ],
+      "trigger": "暖机完成且燃料、辅电有效",
+      "guards": [],
+      "actions": [
+        "标记 READY；并机资格与开关实际合闸分别记录。"
+      ],
+      "commit": "暖机完成，燃料与辅电仍有效。",
+      "on_fail": "未到期则等待；故障或辅电失效按对应事实重评。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U04",
+      "layer": "U",
+      "from": [
+        "READY"
+      ],
+      "to": [
+        "ONLINE"
+      ],
+      "trigger": "并机时 K06；死母线送电时 K01 与黑启动资格；合闸动作完成",
+      "guards": [
+        "K01",
+        "K06"
+      ],
+      "actions": [
+        "设置 last_on_at，以实际带载时间起算 T_on_min，按瞬时可达爬坡功率计容量。"
+      ],
+      "commit": "并机／死母线送电动作实际完成且可带载。",
+      "on_fail": "无许可或实际反馈前保持 READY，当前带载容量为零。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2",
+        "F01",
+        "F06"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U05",
+      "layer": "U",
+      "from": [
+        "ONLINE"
+      ],
+      "to": [
+        "UNLOADING"
+      ],
+      "trigger": "K08；并网停机也检查当前参考与 PCC 约束；无高优先级保供请求",
+      "guards": [
+        "K08"
+      ],
+      "actions": [
+        "按逐时刻可达功率卸载，分闸前仍按可带载能力计入。"
+      ],
+      "commit": "普通停机获准并开始卸载。",
+      "on_fail": "K08 不成立保留当前运行；安全退出转 U10。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2",
+        "U10"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U06",
+      "layer": "U",
+      "from": [
+        "UNLOADING"
+      ],
+      "to": [
+        "COOLDOWN"
+      ],
+      "trigger": "已卸载到允许值并实际分闸",
+      "guards": [],
+      "actions": [
+        "进入冷却，实际分闸时设置 last_off_at，自此移出在线集合。"
+      ],
+      "commit": "已卸载到允许值且断路器实际分闸。",
+      "on_fail": "实际分闸前保持 UNLOADING，按已执行卸载量计能力。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2",
+        "F02",
+        "F07"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U07",
+      "layer": "U",
+      "from": [
+        "COOLDOWN"
+      ],
+      "to": [
+        "OFF"
+      ],
+      "trigger": "冷却时间到且无闭锁",
+      "guards": [],
+      "actions": [
+        "结束冷却，恢复 OFF。"
+      ],
+      "commit": "冷却期到且无闭锁；T_off_min 从 U06 实际分闸计。",
+      "on_fail": "冷却未完成保持 COOLDOWN；闭锁仍有效时无普通重启许可。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U08",
+      "layer": "U",
+      "from": [
+        "STARTING",
+        "WARMING"
+      ],
+      "to": [
+        "LOCKED"
+      ],
+      "trigger": "指定启动失败事件或启动超时",
+      "guards": [],
+      "actions": [
+        "闭锁，记录尝试次数及 retry_due，重评储能可桥接时长和减载。"
+      ],
+      "commit": "指定的启动失败或超时实际发生。",
+      "on_fail": "无失败事件或超时事实，按正常生命周期继续。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U09",
+      "layer": "U",
+      "from": [
+        "LOCKED"
+      ],
+      "to": [
+        "OFF"
+      ],
+      "trigger": "修复／复归及重试时间到，故障掩码全部解除，次数许可",
+      "guards": [],
+      "actions": [
+        "解除经确认的故障锁并回 OFF。"
+      ],
+      "commit": "重试／人工复归到期，掩码均清除且次数许可。",
+      "on_fail": "原因未解除、重试未到或次数超限时保持 LOCKED。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "U10",
+      "layer": "U",
+      "from": [
+        "STARTING",
+        "WARMING",
+        "READY",
+        "ONLINE",
+        "UNLOADING",
+        "COOLDOWN"
+      ],
+      "to": [
+        "LOCKED"
+      ],
+      "trigger": "任意相关阶段故障、保护跳闸或燃料边界到期",
+      "guards": [],
+      "actions": [
+        "强制分闸、移除可供容量并闭锁，不受 T_on_min 限制。"
+      ],
+      "commit": "实际故障、跳闸或燃料边界发生。",
+      "on_fail": "无强制退出事实时沿当前阶段；故障原因未清除时保持闭锁。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §6.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "X01",
+      "layer": "X",
+      "from": [
+        "*"
+      ],
+      "to": [
+        "$actual_topology"
+      ],
+      "trigger": "元件故障或检修窗口开始",
+      "guards": [],
+      "actions": [
+        "按元件及 event_id 施加退出掩码，同刻硬故障压过合闸。"
+      ],
+      "commit": "退出和实际跳闸生效后更新拓扑、派生 Xk、重评参考及主模式。",
+      "on_fail": "同一元件可有多个退出原因；故障／检修生效后重新判断各岛供电事实。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §7"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "X02",
+      "layer": "X",
+      "from": [
+        "*"
+      ],
+      "to": [
+        "$actual_topology"
+      ],
+      "trigger": "备自投触发",
+      "guards": [
+        "K01",
+        "K06"
+      ],
+      "actions": [
+        "判断失压、无流、对侧送电能力、故障隔离及 K01/K06 和相关闭锁。",
+        "仅对仍属于单岛计算范围的获准转供预约合闸。"
+      ],
+      "commit": "开关实际合闸后才更新转供路径、派生 Xk_prime。",
+      "on_fail": "任一许可未满足则阻塞合闸；等待期间维持实际拓扑。 操作需将分别建立参考的电气岛合并或形成独立供电岛时，标记超出首期并转多岛扩展。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §7"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "X03",
+      "layer": "X",
+      "from": [
+        "*"
+      ],
+      "to": [
+        "$actual_topology"
+      ],
+      "trigger": "人工倒闸等待到期",
+      "guards": [],
+      "actions": [
+        "到期后重核路径、权限、接地及同期／检无压许可。",
+        "单岛内按计划转供；等待区间逐组记录缺供。"
+      ],
+      "commit": "开关操作反馈成功后才计转供；等待时间计入实际缺供。",
+      "on_fail": "许可不足或动作未完成时维持实际路径，继续记录失供。 操作需将分别建立参考的电气岛合并或形成独立供电岛时，标记超出首期并转多岛扩展。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §7"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "X04",
+      "layer": "X",
+      "from": [
+        "*"
+      ],
+      "to": [
+        "$actual_topology"
+      ],
+      "trigger": "故障修复或检修结束",
+      "guards": [],
+      "actions": [
+        "仅移除与修复／检修结束 event_id 对应的退出原因。"
+      ],
+      "commit": "剩余掩码及闭锁解除后恢复可用；合闸另由恢复计划处理。",
+      "on_fail": "剩余故障／检修掩码或其他闭锁继续约束重投。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §7"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "X05",
+      "layer": "X",
+      "from": [
+        "*"
+      ],
+      "to": [
+        "$actual_topology"
+      ],
+      "trigger": "计划母联分列",
+      "guards": [
+        "K04"
+      ],
+      "actions": [
+        "预检各子岛参考、K04、接地、保护和批准的 n_E_min。",
+        "满足许可时由扩展模型申请分闸。"
+      ],
+      "commit": "扩展模型收到分闸反馈后映射子岛和历史、派生 Xs。",
+      "on_fail": "首期禁用，计划请求转多岛扩展。任一子岛计划条件未获准时阻塞分列。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §7"
+      ],
+      "phase1_enabled": false
+    },
+    {
+      "id": "X06",
+      "layer": "X",
+      "from": [
+        "*"
+      ],
+      "to": [
+        "$actual_topology"
+      ],
+      "trigger": "母联恢复合闸",
+      "guards": [
+        "K06"
+      ],
+      "actions": [
+        "检查两侧电压、K06 或检无压送电许可，校核合并后的能力及保护。"
+      ],
+      "commit": "扩展模型收到合闸反馈后合岛，保留各设备能量、计时及负荷记忆。",
+      "on_fail": "首期禁用，计划请求转多岛扩展。同期或检无压、能力、保护许可不足时阻塞合闸。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §7"
+      ],
+      "phase1_enabled": false
+    },
+    {
+      "id": "L01",
+      "layer": "L",
+      "from": [
+        "L0",
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "to": [
+        "$shed_stage"
+      ],
+      "trigger": "K09 且满足至少一个分支：① K04(R_min) 不成立、无在线源即时增供；② 无带载机组、SOC_shed 已武装，参考储能在净放电时发生有效向下穿越 shedEdge，且无恢复后回差抑制。两分支分别记录。 SOC 分支仅在 I 使用与当前 socSeq 一致的最新有效 shedEdge。",
+      "guards": [
+        "K04",
+        "K09"
+      ],
+      "actions": [
+        "由低到高切本岛在供且可切的组，P/Q 同步退出，记录减载锁并重评能力。",
+        "容量不足可同刻逐阶段继续；仅 SOC 分支每次有效穿越只触发一次且每主步最多一阶段。"
+      ],
+      "commit": "实际组已切除才更新 L。容量仍不可行时继续，而跨主步持续低 SOC 不重新触发。",
+      "on_fail": "无可切组时重评必保负荷和备用，分别处置 L04 或降级。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §8.2、AT19；本版改为有效边沿",
+        "详设 V1.1 §8.2：合并后组级补切属于多岛扩展",
+        "L04"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "L02",
+      "layer": "L",
+      "from": [
+        "L0",
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "to": [
+        "$restored_stage"
+      ],
+      "trigger": "下一待恢复阶段的所有目标组按 K10 满足连续 T_rest；本主步未执行过普通恢复；当步无减载／源失效锁",
+      "guards": [
+        "K10"
+      ],
+      "actions": [
+        "恢复一个阶段或批次，按组间延时执行，记冷负荷和 last_restore_main_step。",
+        "每组失供原因全部解除才恢复实际供电；非减载原因的普通恢复可维持 L。"
+      ],
+      "commit": "恢复动作实际完成、对应阶段减载原因均解除后才下调 L。每主步最多一个普通阶段。",
+      "on_fail": "任一组资格不足时等待或复位相应计时；当步安全锁有效时维持负荷组供电事实。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §8.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "L03",
+      "layer": "L",
+      "from": [
+        "L0",
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "to": [
+        "$same"
+      ],
+      "trigger": "K10 失效、再次减载、目标岛／组改变或新的源故障",
+      "guards": [
+        "K10"
+      ],
+      "actions": [
+        "清空相应组的 restore_eligible_since。"
+      ],
+      "commit": "恢复资格中断时重置，维持既有供电事实。",
+      "on_fail": "无触发事实时延续满足资格组的既有计时。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §8.2"
+      ],
+      "phase1_enabled": true
+    },
+    {
+      "id": "L04",
+      "layer": "L",
+      "from": [
+        "L3"
+      ],
+      "to": [
+        "$same"
+      ],
+      "trigger": "连现有必保负荷实际功率平衡也不成立，且无已获准的保供转移",
+      "guards": [],
+      "actions": [
+        "已确认物理不可供时触发 M05；仅缺备用时记 DEGRADED_RESERVE。"
+      ],
+      "commit": "已用尽允许切除的组且必保负荷仍无实际可行平衡后，交 M05 确认失电。",
+      "on_fail": "尚有可切组时先按 L01；仅备用不足记降级。",
+      "snapshots": [],
+      "refs": [
+        "详设 V1.1 §8.2",
+        "L01",
+        "M05"
+      ],
+      "phase1_enabled": true
+    }
+  ]
+}

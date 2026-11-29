@@ -1,0 +1,447 @@
+{
+  "status": "passed",
+  "source_class": "synthetic_result",
+  "scope": "local_phase1_frozen_reference_regression_and_scoped_late_s4_prefix_parity",
+  "runtime_node": "v26.2.0",
+  "previous": {
+    "file": "results/phase1_review_regression_01/verification_summary_v3.json",
+    "sha256": "3070949043bd5f9a346c0aff4ccf2199559bd82c9e2222c04a45a4509f665a5b"
+  },
+  "regression": [
+    {
+      "file": "results/phase1_review_regression_01/test.log",
+      "scope": "45 test files, full suite before final additive ENS guards and S9 run_case opt-in",
+      "sha256": "c656c91b3708d4d2c24589b825131b44daaf4a3eedcb06f992359ed07e760b7a",
+      "counts": {
+        "tests": 238.0,
+        "pass": 238.0,
+        "fail": 0.0,
+        "cancelled": 0.0,
+        "skipped": 0.0,
+        "todo": 0.0,
+        "duration_ms": 220034.6959
+      }
+    },
+    {
+      "file": "results/phase1_review_regression_01/ens_final_focused.log",
+      "scope": "review_ens_slack, wp1_profile, wp1b_feedback_closer, wp2_genset_stop_plan after final ENS guards",
+      "sha256": "5fefc5fda66cc77769f39397aec66160f422352fc75d9aa3b339c0a1686f313a",
+      "counts": {
+        "tests": 32.0,
+        "pass": 32.0,
+        "fail": 0.0,
+        "cancelled": 0.0,
+        "skipped": 0.0,
+        "todo": 0.0,
+        "duration_ms": 178884.6234
+      }
+    },
+    {
+      "file": "results/phase1_review_regression_01/final_scenario_section_focused_v2.log",
+      "scope": "wp6_scenario_batch, wp7_wp8_audit_sections after S9 run_case opt-in S4 resume orchestration and optional DG section prioritization",
+      "sha256": "69f673734f5cb24ce12d83da504865d2b4cc1e1054248e138abf906e473c45ac",
+      "counts": {
+        "tests": 13.0,
+        "pass": 13.0,
+        "fail": 0.0,
+        "cancelled": 0.0,
+        "skipped": 0.0,
+        "todo": 0.0,
+        "duration_ms": 595.9493
+      }
+    },
+    {
+      "file": "results/phase1_review_regression_01/final_adaptive_recovery_focused.log",
+      "scope": "wp1b_grid_windows and review_ens_slack after opt-in adaptive S4 recovery",
+      "sha256": "5e26dcf0129686cb5d21ccd5a9656a17ff37e021ea17dd1d88e47e32c3837c23",
+      "counts": {
+        "tests": 10.0,
+        "pass": 10.0,
+        "fail": 0.0,
+        "cancelled": 0.0,
+        "skipped": 0.0,
+        "todo": 0.0,
+        "duration_ms": 40807.4529
+      }
+    },
+    {
+      "file": "results/phase1_review_regression_01/final_s9_scope_and_sections_v2.log",
+      "scope": "S9 F03 guards, scenario batching and phase-two section checks after final scope changes",
+      "sha256": "e8699347722a820d2e2252f0b9a467cad2588583bc014b3092c15387a2760913",
+      "counts": {
+        "tests": 15.0,
+        "pass": 15.0,
+        "fail": 0.0,
+        "cancelled": 0.0,
+        "skipped": 0.0,
+        "todo": 0.0,
+        "duration_ms": 1111.351
+      }
+    },
+    {
+      "file": "results/phase1_review_regression_01/final_late_s4_checkpoint_focused.log",
+      "scope": "Two explicitly selected tests: adaptive S4 return evidence and default strict grid infeasibility",
+      "sha256": "0597116885cd0094148d84acf4d6799816209305c9af74dd0839485b9a56db93",
+      "counts": {
+        "tests": 2.0,
+        "pass": 2.0,
+        "fail": 0.0,
+        "cancelled": 0.0,
+        "skipped": 0.0,
+        "todo": 0.0,
+        "duration_ms": 16279.6078
+      }
+    }
+  ],
+  "frozen": {
+    "file": "results/phase1_review_regression_01/final_frozen_verification_v4.json",
+    "sha256": "c7e8bd670a46d9be1d0dc04c66a00ee31c0cfe958f86af7f03e5e452e6b82cb6",
+    "checked": 34,
+    "matched": 34
+  },
+  "quick_reference": {
+    "file": "results/phase1_review_regression_01/frozen_reference/reproduction_manifest.json",
+    "sha256": "621f92f4c4e67c56f6dac2b714b95d8134552da8ec4fda10a7bc0458fa7a1e88",
+    "matched_reference_files": 6,
+    "demo_hours": 8760
+  },
+  "baseline_s0": {
+    "file": "results/phase1_review_regression_01/strict/runs/legacy_grid_first/S0/baseline_comparison.json",
+    "sha256": "ef896f9fb87c066c988093babcbf14f8c4c656018d3987e33e238122a64628a4",
+    "hours": 8760,
+    "months": 12,
+    "differences": 0
+  },
+  "historical_strict": {
+    "file": "results/phase1_review_regression_01/strict_hash_comparison.json",
+    "sha256": "2bf6e1f4acf2dbd8597ce7701f9cb0a4397d256bc287c18c5f2d896f2b5a2472",
+    "scenarios": [
+      "S0",
+      "S1",
+      "S6"
+    ],
+    "byte_identical_files": 9,
+    "final_s6": {
+      "file": "results/phase1_review_regression_01/strict_final_s6_hash_comparison.json",
+      "sha256": "e66a37eb44d9628b6253d677fea3289b08b4e7e4e54f0d3de9203e79dae5c975",
+      "byte_identical_files": 3
+    },
+    "delta_since_replay": [
+      {
+        "file": "run/run_case.cjs",
+        "replay_sha256": "f5154b3fdca9cd62627c818a65af678bb3a2bdcba6b6ae9a3c74ff61b391fb6f",
+        "verified_source_sha256": "fb6fa54151c77c3a451f72e63a33e32ea293926e6390f3f278e6a08c9fe9bd06"
+      },
+      {
+        "file": "cli.cjs",
+        "replay_sha256": "8e86191fc82b40c829068d120feed5e621e44bb035da235efb5f0872501392d8",
+        "verified_source_sha256": "5f4b8fa66a26e961c9e45f98d945e14b852c15620e0f42e892223c686b6b2a55"
+      },
+      {
+        "file": "inject/assemble_events.cjs",
+        "replay_sha256": "7871aa5a459642ab7c54c195f42a039ca85e345ba26c289f06db260b5791a477",
+        "verified_source_sha256": "87c7b6ebe88cc359e2840b0e86706fec5c21be275d463d2091548b2cbbe55feb"
+      },
+      {
+        "file": "inject/feedback_closer.cjs",
+        "replay_sha256": "05687a73e13c4e12325be44c1486b1cc9cb62c4b7a854e5fe998963e65a95fad",
+        "verified_source_sha256": "088e95d079d1312f144784512aa14d3cc078b4ce088ebf28e753bf9c3b33a9a0"
+      },
+      {
+        "file": "inject/grid_windows.cjs",
+        "replay_sha256": "5a40c7e4a5fd5bfe7d00defe7f520f5cdf2f6a3e9471173f29df9b10cf1ebe47",
+        "verified_source_sha256": "7f4c6a6ce944e00a68930c60fce8c41a30101f6fde8ce6a7a6fc80feb4f5db8b"
+      },
+      {
+        "file": "scenarios/run_batch.cjs",
+        "replay_sha256": "32d8eb193813b52fc0448d372a9b544fabc74324685096b7faf77b72e49d9b2f",
+        "verified_source_sha256": "827ef9fbee4f6d9eafaf20ce7e57b3f09e3aee5b3d50a2fc43272a30afea8fa0"
+      },
+      {
+        "file": "扩展/年度推演_可配置.cjs",
+        "replay_sha256": "bb985aa658e18ed9959578e7d2f78a9ca4bf9ce53628b196fe83baf2a2a5a89e",
+        "verified_source_sha256": "3c9889ce6c997ff014a7810dc338af264ddc7bf63d5cfc475e782ed25954a2ac"
+      }
+    ],
+    "delta_coverage": "Latest ENS replay rejection and diagnostic stop guard covered by final ENS focused tests. S9 scoped probe and prefix reuse require explicit stress overlay. S4 parallel, resume, and synthetic recovery use opt-in arguments. Their run-specific proofs are indexed in the corresponding acceptance.",
+    "final_runtime_files_sha256": {
+      "run/run_case.cjs": "fb6fa54151c77c3a451f72e63a33e32ea293926e6390f3f278e6a08c9fe9bd06",
+      "run/progress.cjs": "79e44e8589752b68d61e354b9bbd155b9c88873dd18fed080610b2f9cf35e831",
+      "inputs/baseline.cjs": "2feb2a9703c12627ad7d6ca8150976c724f0a9385bb210800e82ceae3f1f5c4d",
+      "inputs/build_1sharp_baseline.py": "539882e7ba132fbb28478c305e23a1b4ccfda35301a0333f58a3f8ee67f30362",
+      "inputs/read_1sharp_import.py": "30d7d62e025c1773bb436eef035abba814038eaf370076a6235b77221b3a18f6",
+      "inputs/curve_interpolation.cjs": "0e91d18d0b5fff54ebf81d19e930a5c709f03eafc4c436527a5919f052f43158",
+      "inputs/step_clock.cjs": "08648adebfe17850ee7c0f91565dc06a12839e7b10016815c711d09fed69b300",
+      "scenarios/presets.json": "9e16b026aecad88cdd559035b09fad6b0d2150f10243be0c1dd07547eb0ca2c8",
+      "tools/verify_frozen.cjs": "d7347639442906177091a586e2a1da27890c65ef157166d8a3df3093457e8d0a",
+      "tools/reference_files.json": "b528338ba4a07e6569c72b5f34deefee4600f7a04974ff381c5795bb3bfcbc04",
+      "schema/phase1.schema.json": "2b22ce58b7037c2132e4e88668c53d4bec70349be5d36e6fa527d758fc91b18d",
+      "cli.cjs": "5f4b8fa66a26e961c9e45f98d945e14b852c15620e0f42e892223c686b6b2a55",
+      "package-lock.json": "f306b7c6b3f2428ef46d6d5e0ecee463019cf1fef7ab2eeb4d3b092f95ec6f0b",
+      "vendor/highs-1.15.4.manifest.json": "d1b60ae4a2b695ff3b4d180981bd7d63ab4362b5703b09807d184e84de20c722",
+      "compile/compile_profile.cjs": "ad6ff468173ecbf8547ae93a6430aee826d95a79e851ee18e0845f386f40d2cd",
+      "compile/profile.cjs": "b73aa2da702142d04fd907b929ca279d7ec5087ea0b628a6e27b01cf7a49cbad",
+      "compile/schema_doc.cjs": "9d8cfecf3ed2d5c1650731a52c614cce2d56f581e4f175b6236453fe1fe49566",
+      "constraints/audit_power_factor.cjs": "a5ab91d0788d1c877433828ce864779f207a4d0311e9c61e3d6a366fc9434cb4",
+      "constraints/calendar.cjs": "2f172adcd9da8c121f65b213f8f7fc011aa5366f514113f89d4431e9f8ce5f75",
+      "constraints/compile_dynamic_parameters.cjs": "d9a06d41e48d344c9e3ddf9e5ee71d5f8b347051a15569c9e6c330030120fbfe",
+      "constraints/compile_genset_maintenance.cjs": "5a13ed0ab05f0522bf91f71a7a9d0b86b87d8e6bf93460741799a41877a20520",
+      "constraints/compile_genset_operations.cjs": "8f28d0ab903613d07ce7bf6b9ba1df843557c08d091a3add03fd6b5b3e3e871c",
+      "constraints/compile_load_window.cjs": "d0f449a5708ca1c7f07da1cbebcac049f24222eb8aeb5526238771c7cbde0cb3",
+      "constraints/compile_native.cjs": "bb853d0f3d2a69a36cc3930b1b836cc5fbc7230cb0eee11c88e648e20d34142b",
+      "constraints/compile_pcc_contracts.cjs": "9d9a5773bbbf88e7fdc5e67ba8c2b51a0dfbdc83c80e731f32385f32ae0b20cf",
+      "constraints/compile_pv_soiling.cjs": "f78aa0af11bc0f58b42bb90c430d7120f93a3492f10ccb29906391f588addb04",
+      "constraints/compile_storage_limits.cjs": "28fdaa6ee84a6cf5cb0b7a1a2fd062af7e298cf3eb300ded56dc7d2ff1af0d21",
+      "constraints/conflicts.cjs": "625b95a074f6351dfcca0afbb174fe210f8d1960db7fe423a2ea654a93bbb388",
+      "constraints/demand_assessment.cjs": "36aac6b9edc8cbba34d2ec99c32f4ea8d2277e7edc3c99eeed123022467cac96",
+      "constraints/demand_response.cjs": "4fc0b7082b0181a33368d40c784b3384580011b954c4c02073a946a428f8fbe5",
+      "constraints/dispatch_limits.cjs": "c49619f05329638d7d15ce872c25311e21b65af8b34018bbd95a31e1f6b4f7d2",
+      "constraints/event_log.cjs": "545d3cf9cf755ddb9b5ead06303972e2836f612d32fb8f267627814ed12e49b3",
+      "constraints/forced_outage.cjs": "e5dece906816afec2ad492e4115a9105a5c5240e2b6359adde7020fafea7b750",
+      "constraints/genset_minimum_audit.cjs": "8eab40f00df4b7527b56f02ed226005799c0caf351ca50473cbccbb5e49f1f16",
+      "constraints/genset_minimum_raise.cjs": "31bc4cc7ba25a0d9103787ece61defbbddb1aff936db6dfdae4a966707dda5f4",
+      "constraints/genset_ramp_control.cjs": "98720bc8683b71bfde0b7d0850b872ef3ef490ffa924649acc744cb154178f20",
+      "constraints/load_operations.cjs": "40f297b8cd555df590d1df9a100f373be38b67cb66d0a431750fa76689bcfc22",
+      "constraints/planned_island_evidence.cjs": "8bb15dc520bdd470aadabc52d2430b06b5059dc45c5da9c7a10a229c172316b3",
+      "constraints/storage_operation.cjs": "2c617888991b60426d47f1a64d8605b555a7562c70c3e2e71898c40839e12097",
+      "constraints/suggest.cjs": "cd7ae6aac7dc20d209eb1e0591139377306d47f55cd907caf124d2aedff6e8fe",
+      "constraints/suggest_expression.cjs": "eeb8587ecde6f33af4ae86f142c1a31ae50dc72b557c0142b05bede7d9e4da95",
+      "inject/assemble_events.cjs": "87c7b6ebe88cc359e2840b0e86706fec5c21be275d463d2091548b2cbbe55feb",
+      "inject/feedback_closer.cjs": "088e95d079d1312f144784512aa14d3cc078b4ce088ebf28e753bf9c3b33a9a0",
+      "inject/genset_feedback.cjs": "ad3355d3afa4161f3268f3e0a226ed2463ad75ec6c81b6dc83bd7e24818048b3",
+      "inject/genset_operating_guards.cjs": "dba04a5efd7126ec351d48314e9cfbde605d634460a272b31cdf994b9c006f1b",
+      "inject/genset_stop_plan.cjs": "65a3071379bced4e57421628097a58145fa06dcb47cd116caed984c9b063155e",
+      "inject/grid_event_log.cjs": "d5099ffd3f10b8afcb70b5917cb069b27cfec66bb95b5d7e2a8eca0805a434e5",
+      "inject/grid_windows.cjs": "7f4c6a6ce944e00a68930c60fce8c41a30101f6fde8ce6a7a6fc80feb4f5db8b",
+      "inject/planned_evidence_input.cjs": "6e0c7e204285886e86aab9be116ee8704d674ab52fd817d343b6f8f7c881b322",
+      "inject/source_trip_windows.cjs": "a913790cd29c796c30bad28fdb53f0139b007af629c3675755f834f50509874b",
+      "scenarios/blackstart_case.cjs": "0bb39f4bc0508026929444c0590b9ac84dbb9b26a2448ada6cc50565c279a8c0",
+      "scenarios/case_recipes.cjs": "83f1d8ffe4352ccd5230cdc1ba893bd8e5f6462d054c50dcf83383c45ad70a61",
+      "scenarios/run_batch.cjs": "827ef9fbee4f6d9eafaf20ce7e57b3f09e3aee5b3d50a2fc43272a30afea8fa0",
+      "scenarios/run_reviews.cjs": "cb9a7deb0dbfb17dc6de50ff5013d44172f6bcdbd4ef885dc677a56b112810bc",
+      "scenarios/scenario_worker.cjs": "c40c54a00b8df972c620346fadb8202e4d850c4b282ceea52c29b7372fea2a8b",
+      "strategies/genset_commitment.cjs": "c933c9cfb5f0bc46a0f059ecfd70d0fd07fb0f98a11dc9bb15796ce429de508f",
+      "strategies/peak.cjs": "dbb59c4233faf6420b5738a0ab51600bdac9cda51e00c77cddf902a040ed0e57",
+      "strategies/priority.cjs": "ef9b7ed356a14b2fce39e4775b2140c2a0e067e5ef75f7fe5f37de868dadae45",
+      "strategies/rolling_lp.cjs": "1d1b38ac9ca4c3e559a0e6a834b9a0a5e8d73d91659aea2e61131e029a1c1b1a",
+      "strategies/rolling_lp_model.cjs": "113f3f09c64efea4e957d607f84c221fe7023e7cab378506dbe44ab4f565c142",
+      "strategies/rolling_lp_offline.cjs": "4bfd2b15a5008a4b6b9400c2ec7cd95416fc454761aced350f151933b86c8ebf",
+      "strategies/rolling_lp_process.cjs": "79fa5fe48e8a629a8feac43e47f710f3305eea8953771a942c382d82730c8cb7",
+      "strategies/rolling_lp_report.cjs": "e9dabe7c5090d9ba94535929283611b437adeacef5f37cb9955f160b94d29058",
+      "strategies/rolling_lp_simplex.cjs": "6b75474eaa2707ae221f4decaca2ce136acfb8b887f8b2701dc4d5954cebd0bb",
+      "strategies/rolling_lp_solver.py": "6ace127bd1d33c22f6f39899b6a94d7ece6a4671552afc21edc847b2bd9a362d",
+      "strategies/tariff.cjs": "813ae2d651d937f8bef46944abb562b893f7262fa58ddb4e7cd6782f175d2f17",
+      "strategies/tou.cjs": "2bedaa31f2d8d8f793b8acdd766e68d83eedcefad3228931cdf765d1412e49fe",
+      "扩展/island-layers_可配置.cjs": "466a0865d9d87d0a7191ed4c53618525487ddf0d01a969c60a13618138cfadb4",
+      "扩展/island-ledger_可配置.cjs": "37ab293161c899c1c7a747ac3dccd56adad58e50e6047e5a99ac4c0b820f6669",
+      "扩展/年度推演_可配置.cjs": "3c9889ce6c997ff014a7810dc338af264ddc7bf63d5cfc475e782ed25954a2ac",
+      "扩展/年度核账_可配置.cjs": "9bd3beba0f2c8b90c5532aade8264426ffa9360452f5912b4e2dad1639a7703e",
+      "扩展/缺供续算.cjs": "dafd219005f3be059ef3fea6301371bf65e54b964f9af3ba99c06191398068aa",
+      "扩展/自动调度_可配置.cjs": "81e2d5fe938a623b3a7c832df7237b8eca13c8186163bef533a590af8a3f1256",
+      "扩展/运行单岛状态机_可配置.cjs": "1befc528799550344ec9b364a856206f9162c1912109442f94eb98c91aa8e375",
+      "sections/section_library.cjs": "f8a87855bcf04dccf4ec8fa87ea982f288076314534b539aeb814c5bf4226712",
+      "scenarios/reuse_pressure_trajectory.cjs": "43a3bf99374c490bdd981cfdee6501fa102f4626a62c950cbab4f5a3c1ec2a17",
+      "tools/run_s9_dg_stress.cjs": "9796bd3759091c28455eabf4c2fbe3b7ec88fd1ca93ab575119a38143ccfdba1",
+      "tools/check_s9_dg_stress.cjs": "751cba4b9ffe5ca5570b319353bd78a13c26809152c59088a21b104415f67209",
+      "tools/check_strategy_comparison_v2.cjs": "b3d02db3ee0b89c03bf253696e05bb1bf41c92efc34668de3f3b905590731800",
+      "tools/check_dg_pressure_sections.cjs": "c706a16c1b43d7056c8d12ff8ab5aa1f1bca559827947a325aea0c230afcddb1",
+      "tests/wp7_wp8_audit_sections.test.cjs": "1c7f63a71c8a83f467183f524a6f9831f94c2a091b81f0a738c3971100039008",
+      "tests/wp6_scenario_batch.test.cjs": "8cb6e67005942bc5b2d591989b3aa10465c3471ff8336b514a8b7ac9e4340f6d",
+      "tests/wp1b_grid_windows.test.cjs": "0525fd2a9f2da1e70b30e3d8e094a4e44a8d0ef44f86304289e5fcba182a8d9f",
+      "tests/review_ens_slack.test.cjs": "eb3843283f19bdead03010c3b503fc271b7df73361f91f5f2eb6247faf5f1cca"
+    }
+  },
+  "s4_probe_scope_parity": [
+    {
+      "result": "byte_identical",
+      "strategy": "legacy_grid_first",
+      "reference": "results/review_ens_dg_original_s4_48h_02/runs/legacy_grid_first/S4-net_load_peak-1-48h",
+      "scoped": "results/review_ens_dg_original_s4_48h_scope_verify/runs/legacy_grid_first/S4-net_load_peak-1-48h",
+      "recovery": "M04",
+      "probe": {
+        "through_min": 13380,
+        "full_run_end_min": 525600,
+        "terminal_mode": "G",
+        "scenario": "S4",
+        "verified_recovery_event_id": "S4-net_load_peak-1-48h-GRID",
+        "terminal_unit_phase": {
+          "SIM-DG1": "OFF"
+        }
+      },
+      "annual_verified_min": 525600,
+      "files": [
+        {
+          "file": "engine_input.json",
+          "sha256": "d8c1cecc30c808de5aead8be5e6ae04b0568692193ff35d5caa6ef5bb3251e8d"
+        },
+        {
+          "file": "engine_result.json",
+          "sha256": "132272d1616373ea40a1ac2e6fdeef581dafd5536c445ba0cea33056a2e41433"
+        },
+        {
+          "file": "verified_intervals.json",
+          "sha256": "9f80f75a4ed6dede17763edc310aef651dbb670033cef577694ebe8151775274"
+        }
+      ]
+    },
+    {
+      "result": "byte_identical",
+      "strategy": "self_consumption",
+      "reference": "results/review_ens_dg_storage_s4_48h_02/runs/self_consumption/S4-net_load_peak-1-48h",
+      "scoped": "results/review_ens_dg_storage_s4_48h_scope_verify/runs/self_consumption/S4-net_load_peak-1-48h",
+      "recovery": "M06",
+      "probe": {
+        "through_min": 13380,
+        "full_run_end_min": 525600,
+        "terminal_mode": "G",
+        "scenario": "S4",
+        "verified_recovery_event_id": "S4-net_load_peak-1-48h-GRID",
+        "terminal_unit_phase": {
+          "SIM-DG1": "OFF"
+        }
+      },
+      "annual_verified_min": 525600,
+      "files": [
+        {
+          "file": "engine_input.json",
+          "sha256": "944e54864be67e1ea9f6eef770dfc00b1e474ab71bfae2c9ab21cf2c76a421f0"
+        },
+        {
+          "file": "engine_result.json",
+          "sha256": "7db2c15d4ed61b87b2a1eb9627fa9eb0673facfd114242df60f89e3072a55124"
+        },
+        {
+          "file": "verified_intervals.json",
+          "sha256": "6763c9fe74ef9b4944825062e0176d8373a996b262656330f9f40dc063f8edf3"
+        }
+      ]
+    }
+  ],
+  "s4_late_prefix_checkpoint_parity": {
+    "file": "results/phase1_review_pressure_late_prefix_parity.json",
+    "sha256": "9af8feaf66cc129dacfbf8f77203fd73c89fb3dd7e22a87bff6999b652ebb8aa",
+    "result": [
+      {
+        "reuseChronologicalPrefix": false,
+        "status": "completed",
+        "throughMin": 477960,
+        "sha256": "b9ac1703d212637622c32dac89cb4e60e182140d0a11d017c93b129fec637c87",
+        "intervals": 8937,
+        "elapsedMs": 35189
+      },
+      {
+        "reuseChronologicalPrefix": true,
+        "status": "completed",
+        "throughMin": 477960,
+        "sha256": "b9ac1703d212637622c32dac89cb4e60e182140d0a11d017c93b129fec637c87",
+        "intervals": 8937,
+        "elapsedMs": 18666
+      }
+    ]
+  },
+  "s9_handoff_guard": {
+    "test_file": "tests/s9_reference_handoff.test.cjs",
+    "statuses": "positive synthesis and attempted unsafe/inapplicable paths",
+    "batch_acceptance": "separate run evidence"
+  },
+  "final_runtime_deltas": [
+    {
+      "file": "inject/assemble_events.cjs",
+      "verification_v3_sha256": "0aa90722f323076e0ff7643cd18d57bae5372c9ab87ff0bd2eb36bb73920537f",
+      "current_sha256": "090c1d65562884c7866be896ee803a2d826ef4aca6b8644dcec3aa30e619f0e8"
+    },
+    {
+      "file": "扩展/年度推演_可配置.cjs",
+      "verification_v3_sha256": "3c9889ce6c997ff014a7810dc338af264ddc7bf63d5cfc475e782ed25954a2ac",
+      "current_sha256": "c969043c7556880939222ccc31171daf89aa32ef348ae64f6c440db66d32f360"
+    }
+  ],
+  "final_runtime_files_sha256": {
+    "run/run_case.cjs": "813452d02a3209bbfa4dfa2878953507f505bece44a0603ce3f6725a10863a89",
+    "run/progress.cjs": "79e44e8589752b68d61e354b9bbd155b9c88873dd18fed080610b2f9cf35e831",
+    "inputs/baseline.cjs": "2feb2a9703c12627ad7d6ca8150976c724f0a9385bb210800e82ceae3f1f5c4d",
+    "inputs/build_1sharp_baseline.py": "539882e7ba132fbb28478c305e23a1b4ccfda35301a0333f58a3f8ee67f30362",
+    "inputs/read_1sharp_import.py": "30d7d62e025c1773bb436eef035abba814038eaf370076a6235b77221b3a18f6",
+    "inputs/curve_interpolation.cjs": "0e91d18d0b5fff54ebf81d19e930a5c709f03eafc4c436527a5919f052f43158",
+    "inputs/step_clock.cjs": "08648adebfe17850ee7c0f91565dc06a12839e7b10016815c711d09fed69b300",
+    "scenarios/presets.json": "9e16b026aecad88cdd559035b09fad6b0d2150f10243be0c1dd07547eb0ca2c8",
+    "tools/verify_frozen.cjs": "d7347639442906177091a586e2a1da27890c65ef157166d8a3df3093457e8d0a",
+    "tools/reference_files.json": "b528338ba4a07e6569c72b5f34deefee4600f7a04974ff381c5795bb3bfcbc04",
+    "schema/phase1.schema.json": "2b22ce58b7037c2132e4e88668c53d4bec70349be5d36e6fa527d758fc91b18d",
+    "cli.cjs": "5bfc5d5a30c0e416498620d360a7e077c1c7bf353852fa55e7b56100c3085286",
+    "package-lock.json": "f306b7c6b3f2428ef46d6d5e0ecee463019cf1fef7ab2eeb4d3b092f95ec6f0b",
+    "vendor/highs-1.15.4.manifest.json": "d1b60ae4a2b695ff3b4d180981bd7d63ab4362b5703b09807d184e84de20c722",
+    "compile/compile_profile.cjs": "ad6ff468173ecbf8547ae93a6430aee826d95a79e851ee18e0845f386f40d2cd",
+    "compile/profile.cjs": "b73aa2da702142d04fd907b929ca279d7ec5087ea0b628a6e27b01cf7a49cbad",
+    "compile/schema_doc.cjs": "9d8cfecf3ed2d5c1650731a52c614cce2d56f581e4f175b6236453fe1fe49566",
+    "constraints/audit_power_factor.cjs": "a5ab91d0788d1c877433828ce864779f207a4d0311e9c61e3d6a366fc9434cb4",
+    "constraints/calendar.cjs": "2f172adcd9da8c121f65b213f8f7fc011aa5366f514113f89d4431e9f8ce5f75",
+    "constraints/compile_dynamic_parameters.cjs": "d9a06d41e48d344c9e3ddf9e5ee71d5f8b347051a15569c9e6c330030120fbfe",
+    "constraints/compile_genset_maintenance.cjs": "5a13ed0ab05f0522bf91f71a7a9d0b86b87d8e6bf93460741799a41877a20520",
+    "constraints/compile_genset_operations.cjs": "8f28d0ab903613d07ce7bf6b9ba1df843557c08d091a3add03fd6b5b3e3e871c",
+    "constraints/compile_load_window.cjs": "d0f449a5708ca1c7f07da1cbebcac049f24222eb8aeb5526238771c7cbde0cb3",
+    "constraints/compile_native.cjs": "bb853d0f3d2a69a36cc3930b1b836cc5fbc7230cb0eee11c88e648e20d34142b",
+    "constraints/compile_pcc_contracts.cjs": "9d9a5773bbbf88e7fdc5e67ba8c2b51a0dfbdc83c80e731f32385f32ae0b20cf",
+    "constraints/compile_pv_soiling.cjs": "f78aa0af11bc0f58b42bb90c430d7120f93a3492f10ccb29906391f588addb04",
+    "constraints/compile_storage_limits.cjs": "28fdaa6ee84a6cf5cb0b7a1a2fd062af7e298cf3eb300ded56dc7d2ff1af0d21",
+    "constraints/conflicts.cjs": "625b95a074f6351dfcca0afbb174fe210f8d1960db7fe423a2ea654a93bbb388",
+    "constraints/demand_assessment.cjs": "36aac6b9edc8cbba34d2ec99c32f4ea8d2277e7edc3c99eeed123022467cac96",
+    "constraints/demand_response.cjs": "4fc0b7082b0181a33368d40c784b3384580011b954c4c02073a946a428f8fbe5",
+    "constraints/dispatch_limits.cjs": "c49619f05329638d7d15ce872c25311e21b65af8b34018bbd95a31e1f6b4f7d2",
+    "constraints/event_log.cjs": "545d3cf9cf755ddb9b5ead06303972e2836f612d32fb8f267627814ed12e49b3",
+    "constraints/forced_outage.cjs": "e5dece906816afec2ad492e4115a9105a5c5240e2b6359adde7020fafea7b750",
+    "constraints/genset_minimum_audit.cjs": "8eab40f00df4b7527b56f02ed226005799c0caf351ca50473cbccbb5e49f1f16",
+    "constraints/genset_minimum_raise.cjs": "31bc4cc7ba25a0d9103787ece61defbbddb1aff936db6dfdae4a966707dda5f4",
+    "constraints/genset_ramp_control.cjs": "98720bc8683b71bfde0b7d0850b872ef3ef490ffa924649acc744cb154178f20",
+    "constraints/load_operations.cjs": "40f297b8cd555df590d1df9a100f373be38b67cb66d0a431750fa76689bcfc22",
+    "constraints/planned_island_evidence.cjs": "8bb15dc520bdd470aadabc52d2430b06b5059dc45c5da9c7a10a229c172316b3",
+    "constraints/storage_operation.cjs": "2c617888991b60426d47f1a64d8605b555a7562c70c3e2e71898c40839e12097",
+    "constraints/suggest.cjs": "cd7ae6aac7dc20d209eb1e0591139377306d47f55cd907caf124d2aedff6e8fe",
+    "constraints/suggest_expression.cjs": "eeb8587ecde6f33af4ae86f142c1a31ae50dc72b557c0142b05bede7d9e4da95",
+    "inject/assemble_events.cjs": "090c1d65562884c7866be896ee803a2d826ef4aca6b8644dcec3aa30e619f0e8",
+    "inject/feedback_closer.cjs": "d3c7a564509f21f126ff81906e3751e965ddb06c8f78ed27069c68330b88fe22",
+    "inject/genset_feedback.cjs": "ad3355d3afa4161f3268f3e0a226ed2463ad75ec6c81b6dc83bd7e24818048b3",
+    "inject/genset_operating_guards.cjs": "dba04a5efd7126ec351d48314e9cfbde605d634460a272b31cdf994b9c006f1b",
+    "inject/genset_stop_plan.cjs": "65a3071379bced4e57421628097a58145fa06dcb47cd116caed984c9b063155e",
+    "inject/grid_event_log.cjs": "d5099ffd3f10b8afcb70b5917cb069b27cfec66bb95b5d7e2a8eca0805a434e5",
+    "inject/grid_windows.cjs": "7f4c6a6ce944e00a68930c60fce8c41a30101f6fde8ce6a7a6fc80feb4f5db8b",
+    "inject/planned_evidence_input.cjs": "6e0c7e204285886e86aab9be116ee8704d674ab52fd817d343b6f8f7c881b322",
+    "inject/source_trip_windows.cjs": "a913790cd29c796c30bad28fdb53f0139b007af629c3675755f834f50509874b",
+    "scenarios/blackstart_case.cjs": "0bb39f4bc0508026929444c0590b9ac84dbb9b26a2448ada6cc50565c279a8c0",
+    "scenarios/case_recipes.cjs": "83f1d8ffe4352ccd5230cdc1ba893bd8e5f6462d054c50dcf83383c45ad70a61",
+    "scenarios/run_batch.cjs": "ce15753c001a082f81f9fb33b821a9454a30d0f55e7bb9c367692f80a52b23c6",
+    "scenarios/run_reviews.cjs": "cb9a7deb0dbfb17dc6de50ff5013d44172f6bcdbd4ef885dc677a56b112810bc",
+    "scenarios/scenario_worker.cjs": "c40c54a00b8df972c620346fadb8202e4d850c4b282ceea52c29b7372fea2a8b",
+    "strategies/genset_commitment.cjs": "c933c9cfb5f0bc46a0f059ecfd70d0fd07fb0f98a11dc9bb15796ce429de508f",
+    "strategies/peak.cjs": "dbb59c4233faf6420b5738a0ab51600bdac9cda51e00c77cddf902a040ed0e57",
+    "strategies/priority.cjs": "ef9b7ed356a14b2fce39e4775b2140c2a0e067e5ef75f7fe5f37de868dadae45",
+    "strategies/rolling_lp.cjs": "1d1b38ac9ca4c3e559a0e6a834b9a0a5e8d73d91659aea2e61131e029a1c1b1a",
+    "strategies/rolling_lp_model.cjs": "113f3f09c64efea4e957d607f84c221fe7023e7cab378506dbe44ab4f565c142",
+    "strategies/rolling_lp_offline.cjs": "4bfd2b15a5008a4b6b9400c2ec7cd95416fc454761aced350f151933b86c8ebf",
+    "strategies/rolling_lp_process.cjs": "79fa5fe48e8a629a8feac43e47f710f3305eea8953771a942c382d82730c8cb7",
+    "strategies/rolling_lp_report.cjs": "e9dabe7c5090d9ba94535929283611b437adeacef5f37cb9955f160b94d29058",
+    "strategies/rolling_lp_simplex.cjs": "6b75474eaa2707ae221f4decaca2ce136acfb8b887f8b2701dc4d5954cebd0bb",
+    "strategies/rolling_lp_solver.py": "6ace127bd1d33c22f6f39899b6a94d7ece6a4671552afc21edc847b2bd9a362d",
+    "strategies/tariff.cjs": "813ae2d651d937f8bef46944abb562b893f7262fa58ddb4e7cd6782f175d2f17",
+    "strategies/tou.cjs": "2bedaa31f2d8d8f793b8acdd766e68d83eedcefad3228931cdf765d1412e49fe",
+    "扩展/island-layers_可配置.cjs": "466a0865d9d87d0a7191ed4c53618525487ddf0d01a969c60a13618138cfadb4",
+    "扩展/island-ledger_可配置.cjs": "37ab293161c899c1c7a747ac3dccd56adad58e50e6047e5a99ac4c0b820f6669",
+    "扩展/年度推演_可配置.cjs": "c969043c7556880939222ccc31171daf89aa32ef348ae64f6c440db66d32f360",
+    "扩展/年度核账_可配置.cjs": "9bd3beba0f2c8b90c5532aade8264426ffa9360452f5912b4e2dad1639a7703e",
+    "扩展/缺供续算.cjs": "dafd219005f3be059ef3fea6301371bf65e54b964f9af3ba99c06191398068aa",
+    "扩展/自动调度_可配置.cjs": "81e2d5fe938a623b3a7c832df7237b8eca13c8186163bef533a590af8a3f1256",
+    "扩展/运行单岛状态机_可配置.cjs": "1befc528799550344ec9b364a856206f9162c1912109442f94eb98c91aa8e375",
+    "sections/section_library.cjs": "f8a87855bcf04dccf4ec8fa87ea982f288076314534b539aeb814c5bf4226712",
+    "scenarios/reuse_pressure_trajectory.cjs": "dfea97c4a2d09983acc9d5b02441c7edd506481302c0f88b5e4c15b1b6e9f7e9",
+    "tools/run_s9_dg_stress.cjs": "f77fa50c2ca003d87df3fe0bf4c2b56f45ac2ef9039fb2fa9c1e0f138bfcb3b8",
+    "tools/check_s9_dg_stress.cjs": "73af10a0bef6459e35781ce80b8549b54b280e4baa1dc9b468dbd6dc8a8b8663",
+    "tools/check_strategy_comparison_v2.cjs": "b3d02db3ee0b89c03bf253696e05bb1bf41c92efc34668de3f3b905590731800",
+    "tools/check_dg_pressure_sections.cjs": "c706a16c1b43d7056c8d12ff8ab5aa1f1bca559827947a325aea0c230afcddb1",
+    "tests/wp7_wp8_audit_sections.test.cjs": "1c7f63a71c8a83f467183f524a6f9831f94c2a091b81f0a738c3971100039008",
+    "tests/wp6_scenario_batch.test.cjs": "8cb6e67005942bc5b2d591989b3aa10465c3471ff8336b514a8b7ac9e4340f6d",
+    "tests/wp1b_grid_windows.test.cjs": "0525fd2a9f2da1e70b30e3d8e094a4e44a8d0ef44f86304289e5fcba182a8d9f",
+    "tests/review_ens_slack.test.cjs": "eb3843283f19bdead03010c3b503fc271b7df73361f91f5f2eb6247faf5f1cca",
+    "inject/s9_reference_handoff.cjs": "dbc203bedc76eca6e70f30722f167683ae9b19533308fb035e5522bda7e4ea0d",
+    "tests/s9_reference_handoff.test.cjs": "39e4e9b9dff4930ac271f0bb0992b2b1887c90cdc039383f614656894d9fd97c"
+  }
+}

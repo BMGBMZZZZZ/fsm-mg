@@ -1,0 +1,222 @@
+{
+  "status": "passed",
+  "source_class": "synthetic_result",
+  "through_min": 525600,
+  "island_hours": 0.5,
+  "physical_ens_mwh": 0,
+  "evidence_sha256": "c140bd1a1b62118c139049490ca59142fc6937e53f154111807e9e22a864b821",
+  "passed_k15": {
+    "constraint_id": "K15-APPROVED",
+    "class": "A2",
+    "rule": "M02",
+    "gate": "K15",
+    "timeMin": 510,
+    "source_class": "synthetic_result",
+    "checks": {
+      "preState": {
+        "status": "passed",
+        "code": null,
+        "pccId": "SIM-PCC",
+        "observedThroughMin": 510
+      },
+      "soc": {
+        "status": "passed",
+        "code": null,
+        "preSOC": {
+          "SIM-PCS-A": 0.5433727248451746,
+          "SIM-PCS-B": 0.5057875000000002
+        },
+        "minSOC": 0.5057875000000002,
+        "socIsl": 0.5
+      },
+      "reference": {
+        "status": "passed",
+        "code": null,
+        "reference": {
+          "id": "SIM-PCS-A",
+          "kind": "ess"
+        }
+      },
+      "currentProfile": {
+        "status": "passed",
+        "code": null
+      },
+      "previousSetpoints": {
+        "status": "passed",
+        "code": null
+      },
+      "pccPreparation": {
+        "status": "passed",
+        "code": null,
+        "actualMW": 0,
+        "targetMW": 0,
+        "toleranceMW": 0.1,
+        "deltaMW": 0
+      },
+      "K01": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-APPROVED/K01"
+      },
+      "K02": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-APPROVED/K02"
+      },
+      "K03": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-APPROVED/K03"
+      },
+      "K04": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-APPROVED/K04"
+      },
+      "operation": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-APPROVED/operation"
+      },
+      "switchOpen": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-APPROVED/open-feedback",
+        "id": "SIM-PCC"
+      },
+      "referenceTakeover": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-APPROVED/reference-feedback"
+      },
+      "transferEnvelope": {
+        "status": "passed",
+        "code": null
+      },
+      "frozen": {
+        "status": "passed",
+        "code": null,
+        "checkedFiles": 34,
+        "matchedFiles": 34,
+        "problems": []
+      },
+      "transferFeasibility": {
+        "status": "passed",
+        "code": null,
+        "result": {
+          "feasible": true,
+          "status": "feasible",
+          "reason": "TRANSFER_CONFIRMED",
+          "demandMW": 30.59484839526357,
+          "frozenMW": 30.59484839526357,
+          "residualMW": 0,
+          "upMW": 115.03408993806977,
+          "downMW": 130.59484839526357,
+          "shedMW": 0,
+          "curtailMW": 0,
+          "possibleShedMW": 0,
+          "possibleCurtailMW": 0,
+          "liveIds": [
+            "SIM-PCS-A",
+            "SIM-PCS-B",
+            "SIM-PV-A",
+            "SIM-PV-B"
+          ]
+        }
+      }
+    },
+    "status": "ready"
+  },
+  "blocked_k15": {
+    "constraint_id": "K15-NO-SWITCH",
+    "class": "A2",
+    "rule": "M02",
+    "gate": "K15",
+    "timeMin": 600,
+    "source_class": "synthetic_result",
+    "checks": {
+      "preState": {
+        "status": "passed",
+        "code": null,
+        "pccId": "SIM-PCC",
+        "observedThroughMin": 600
+      },
+      "soc": {
+        "status": "passed",
+        "code": null,
+        "preSOC": {
+          "SIM-PCS-A": 0.7067886871102561,
+          "SIM-PCS-B": 0.5057500000000003
+        },
+        "minSOC": 0.5057500000000003,
+        "socIsl": 0.5
+      },
+      "reference": {
+        "status": "passed",
+        "code": null,
+        "reference": {
+          "id": "SIM-PCS-A",
+          "kind": "ess"
+        }
+      },
+      "currentProfile": {
+        "status": "passed",
+        "code": null
+      },
+      "previousSetpoints": {
+        "status": "passed",
+        "code": null
+      },
+      "pccPreparation": {
+        "status": "passed",
+        "code": null,
+        "actualMW": 0,
+        "targetMW": 0,
+        "toleranceMW": 0.1,
+        "deltaMW": 0
+      },
+      "K01": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-NO-SWITCH/K01"
+      },
+      "K02": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-NO-SWITCH/K02"
+      },
+      "K03": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-NO-SWITCH/K03"
+      },
+      "K04": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-NO-SWITCH/K04"
+      },
+      "operation": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-NO-SWITCH/operation"
+      },
+      "switchOpen": {
+        "status": "blocked",
+        "code": "EVIDENCE_REQUIRED",
+        "evidenceRef": null,
+        "id": null
+      },
+      "referenceTakeover": {
+        "status": "passed",
+        "code": null,
+        "evidenceRef": "virtual-k15/K15-NO-SWITCH/reference-feedback"
+      },
+      "transferEnvelope": {
+        "status": "passed",
+        "code": null
+      }
+    },
+    "status": "blocked"
+  },
+  "return_rule": "M04"
+}
