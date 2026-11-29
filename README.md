@@ -1,1 +1,41 @@
 # fsm-mg
+
+EL-grid 的单岛微电网状态机。给定初始接线、设备状态、功率和带时标的事件，回放电气岛在并网（G）、孤网（I）、失电（D）和黑启动（B）之间的转换。每次回放输出事件轨迹、设备状态、供电量与缺供量，并标出证据可以支持的最后一分钟。
+
+当前基线为 TR4 岛级模型 V1.2 和 EL-grid 阶段一 2.0.0 引擎中的单岛运行时。适用于离线方案推演、EMS 接口联调及电力电量核账。潮流、短路和保护专业可用结果中的断面索引对接各自的工程模型。
+
+## 在 Windows 上运行第一个算例
+
+安装 Node.js 22 或更高版本，在仓库根目录打开 PowerShell。运行算例仅需 Node.js 自带模块。
+
+```powershell
+node bin/fsm-mg.cjs examples/grid-loss-bridge.json --output bridge.result.json
+$r = Get-Content -Raw -Encoding UTF8 bridge.result.json | ConvertFrom-Json
+$r | Select-Object status, throughMin
+$r.transitions | Select-Object timeMin, rule, status
+```
+
+预期结果为 `completed`，覆盖 15 分钟。第 4 分钟失网后储能接管，第 12 分钟柴发带载，终态为 I。该算例供电 0.30 MWh，物理缺供量为 0。省略 `--output` 可直接读取标准输出，重复写文件时请指定新的结果文件名。
+
+## 三个可复跑的合成算例
+
+| 输入 | 物理过程 | 可核对的结果 |
+| --- | --- | --- |
+| [失网后由储能桥接柴发](examples/grid-loss-bridge.json) | 15 分钟，G → I | 电网、储能放电和柴油分别供给 0.08、0.19、0.03 MWh |
+| [全天失网与恢复并网](examples/ems-day.json) | 24 小时，G → I → G | 第 20.5 分钟再并网，共 105 个积分区间，孤网累计 0.275 小时 |
+| [三步黑启动](examples/blackstart.json) | 12 分钟，G → D → B → I → G | 第 2 分钟进入黑启动，第 5.5 分钟通过末步校核，第 11 分钟复网 |
+
+命令行默认使用预编译表达式。添加 `--strict` 可使用严格执行器，按冻结语法树逐项解释。退出码 0 表示回放完成，2 表示事件未决并返回已核轨迹，1 表示输入、模型校验或读写出错。引用模块时可用 `const { runScenario } = require('./')`，调用 `runScenario(scenario, { strictScxml: true })` 可返回同一结果结构。
+
+## 查模型与维护
+
+- [模型说明](docs/model.md)按 G/I/D/B 和 M/F/U/X/L 五层解释 39 条规则、16 个守卫及主要输入输出字段。
+- [SCXML 源模型](engine/model/TR4_V1_2.scxml)定义岛级转换，逐条提交条件和首期启用范围见[转换规则表](engine/model/transition_rules.json)。
+- [来源与版本](docs/provenance.md)列出 EL-grid 中的对应位置、历史实现与本仓库的关系、示例取材和复验办法。
+
+```powershell
+node --test
+python tools/build_model.py --check
+```
+
+第二条命令需要 Python 3.10 或更高版本，从 XML 重建执行器读取的语法树并逐字节校验。正常运行算例无需 Python。

@@ -1,0 +1,25 @@
+name: Verify model and replay
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, node: '22'}
+          - {os: windows-latest, node: '24'}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/build_model.py
+      - run: node --test

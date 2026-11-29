@@ -1,0 +1,909 @@
+// TR4 单岛规划推演入口。相对分钟，区间功率为 MW，直流储能为 MWh。
+'use strict';
+// 冻结来源：EMS调度参考包_20261120/算例/运行依赖/运行单岛状态机.cjs
+// SHA-256: d2f85b79e93942ed87375fa93261f93ff1fb3aff4dee77856966c786cc2d3bb7
+// 扩展：按计划更新储能效率、负荷等级及柴发许可，校验当次经济减载许可并保留实际反馈。
+const fs = require('node:fs');
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+const modelDir = path.resolve(__dirname, '../model');
+const { createModel, modelFile } = require('../model/scxml_model.cjs');
+const { privateCursor, AppendOnlyTokens, savePlanningState, restorePlanningState } = require('./checkpoint.cjs');
+const { IslandLayers } = require('./layers.cjs');
+const { IslandLedger, storageEfficiencies } = require('./ledger.cjs');
+const { summarizeLoadRestoration } = require('./load_restoration.cjs');
+const { BlackstartSequence } = require('./blackstart.cjs');
+const { assessTransfer } = require('./transfer.cjs');
+const { applyUnitRanges } = require('./unit_range.cjs');
+const { buildModeIndex } = require('./mode_index.cjs');
+const {sourceKinds,checkPowerMap,pvResourceMW} = require('./renewables.cjs');
+const {windowStepClock} = require('./step_clock.cjs');
+
+const eps = 1e-9;
+const roundSoc = x => Math.round(x * 1e12) / 1e12;
+function check(ok, message) { if (!ok) throw Error(message); }
+function unresolved(code, message, detail = message) {
+  return Object.assign(Error(message), {code,detail});
+}
+function finite(value, label, min = -Infinity) {
+  check(Number.isFinite(value) && value >= min, label + ' 数值无效');
+  return value;
+}
+function timeline(input) {
+  const ids = new Map();
+  for (const frame of input.events) {
+    finite(frame.timeMin, '事件时刻', 0);
+    check(frame.timeMin <= input.endMin && typeof frame.id === 'string' && frame.id.length, '事件标识或时刻无效');
+    if (ids.has(frame.id)) check(isDeepStrictEqual(frame, ids.get(frame.id)), '同一事件 ID 的事实冲突 ' + frame.id);
+    else ids.set(frame.id, frame);
+  }
+  const result = [...ids.values()].sort((a,b) => a.timeMin - b.timeMin);
+  for (let i = 1; i < result.length; i++) check(result[i].timeMin - result[i-1].timeMin > eps,
+    '同刻事实请合并到一个事件帧，保留各动作 token');
+  return result;
+}
+
+function hasScheduledChange(frame) {
+  return frame?.storageEfficiencies !== undefined || frame?.loadStages !== undefined;
+}
+
+function runScenario(input, options = {}) {
+  const gensetStartGuard = options.gensetStartGuard;
+  const captureBoundary = options.captureBoundary === true;
+  const windowMainStep = options.windowMainStep;
+  const ensSlackMode = options.ensSlackMode === true;
+  const planning = options[privateCursor];
+  if (gensetStartGuard) check(typeof gensetStartGuard === 'function' && typeof gensetStartGuard.fingerprint === 'string' &&
+    gensetStartGuard.fingerprint.length, '柴发启动许可需要可核的计划指纹');
+  const { init, config, endMin, stepMin, islandId } = input;
+  const selectiveClock = windowMainStep ? windowStepClock(stepMin, windowMainStep, eps) : null;
+  const initialFrameOnly = options.initialFrameOnly === true;
+  finite(endMin, 'endMin', initialFrameOnly ? 0 : eps);
+  check(!initialFrameOnly || endMin === 0,'初态探针只接受第零分钟');
+  finite(stepMin, 'stepMin', eps);
+  check(typeof islandId === 'string' && islandId.trim(), '缺少岛 ID');
+  const events = timeline(input);
+  const model = createModel(options.strictScxml);
+  // 已划定的纯离网单岛：每个已配置电源都确认未送电时，无论内部开关如何连接都没有带电路径。
+  // 缺少源反馈、存在在供负荷或有其他参考线索时，仍走原来的初态审核。
+  let initialFacts = init;
+  if (init?.projectType === 'off_grid' && init.initialMode === undefined &&
+      config.reference?.kind === 'none' && config.reference.id === null &&
+      Array.isArray(config.sources) && config.sources.length && config.sources.every(s => s.online === false) &&
+      config.storage?.every(s => config.sources.some(src => src.kind === 'ess' && src.id === s.id)) &&
+      (config.units ?? []).every(u => ['OFF','STARTING','WARMING','READY','COOLDOWN','LOCKED'].includes(u.phase)) &&
+      config.loads?.every(g => g.served === false)) {
+    initialFacts = {...init, initialMode:'D'};
+  }
+  model.send('fsm.init', initialFacts);
+  check(model.state !== 'INIT_REJECTED', 'INIT_REJECTED ' + model.context.initError);
+  const layers = new IslandLayers(config, model.state);
+  if (planning) layers.tokens = new AppendOnlyTokens();
+  const renewableKinds = sourceKinds(config);
+  let renewableAvailableMW = input.renewableAvailableMW;
+  let pvAvailability = input.pvAvailability;
+  if (renewableAvailableMW !== undefined)
+    checkPowerMap(renewableAvailableMW,renewableKinds,'renewableAvailableMW',true);
+  const onlinePv = () => [...layers.sources.values()].filter(s => s.kind==='pv' && s.online &&
+    !s.needsOnlineFeedback && !layers.masked(s.id)).map(s => s.id);
+  const pccId = config.pccSwitchId ?? (config.reference?.kind === 'grid' && layers.switches.has(config.reference.id)
+    ? config.reference.id : [...layers.switches.keys()].find(id => /^pcc$/i.test(id)));
+  const pccIsolationIds = config.pccIsolationSwitchIds ?? [];
+  if (config.pccSwitchId !== undefined) check(layers.switches.has(pccId),'指定的 PCC 开关不在实际拓扑中');
+  check(Array.isArray(pccIsolationIds) && pccIsolationIds.every(id => id !== pccId && layers.switches.has(id)) &&
+    (!pccIsolationIds.length || pccId !== undefined),'PCC 串联隔离开关配置无效');
+  const approvals = config.approvedOutages;
+  if (approvals !== undefined) {
+    check(Array.isArray(approvals), 'approvedOutages 须为清单');
+    const ids = new Set();
+    for (const approval of approvals) {
+      check(typeof approval?.id === 'string' && approval.id.trim() && !ids.has(approval.id) &&
+        Array.isArray(approval.loadIds) && approval.loadIds.length > 0 &&
+        approval.loadIds.every(id => layers.loads.has(id)) &&
+        Number.isFinite(approval.startMin) && approval.startMin >= 0 &&
+        Number.isFinite(approval.endMin) && approval.endMin > approval.startMin &&
+        (approval.allowFaultOverlap === undefined || typeof approval.allowFaultOverlap === 'boolean') &&
+        (approval.maskReason === undefined || typeof approval.maskReason === 'string' && approval.maskReason.trim()),
+      '负荷免责批准记录无效');
+      ids.add(approval.id);
+    }
+  }
+  const approvalTimes = [...new Set((approvals ?? []).flatMap(a => [a.startMin,a.endMin]))].sort((a,b)=>a-b);
+  const unitRanges = Object.create(null);
+  applyUnitRanges(unitRanges,[],input.unitRanges,id=>layers.units.has(id));
+  const stores = config.storage;
+  const storageById = new Map(stores.map(store => [store.id, store]));
+  let activeEfficiencies = new Map();
+  let efficiencyChanges = [], loadStageChanges = [];
+  const hasLoadPF = [...layers.loads.values()].some(g => g.powerFactor !== undefined);
+  for (const g of layers.loads.values()) {
+    if (g.restoreHoldMin !== undefined) finite(g.restoreHoldMin,'restoreHoldMin '+g.id,0);
+    if (g.coldLoadMW !== undefined) finite(g.coldLoadMW,'coldLoadMW '+g.id,0);
+    if (g.restoreBatchId !== undefined) check(typeof g.restoreBatchId === 'string' && g.restoreBatchId.trim(),
+      '复载批次编号无效 '+g.id);
+    if (g.restoreNeedsQ !== undefined) check(typeof g.restoreNeedsQ === 'boolean','复载无功校核要求无效 '+g.id);
+    if (g.powerFactor !== undefined) check(Number.isFinite(g.powerFactor) && g.powerFactor > 0 && g.powerFactor <= 1,
+      '负荷功率因数须在 (0,1] 内 ' + g.id);
+  }
+  const policy = config.soc;
+  for (const key of ['delta','shed']) finite(policy[key], 'soc.'+key, eps);
+  if (policy.bs !== null) finite(policy.bs,'soc.bs',eps);
+  if (policy.start != null) finite(policy.start,'soc.start',eps);
+  if (config.startUnit) check(policy.start != null && layers.units.has(config.startUnit),
+    '自动启机需有效启动阈值和机组 ID');
+  const refStores = policy.ids.map(id => stores.find(s => s.id === id));
+  check(refStores.length && refStores.every(Boolean) && new Set(policy.ids).size === policy.ids.length, 'SOC 参与单元无效');
+  for (const s of stores) {
+    if (Object.hasOwn(s,'E_us') && s.baseMWh == null)
+      throw Object.assign(Error('DATA_ENERGY_BASIS：' + s.id + ' 仅有 E_us，须提供已核实的 SOC 能量基准'), {code:'DATA_ENERGY_BASIS'});
+    finite(s.baseMWh, '线性 SOC 基准 ' + s.id, eps);
+    check(s.baseMWh >= s.maxMWh, 'SOC 基准小于最大能量');
+  }
+  const ledger = new IslandLedger(config);
+  for (const s of refStores) {
+    const lo = s.minMWh / s.baseMWh, hi = s.maxMWh / s.baseMWh;
+    check(policy.shed > lo && policy.delta > 0 && policy.shed + policy.delta <= hi + eps, 'SOC 减载或回差超界');
+    check(policy.bs === null ? init.projectType === 'grid_tied' :
+      policy.bs > lo && policy.bs < policy.shed, '黑启动预留阈值无效');
+    if (policy.start != null) check(policy.start > policy.shed && policy.start < hi, '柴发启动阈值无效');
+  }
+  const bs = config.blackstart;
+  if (bs) {
+    check(stores.some(s => s.id === bs.storageId), '黑启动储能未配置');
+    finite(bs.budgetMWh, '黑启动能量预算', 0);
+    finite(bs.pvStableMin, '光伏窗口时长', 0);
+    finite(bs.requiredPvMW, '接续光伏门槛', eps);
+    new BlackstartSequence(bs.steps, 0); // 进入场景前检查步骤表。
+  }
+  let transitions = [], findings = [], steps = [], transferChecks = [];
+  let supply = structuredClone(input.supply);
+  let demand = { ...input.demandMW };
+  let network = input.network ?? null;
+  let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
+  const initialReserveEvidence = () => config.allowReserveRelease === true ?
+    {status:'unknown',reason:'K11_NOT_PROVIDED'} : {status:'disabled',reason:'RESERVE_RELEASE_DISABLED'};
+  let reserveEvidence = initialReserveEvidence(), lastReserveEvidence = null;
+  let seq = 0, now = 0, cursor = 0, sample = null;
+  let pendingGensetStart = null;
+  let status = 'completed', parent = 'INIT', verifiedMin = 0;
+  let stop = null;
+  let verifiedPowerFlowPoints = [];
+  let endCheckpoint;
+  // 保存的是事件消费前的断面；恢复时完整替换旧后缀，动作 token 和账本均随检查点恢复。
+  const checkpointTimes = [...new Set(options.checkpointTimes ?? [])].sort((a,b) => a-b);
+  for (const t of checkpointTimes) check(Number.isFinite(t) && t >= 0 && t <= endMin, '检查点时刻越界');
+  const checkpoints = new Map();
+  const fingerprint = t => {
+    const {createHash} = require('node:crypto');
+    const hash = createHash('sha256').update(JSON.stringify({
+      islandId, init, config, stepMin, supply:input.supply, demandMW:input.demandMW,
+      renewableAvailableMW:input.renewableAvailableMW,pvAvailability:input.pvAvailability,
+      network:input.network, unitRanges:input.unitRanges, events:events.filter(e => e.timeMin < t),
+      ...(gensetStartGuard ? {gensetStartGuard:gensetStartGuard.fingerprint} : {}),
+      ...(windowMainStep ? {windowMainStep} : {}),
+      ...(ensSlackMode ? {ensSlackMode} : {})
+    }));
+    const sources = [__filename, require.resolve('./layers.cjs'), require.resolve('./ledger.cjs')];
+    for (const name of [sources[0], require.resolve('../model/scxml_model.cjs'), modelFile, sources[1], sources[2],
+      require.resolve('./blackstart.cjs'), require.resolve('./transfer.cjs'), require.resolve('./unit_range.cjs'),
+      require.resolve('./renewables.cjs'), path.join(modelDir, 'transition_rules.json')]) {
+      hash.update(fs.readFileSync(name));
+    }
+    return hash.digest('hex');
+  };
+  function saveCheckpoint(privateState = false) {
+    const context = Object.fromEntries(Object.entries(model.context).filter(([,v]) => typeof v !== 'function'));
+    const snapshot = {mode:model.state,context,layers,ledger,sequence,
+      now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
+      verifiedPowerFlowPoints,
+      renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
+      ...(pendingGensetStart ? {pendingGensetStart} : {}),
+      ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
+      ...(efficiencyChanges.length ? {efficiencyChanges} : {}),
+      ...(loadStageChanges.length ? {loadStageChanges} : {})};
+    return privateState ? savePlanningState(snapshot) : structuredClone({fingerprint:fingerprint(now), ...snapshot});
+  }
+  if (planning?.saved || options.resume) {
+    const s = planning ? restorePlanningState(planning.saved) : structuredClone(options.resume);
+    if (!planning) check(!s.afterAdvance && Number.isFinite(s.now) && s.now <= endMin && s.fingerprint === fingerprint(s.now) &&
+      s.cursor === events.filter(e=>e.timeMin < s.now).length,'检查点版本、初态或历史事件不匹配');
+    model.state = s.mode;
+    Object.assign(model.context,s.context);
+    Object.assign(layers,s.layers);
+    Object.assign(ledger,s.ledger);
+    Object.assign(unitRanges,s.unitRanges);
+    activeEfficiencies = s.activeEfficiencies ?? activeEfficiencies;
+    efficiencyChanges = s.efficiencyChanges ?? efficiencyChanges;
+    loadStageChanges = s.loadStageChanges ?? loadStageChanges;
+    pendingGensetStart = s.pendingGensetStart ?? null;
+    ({renewableAvailableMW,pvAvailability} = s);
+    sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
+    ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
+      verifiedPowerFlowPoints} = s);
+    ({transitions,findings,steps,transferChecks} = s);
+  }
+  const activeStores = () => refStores.filter(s => layers.validEss(s.id));
+  const soc = group => group.length ? roundSoc(Math.min(...group.map(s => ledger.energy(s.id) / s.baseMWh))) : null;
+  const step = () => selectiveClock?.(now).index ?? Math.floor((now + eps) / stepMin);
+  const finding = (code, detail) => findings.push({ islandId, timeMin:now, eventId:parent, code, detail });
+  const record = (rule, before, after, extra = {}) => transitions.push({
+    islandId, timeMin:now, eventId:parent, rule, before, after, ...extra
+  });
+  const summary = () => ({ mode:layers.mode, F:layers.F, L:layers.L, reference:{...layers.reference} });
+  const reserveRelease = () => reserveEvidence.status === 'unknown' ? null : reserveEvidence.status === 'approved';
+  function pccClosed() {
+    return pccId === undefined ? null : layers.switches.get(pccId).closed &&
+      pccIsolationIds.every(id => layers.switches.get(id).closed);
+  }
+  function checkIslandPcc(planned = false) {
+    const actual = pccClosed();
+    if (actual === true || (planned && actual === null)) {
+      const detail = {mode:'I',pccId:pccId ?? null,pccClosed:actual,expectedClosed:false,
+        isolationSwitches:pccIsolationIds.map(id => ({id,closed:layers.switches.get(id).closed}))};
+      throw unresolved(actual === null ? 'PCC_POSITION_REQUIRED' : 'PCC_MODE_MISMATCH',
+        '缺少与孤网模式一致的 PCC 实际隔离断面',detail);
+    }
+  }
+  function checkGrid(ref) {
+    const sw = layers.switches.get(ref?.id);
+    if (ref?.kind === 'grid' && ref.id === pccId && pccClosed() === false) {
+      throw unresolved('PCC_MODE_MISMATCH','公网模式缺少实际连通的 PCC 路径',
+        {mode:'G',pccId,pccClosed:false,expectedClosed:true});
+    }
+    check(ref?.kind === 'grid' && (!sw || sw.closed) && !layers.masked(ref.id),
+      '公网参考与实际开关位置或退出记录不符');
+  }
+  const snap = (kind, fields = {}) => ledger.snapshot({
+    timeMin:now, kind, mode:layers.mode, sourceMode:layers.F, islandId, eventId:parent,
+    actual:layers.snapshot(), network, ...fields
+  }, false);
+  function loadInjection(g, currentDemand = demand, ensSlackMW = 0) {
+    const demandMW = finite(currentDemand[g.id],g.id,0);
+    check(!ensSlackMW || g.served && ensSlackMW <= demandMW, '缺供松弛批次的负荷分配无效 ' + g.id);
+    const approvalIds = approvals?.filter(a=>now >= a.startMin && now < a.endMin && a.loadIds.includes(g.id) &&
+      layers.masks.get(g.id)?.has(a.maskReason ?? a.id) &&
+      (a.allowFaultOverlap || !layers.masks.get(g.id).has('FAULT'))).map(a=>a.id);
+    const row = {id:g.id,reasons:ensSlackMW ? [...g.reasons,'ENS_SLACK'] : [...g.reasons],demandMW,servedMW:g.served ? demandMW - ensSlackMW : 0,
+      approvedOutage:ensSlackMW ? false : approvalIds === undefined ? g.approvedOutage ?? false : approvalIds.length > 0,
+      ...(approvalIds?.length && !ensSlackMW ? {approvalIds} : {}),
+      ...(ensSlackMW ? {ensSlackMW} : {})};
+    if (g.powerFactor !== undefined) {
+      // 正号为感性负荷吸收；有功和无功共享同一实际送电状态。
+      row.demandMvar = demandMW * Math.tan(Math.acos(g.powerFactor));
+      row.servedMvar = ensSlackMW ? row.servedMW * Math.tan(Math.acos(g.powerFactor)) : g.served ? row.demandMvar : 0;
+    }
+    return row;
+  }
+  function applyLayer(action, currentDemand = demand) {
+    const before = summary();
+    const context = {timeMs:Math.round(now*60000),step:step(),mode:layers.mode,
+      economicShedPermitted:action.rule==='L01' && action.cause==='economic' && options.economicShedGuard?.(action,now)===true,
+      socSeq:seq,shedEdge:sample !== null && model.context.socSampleValid && model.context.shedEdge};
+    let startGuard;
+    if (gensetStartGuard && action.rule === 'U01' && action.approved === true && action.actual === true) {
+      const unit = layers.units.get(action.id);
+      if (unit?.phase === 'OFF' && !layers.masked(unit.id) && Number.isSafeInteger(unit.minOffMs) && unit.minOffMs >= 0 &&
+          Number.isSafeInteger(unit.offSinceMs) && context.timeMs - unit.offSinceMs >= unit.minOffMs &&
+          (unit.maxAttempts == null || unit.attempts < unit.maxAttempts)) {
+        startGuard = gensetStartGuard({action, timeMin:now, actual:layers.snapshot(), transitions,
+          intervals:ledger.intervals, throughMin:verifiedMin});
+        if (startGuard !== undefined) {
+          check(typeof startGuard.permitted === 'boolean' && Array.isArray(startGuard.decisions), '柴发启动许可结果无效');
+          if (!startGuard.permitted) action = {...action, approved:false};
+        }
+      }
+    }
+    if (action.rule === 'L02' && action.approved === true && Array.isArray(action.ids)) {
+      const groups=action.ids.map(id=>layers.loads.get(id)).filter(Boolean);
+      const configured=groups.filter(g=>g.restoreHoldMin > 0 || g.coldLoadMW > 0 || g.restoreNeedsQ === true);
+      if (configured.length) {
+        const evidence=action.restoreEvidence;
+        const requiredHold=Math.max(...configured.map(g=>g.restoreHoldMin ?? 0));
+        check(evidence?.confirmed === true && Number.isFinite(evidence.holdMin) && evidence.holdMin >= requiredHold &&
+          (!configured.some(g=>g.restoreNeedsQ === true) || evidence.qCurrent === true),
+        'RESTORE_HOLD_EVIDENCE_REQUIRED');
+      }
+      const configuredBatch=groups[0]?.restoreBatchId;
+      if (groups.some(g=>g.restoreBatchId !== undefined)) {
+        check(configuredBatch && groups.every(g=>g.restoreBatchId === configuredBatch) &&
+          [...layers.loads.values()].filter(g=>!g.served && g.restoreBatchId === configuredBatch)
+            .every(g=>action.ids.includes(g.id)), 'RESTORE_BATCH_MISMATCH');
+      }
+    }
+    const res = layers.apply(action, context);
+    if (res.status === 'duplicate') return res;
+    const cutLoads = hasLoadPF && action.rule === 'L01' && res.status === 'committed' ?
+      {loadInjections:[...layers.loads.values()].map(g => loadInjection(g,currentDemand))} : {};
+    record(action.rule,before,summary(),{action, ...res,...cutLoads,...(startGuard ? {gensetStartGuard:startGuard} : {})});
+    if (res.sourceRule) record(res.sourceRule,before,summary(),{token:action.token,status:'committed'});
+    if (res.status !== 'committed') finding(res.reason,action.token);
+    if (res.status === 'boundary' || res.status === 'unresolved')
+      throw unresolved(res.reason,res.reason,action.token);
+    return startGuard ? {...res,gensetStartGuard:startGuard} : res;
+  }
+  function requestSocStart(token) {
+    const action = {rule:'U01',id:config.startUnit,actual:true,approved:config.autoStartPermitted,token};
+    const outcome = applyLayer(action);
+    const retryTime = outcome.gensetStartGuard?.nextRetryMin;
+    if (outcome.status === 'blocked' && Number.isFinite(retryTime) && retryTime > now+eps) {
+      pendingGensetStart = {id:action.id,timeMin:retryTime};
+    }
+  }
+  function injections() {
+    const state = layers.snapshot(), dead = state.mode === 'D';
+    if (!dead) for (const id of Object.keys(supply.storageMW ?? {}))
+      check(stores.some(s=>s.id === id), '未知储能注入 ' + id);
+    for (const id of Object.keys(supply.dcAuxMW ?? {}))
+      check(stores.some(s=>s.id === id), '未知直流辅电设备 ' + id);
+    const slack = ensSlackMode && state.mode==='I' ? supply.ensSlackMW : undefined;
+    const loads = state.loads.map(g => loadInjection(g,demand,slack?.[g.id]));
+    const units = dead ? {} : supply.unitMW ?? {};
+    let dieselMW = 0;
+    for (const [id, p] of Object.entries(units)) {
+      finite(p,id,0);
+      check(layers.units.has(id) && (!p || layers.online(id) && !layers.masked(id)), '机组无实际带载反馈 ' + id);
+      dieselMW += p;
+    }
+    if (!dead) for (const [id,range] of Object.entries(unitRanges)) {
+      if (!layers.online(id) || layers.masked(id)) continue;
+      const mw = units[id] ?? 0;
+      if (mw < range.minMW - eps || mw > range.maxMW + eps) {
+        throw Object.assign(Error('柴发实发超出本断面可达范围 ' + id),
+          {code:'UNIT_REACHABLE_RANGE_EXCEEDED',detail:{id,mw,...range}});
+      }
+    }
+    let gridMW = dead ? 0 : finite(supply.gridMW ?? 0,'公网');
+    let pvMW = dead ? 0 : finite(supply.pvMW ?? 0,'光伏',0);
+    let windMW = 0, hydroMW = 0;
+    const renewableMW = supply.renewableMW;
+    let renewables;
+    if (renewableAvailableMW !== undefined || renewableMW !== undefined) {
+      check(renewableAvailableMW !== undefined,'分源实际出力须配套提供分源可用功率');
+      check(supply.pvMW === undefined || supply.pvMW === 0,'分源出力请使用 supply.renewableMW');
+      if (renewableMW !== undefined) checkPowerMap(renewableMW,renewableKinds,'supply.renewableMW');
+      renewables = Object.fromEntries(Object.entries(renewableAvailableMW).map(([id,resourceMW]) => {
+        const kind = renewableKinds.get(id);
+        const source = state.sources.find(s => s.id===id);
+        const online = !dead && source.online;
+        const actualMW = dead || !renewableMW || !Object.hasOwn(renewableMW,id) ? 0 : renewableMW[id];
+        if (online ? actualMW>resourceMW+(config.balanceToleranceMW ?? 1e-8) : actualMW>0) {
+          throw Object.assign(Error('分源实际出力超过在线可用功率 '+id),
+            {code:'RENEWABLE_AVAILABILITY_EXCEEDED'});
+        }
+        if (kind==='pv') pvMW += actualMW;
+        else if (kind==='wind') windMW += actualMW;
+        else hydroMW += actualMW;
+        return [id,{kind,resourceMW,actualMW,online,resourceUnavailable:resourceMW===0,offlineMW:online ? 0 : resourceMW,
+          curtailedMW:online ? Math.max(0,resourceMW-actualMW) : 0}];
+      }));
+    }
+    if (pvMW) check(state.sources.some(s => s.kind === 'pv' && s.online && !layers.masked(s.id)), '光伏出力缺在线源');
+    const acAuxMW = dead ? 0 : finite(supply.acAuxMW ?? 0,'交流辅电',0);
+    const lossMW = dead ? 0 : finite(supply.lossMW ?? 0,'网损',0);
+    const storage = stores.map(s => {
+      const cutoff = s.auxCutoffMWh ?? s.minMWh;
+      const requested = finite(supply.dcAuxMW?.[s.id] ?? 0,'直流辅电',0);
+      if (requested && config.requireExplicitAuxCutoff === true && s.auxCutoffMWh === undefined) {
+        throw Object.assign(Error('直流辅电缺设备截止值 '+s.id),{code:'DC_AUX_CUTOFF_EVIDENCE_REQUIRED',detail:{storageId:s.id}});
+      }
+      const cutoffReached = ledger.energy(s.id) <= cutoff + 16 * Number.EPSILON * Math.max(1,cutoff);
+      if (cutoffReached && requested > 0) {
+        const previous = ledger.intervals.at(-1)?.storage.find(flow=>flow.id === s.id);
+        if (!previous?.dcAuxRequestedMW || previous.dcAuxMW > 0) {
+          finding('DC_AUX_CUTOFF',{storageId:s.id,requestedMW:requested,thresholdMWh:cutoff,
+            cutoffSource:s.auxCutoffMWh === undefined ? 'legacy_ac_floor' : 'device_setting',
+            action:'disconnect',required:'核对 UPS 转供和黑启动资格'});
+        }
+      }
+      return {id:s.id, acMW:dead ? 0 : finite(supply.storageMW?.[s.id] ?? 0,s.id),
+        dcAuxRequestedMW:requested,dcAuxMW:cutoffReached ? 0 : requested,
+        dischargeFloorMWh: state.mode === 'I' && reserveRelease() !== true && policy.bs !== null && policy.ids.includes(s.id)
+          ? policy.bs * s.baseMWh : s.minMWh,
+        ...activeEfficiencies.get(s.id)};
+    });
+    const residual = loads.reduce((sum,g)=>sum+g.servedMW,acAuxMW+lossMW) - gridMW - pvMW - windMW - hydroMW - dieselMW -
+      storage.reduce((sum,s)=>sum+s.acMW,0);
+    if (!dead && supply.balanceBy != null) {
+      if (supply.balanceBy === 'grid') gridMW += residual;
+      else {
+        const s = storage.find(s => s.id === supply.balanceBy);
+        check(s, '缺少平衡储能 ' + supply.balanceBy);
+        s.acMW += residual;
+      }
+    }
+    for (const s of storage) {
+      if (s.acMW) check(layers.validEss(s.id),'储能交流出力缺有效在线反馈 ' + s.id);
+      const limit = stores.find(row => row.id === s.id);
+      if (limit.dischargeMaxMW !== undefined) check(s.acMW <= limit.dischargeMaxMW + eps, '储能放电功率越界 ' + s.id);
+      if (limit.chargeMaxMW !== undefined) check(-s.acMW <= limit.chargeMaxMW + eps, '储能充电功率越界 ' + s.id);
+    }
+    check(state.F, '实际参考源失效，等待接管或失电结论');
+    if (state.mode === 'I' && state.reference.kind === 'genset')
+      check(layers.online(state.reference.id) && !layers.masked(state.reference.id),'参考机组未有效带载');
+    return {mode:state.mode,sourceMode:state.F,loads,gridMW,dieselMW,pvMW,acAuxMW,lossMW,storage,
+      ...(slack ? {ensLossReductionMW:supply.ensLossReductionMW,ensAuxUnservedMW:supply.ensAuxUnservedMW} : {}),
+      ...(renewables ? {windMW,hydroMW,renewables,
+        renewableMW:Object.fromEntries(Object.entries(renewables).map(([id,x])=>[id,x.actualMW]))} : {}),
+      network,actual:state,unitMW:units,unitRanges:{...unitRanges},step:step(),islandId,eventId:parent,quality:'validated'};
+  }
+  function pvWindow() {
+    const eligiblePV = renewableAvailableMW === undefined ? recovery.pvAvailableMW :
+      pvResourceMW({renewableAvailableMW},renewableKinds,id =>
+        layers.masked(id) || layers.sources.get(id)?.needsOnlineFeedback);
+    if (!bs || layers.mode !== 'D' || !(eligiblePV >= bs.requiredPvMW)) pvSince = null;
+    else if (pvSince === null) pvSince = now;
+  }
+  function updateReserveEvidence(f, lostCandidates) {
+    if (config.allowReserveRelease !== true) return;
+    const {reserveRelease:requested, independentDieselK11:k11, independentDieselId,
+      independentDieselPathIds = [], independentDieselStartEnergy} = f;
+    for (const value of [requested,k11])
+      check([true,false,null,undefined,'unknown'].includes(value),'储备放宽或 K11 事实无效');
+    const eligible = id => layers.units.has(id) && !layers.masked(id) && layers.units.get(id).phase !== 'LOCKED';
+    const candidate = independentDieselId ?? config.independentDieselId;
+    if (requested === false || k11 === false) {
+      reserveEvidence = {status:'denied',reason:requested === false ? 'RESERVE_RELEASE_DENIED' : 'K11_DENIED',timeMin:now,eventId:parent};
+      return;
+    }
+    if (requested === true && k11 === true) {
+      const candidates = candidate === undefined ? [...layers.units.keys()].filter(eligible) : [candidate];
+      if (candidates.length !== 1 || !eligible(candidates[0]) || lostCandidates.has(candidates[0])) {
+        reserveEvidence = {status:'unknown',reason:'K11_CANDIDATE_UNCONFIRMED',candidateIds:candidates,timeMin:now,eventId:parent};
+        return;
+      }
+      check(Array.isArray(independentDieselPathIds) && independentDieselPathIds.every(id=>layers.switches.has(id)),
+        'K11 路径须关联实际开关');
+      if (independentDieselStartEnergy !== undefined) {
+        const {storageId,minMWh} = independentDieselStartEnergy ?? {};
+        check(Number.isFinite(minMWh) && stores.some(s => s.id === storageId && minMWh > 0 && minMWh <= s.maxMWh),
+          'K11 启动储能或最小能量无效');
+      }
+      reserveEvidence = {status:'approved',candidateId:candidates[0],timeMin:now,eventId:parent,
+        paths:independentDieselPathIds.map(id=>({id,closed:layers.switches.get(id).closed})),
+        startEnergy:independentDieselStartEnergy};
+    } else if (requested !== undefined || k11 !== undefined) {
+      reserveEvidence = {status:'unknown',reason:'K11_NOT_PROVIDED',timeMin:now,eventId:parent};
+    }
+    if (reserveEvidence.status !== 'approved') return;
+    const {candidateId,paths,startEnergy} = reserveEvidence;
+    const reason = !eligible(candidateId) || lostCandidates.has(candidateId) ? 'K11_CANDIDATE_NO_LONGER_AVAILABLE' :
+      paths.some(({id,closed})=>layers.masked(id) || layers.switches.get(id).closed !== closed) ? 'K11_PATH_CHANGED' :
+      startEnergy && ledger.energy(startEnergy.storageId) <= startEnergy.minMWh + 1e-13 ? 'K11_START_ENERGY_UNCONFIRMED' : null;
+    if (reason) {
+      reserveEvidence = {status:'unknown',reason,candidateId,timeMin:now,eventId:parent};
+      finding('RESERVE_RELEASE_REVIEW_REQUIRED',reserveEvidence);
+    }
+  }
+  function applyScheduledSettings(frame) {
+    const context = {islandId,timeMin:now,eventId:parent,source_class:frame.source_class ?? 'synthetic_derived'};
+    const efficiencies = frame.storageEfficiencies;
+    const updates = [];
+    if (efficiencies !== undefined) {
+      if (!efficiencies || typeof efficiencies !== 'object' || Array.isArray(efficiencies)) {
+        throw unresolved('INVALID_STORAGE_EFFICIENCY_CHANGE','充放电效率设置须为按设备标识组织的对象');
+      }
+      for (const [id, values] of Object.entries(efficiencies).sort(([left],[right])=>left.localeCompare(right,'en'))) {
+        const store = storageById.get(id);
+        const chargeEfficiency = values?.chargeEfficiency;
+        const dischargeEfficiency = values?.dischargeEfficiency;
+        if (!store || ![chargeEfficiency,dischargeEfficiency].every(value => Number.isFinite(value) && value > 0 && value <= 1)) {
+          throw unresolved('INVALID_STORAGE_EFFICIENCY_CHANGE','储能设备或充放电效率设置无效',{storageId:id});
+        }
+        updates.push({id,chargeEfficiency,dischargeEfficiency});
+      }
+    }
+    if (frame.loadStages !== undefined) {
+      const changes = layers.setLoadStages(frame.loadStages, {timeMs:Math.round(now*60000),mode:layers.mode});
+      if (changes.length) loadStageChanges.push({...context,changes});
+    }
+    for (const {id,...values} of updates) {
+      const before = activeEfficiencies.get(id) ?? storageEfficiencies({},storageById.get(id));
+      activeEfficiencies.set(id,values);
+      if (!isDeepStrictEqual(before,values)) efficiencyChanges.push({...context,storageId:id,before,after:values});
+    }
+  }
+  function advance(frame) {
+    parent = frame?.id ?? 'timer@' + now;
+    const oldPvAvailability = pvAvailability;
+    const oldOnlinePv = pvAvailability ? onlinePv() : null;
+    if (frame?.renewableAvailableMW !== undefined) {
+      checkPowerMap(frame.renewableAvailableMW,renewableKinds,'renewableAvailableMW',true);
+      renewableAvailableMW = frame.renewableAvailableMW;
+    }
+    if (frame?.pvAvailability !== undefined) pvAvailability = frame.pvAvailability;
+    const f = frame?.facts ?? {};
+    const before = summary();
+    const hadNetwork = network != null;
+    if (frame) snap('S_PRE');
+    if (frame?.network !== undefined) network = frame.network;
+    if (frame?.powerFlowResult !== undefined) {
+      const pf = frame.powerFlowResult;
+      if (!(pf && pf.islandId === islandId && pf.timeMin === now && pf.eventId === parent &&
+        (pf.stepId ?? null) === (frame.bsFeedback?.stepId ?? null))) {
+        throw unresolved('POWERFLOW_SECTION_MISMATCH','潮流回传的岛、时刻、事件或步号不匹配',
+          {expected:{islandId,timeMin:now,eventId:parent,stepId:frame.bsFeedback?.stepId ?? null},
+            reported:{islandId:pf?.islandId,timeMin:pf?.timeMin,eventId:pf?.eventId,stepId:pf?.stepId ?? null}});
+      }
+      check(typeof pf.converged === 'boolean' && typeof pf.solver === 'string' && pf.solver.trim() &&
+        Number.isInteger(pf.iterations) && pf.iterations > 0 && Array.isArray(pf.violations),
+        '潮流回传缺少求解状态、迭代次数或限值校核');
+      if (pf.converged) {
+        for (const v of pf.violations) {
+          check(typeof v?.element === 'string' && ['voltage_pu','loading_pct'].includes(v.quantity) &&
+            Number.isFinite(v.value) && Number.isFinite(v.limit), '潮流越限记录无效');
+        }
+        verifiedPowerFlowPoints.push({timeMin:now,eventId:parent,stepId:pf.stepId ?? null,solver:pf.solver});
+        for (const v of pf.violations) finding('NETWORK_LIMIT_VIOLATION',{...v,solver:pf.solver,stepId:pf.stepId ?? null});
+      } else {
+        const detail = {solver:pf.solver,iterations:pf.iterations,stepId:pf.stepId ?? null};
+        if (!frame.bsFeedback) throw unresolved('POWERFLOW_NOT_CONVERGED','普通运行点潮流未收敛',detail);
+        finding('POWERFLOW_NOT_CONVERGED',detail);
+      }
+      if (frame.bsFeedback) {
+        const powerflow = frame.bsFeedback.powerflow === false ? false :
+          (pf.converged ? pf.violations.length === 0 : null);
+        frame = {...frame,bsFeedback:{...frame.bsFeedback,powerflow}};
+      }
+    }
+    if (frame?.recovery) {
+      if (frame.recovery.pvAvailableMW !== undefined) finite(frame.recovery.pvAvailableMW,'可用光伏功率',0);
+      Object.assign(recovery,frame.recovery);
+    }
+    // The incoming interval already closed at this time. Record S_PRE first,
+    // then apply settings before the same-time load action guards run.
+    if (hasScheduledChange(frame)) applyScheduledSettings(frame);
+    if (sample && model.state === 'I') {
+      model.send('fsm.soc',{socSeq:seq,...sample,socBs:policy.bs,socShed:policy.shed,deltaSoc:policy.delta});
+      check(model.context.socSampleValid, model.context.socIssue);
+    }
+    const actions = frame?.actions ?? [];
+    const rank = id => id === 'X04' ? 0 : ['X01','U10','U08'].includes(id) ? 1 :
+      id.startsWith('X') || (id.startsWith('U') && !['U01','U05'].includes(id)) || id === 'F08' ? 2 : 3;
+    const sorted = [...actions].sort((a,b)=>rank(a.rule)-rank(b.rule) ||
+      (rank(a.rule) !== 3 ? (a.id ?? '').localeCompare(b.id ?? '') || a.rule.localeCompare(b.rule) : 0));
+    const intermediate = frame?.snapshots ?? [];
+    // 原始快照截在退出已生效、同刻并机和快控尚未生效的位置。
+    const onlineTrips = new Set(actions.filter(a => a.rule === 'U10' && layers.online(a.id)).map(a => a.id));
+    const trippedUnitIds = [];
+    const lostReserveCandidates = new Set();
+    for (const a of sorted.filter(a => rank(a.rule) <= 1)) {
+      const res = applyLayer(a);
+      if (a.rule === 'U10' && res.status === 'committed' && onlineTrips.has(a.id)) trippedUnitIds.push(a.id);
+      if (['U08','U10'].includes(a.rule) && res.status === 'committed') lostReserveCandidates.add(a.id);
+    }
+    if (trippedUnitIds.length && ['G','I'].includes(before.mode) && (hadNetwork || network) &&
+        !intermediate.some(s => s.kind === 'S_RAW')) {
+      // 不用事件末网络或未确认的机端开关位置补原始断面。缺口单列，稳态区间照常核账。
+      const sources = Array.isArray(network?.sc?.sources) ? network.sc.sources : [];
+      const mappedBreakers = sources.filter(s => s && trippedUnitIds.includes(s.id) && s.breakerId);
+      const unknownBreaker = mappedBreakers.some(s => layers.switches.get(s.breakerId)?.closed !== false);
+      // F08 退出和 U06 分闸可能是第二个独立退出，也可能是后续控制；普通同刻反馈未标阶段。
+      const stagedExit = actions.some(a => a.rule.startsWith('X') || a.rule === 'U06' ||
+        (a.rule === 'F08' && a.online === false));
+      if (!layers.F || !network || frame.network !== undefined || stagedExit || unknownBreaker) {
+        finding('TRIP_RAW_EVIDENCE_REQUIRED',{trippedUnitIds,required:'snapshots.S_RAW.actual/network'});
+      } else {
+        snap('S_RAW',{trippedUnitIds,preControlSupply:structuredClone(supply)});
+      }
+    }
+    for (const a of sorted.filter(a => rank(a.rule) === 2)) {
+      const res = applyLayer(a);
+      if (a.rule === 'U06' && res.status === 'committed') lostReserveCandidates.add(a.id);
+    }
+    if (pvAvailability) {
+      const present = onlinePv();
+      const pvCount = [...renewableKinds.values()].filter(k=>k==='pv').length;
+      const partial = present.length>0 && present.length<pvCount;
+      const changed = oldOnlinePv && !isDeepStrictEqual(oldOnlinePv,present);
+      const fresh = pvAvailability.timeMin===now && (pvAvailability.basis==='online' ||
+        pvAvailability.mw===0 || pvAvailability.mw!==oldPvAvailability?.mw);
+      const aggregateNeedsRefresh = pvAvailability.basis!=='resource' && pvCount>1 && present.length>0 && changed && !fresh;
+      if (aggregateNeedsRefresh || partial && pvAvailability.basis==='resource' && pvAvailability.mw>0) {
+        throw Object.assign(Error('光伏在线集合变化或资源总量包含离线设备，请核对该时刻在线总量或提供分源曲线'),
+          {code:'PV_AGGREGATE_OUTAGE_REVIEW_REQUIRED',detail:{previousOnlinePvIds:oldOnlinePv,onlinePvIds:present,
+            lastSampleMin:pvAvailability.timeMin,availableMW:pvAvailability.mw,basis:pvAvailability.basis ?? 'online'}});
+      }
+    }
+    const previouslyReleased = reserveRelease() === true;
+    updateReserveEvidence(f,lostReserveCandidates);
+    if (frame?.unitRanges || actions.some(a=>['U04','U05','U06','U10'].includes(a.rule))) {
+      const committed = transitions.filter(t=>t.timeMin === now && t.eventId === parent &&
+        t.status === 'committed').map(t=>t.action).filter(Boolean);
+      applyUnitRanges(unitRanges,committed,frame?.unitRanges,id=>layers.units.has(id));
+    }
+    for (const obs of intermediate) {
+      check(['S_RAW','S_FAST'].includes(obs.kind) && obs.actual && obs.mode && obs.sourceMode,
+        '瞬间及快切后快照须提供该阶段的实况');
+      snap(obs.kind,{actual:obs.actual,mode:obs.mode,sourceMode:obs.sourceMode,network:obs.network ?? null});
+    }
+    let m05 = f.physicalBlackout === true;
+    const capacityActions = sorted.filter(a => a.rule === 'L01' && a.cause === 'capacity');
+    // 同刻反馈的数组顺序不代表工艺次序。按当前在供组逐级补切；
+    // 显式指明目标的反馈优先，未指定组的反馈可匹配剩余的下一阶段。
+    function applyCapacityCuts() {
+      const pending = [...capacityActions].sort((a,b)=>a.token.localeCompare(b.token));
+      while (pending.length) {
+        const served = [...layers.loads.values()].filter(g=>g.served && g.stage > 0);
+        const stage = Math.min(...served.map(g=>g.stage));
+        let index = pending.findIndex(a=>Array.isArray(a.ids) && a.ids.length &&
+          a.ids.every(id=>layers.loads.get(id)?.stage === stage));
+        if (index < 0) index = pending.findIndex(a=>!a.ids);
+        applyLayer(pending.splice(Math.max(index,0),1)[0],frame?.demandMW ? {...demand,...frame.demandMW} : demand);
+      }
+    }
+    if (sorted.some(a => a.rule === 'L04') && !m05) {
+      applyCapacityCuts();
+      for (const a of sorted.filter(a => a.rule === 'L04')) if (applyLayer(a).request === 'M05') m05 = true;
+    }
+    const islandMode = model.state;
+    const ready = {};
+    if (islandMode === 'G' && f.plannedIslandDenied === true) {
+      if (f.plannedIslandComplete === true && f.gridLost !== true) {
+        throw Object.assign(Error('同帧计划离网既被拒绝又已完成'), {code:'PLAN_EVIDENCE_CONFLICT'});
+      }
+      finding('PLAN_BLOCKED','已确认计划离网被阻塞，实际失网另行判定');
+    }
+    if (islandMode === 'G' && f.gridLost === true) {
+      let transfer = f.fastTransfer;
+      if (frame.transferEvidence) {
+        const evidence=frame.transferEvidence;
+        const profile = {renewableAvailableMW,pvAvailableMW:pvAvailability?.mw,...frame.transferProfile,
+          timeMin:now,demandMW:{...demand,...frame.demandMW},
+          acAuxMW:frame.transferProfile?.acAuxMW ?? frame.supply?.acAuxMW,
+          lossMW:frame.transferProfile?.lossMW ?? frame.supply?.lossMW,
+          unitRanges,storageLimits:Object.fromEntries(stores.map(s=>[s.id,s]))};
+        const result = assessTransfer(evidence,layers.snapshot(),profile,ledger.intervals.at(-1));
+        transferChecks.push({timeMin:now,eventId:parent,...result,
+          evidence:{timeMin:evidence.timeMin ?? now,source:evidence.source ?? null,
+            validFromMin:evidence.validFromMin ?? now,validUntilMin:evidence.validUntilMin ?? now,
+            association:evidence.timeMin === undefined ? 'event_frame' : 'timestamped'}});
+        if (result.status === 'supplied_with_violation') finding('TRANSFER_PERMISSION_VIOLATION',result.reason);
+        if (result.status === 'supplied_permission_unknown') finding('TRANSFER_PERMISSION_UNKNOWN',result.reason);
+        if (result.feasible === null) {
+          throw Object.assign(Error('失网接管断面未决'),{code:result.reason,detail:result.detail ?? result.status});
+        }
+        if (transfer != null && transfer !== result.feasible) {
+          throw Object.assign(Error('接管输入与计算证据冲突'),{code:'CONFLICTING_TRANSFER_FACTS'});
+        }
+        transfer = result.feasible;
+      }
+      check(typeof transfer === 'boolean','GRID_LOSS_TRANSFER_UNRESOLVED');
+      ready.M01 = transfer;
+      ready.M03 = !transfer;
+    }
+    ready.M02 = f.plannedIslandComplete;
+    ready.M04 = f.resyncComplete;
+    ready.M05 = m05;
+    ready.M06 = f.deadBusGridComplete ?? recovery.deadBusGridComplete;
+    ready.M10 = f.abortAndGridComplete;
+    if (bs && islandMode === 'D') {
+      pvWindow();
+      const s = stores.find(row=>row.id === bs.storageId);
+      const energyOK = ledger.energy(s.id)-s.minMWh + eps >= bs.budgetMWh;
+      ready.M07 = recovery.k11Other === true && energyOK;
+      if (recovery.k11Other && !energyOK && !findings.some(x => x.code === 'BLACKSTART_RESERVE_INSUFFICIENT'))
+        finding('BLACKSTART_RESERVE_INSUFFICIENT',{availableMWh:ledger.energy(s.id)-s.minMWh,budgetMWh:bs.budgetMWh});
+    }
+    const k16 = recovery.dieselContinuation === true || (pvSince !== null && now-pvSince+eps >= bs.pvStableMin);
+    if (frame?.bsFeedback) check(sequence && layers.mode === 'B','当前无活动黑启动步骤');
+    if (sequence && (frame?.bsFeedback || bsStatus?.nextDue_s != null && now*60+eps >= bsStatus.nextDue_s)) {
+      const previous = sequence.result();
+      bsStatus = sequence.update(now*60, frame?.bsFeedback ?? {});
+      steps.push({timeMin:now,...bsStatus});
+      Object.assign(ready, bsStatus.ready);
+      if (bsStatus.bsStepQuality === 'unresolved') finding(bsStatus.reason,bsStatus.stepId);
+      if (frame?.service?.length) {
+        check(previous.stepId === frame.bsFeedback?.stepId && ['WAIT','EXECUTE'].includes(previous.phase) &&
+          frame.bsFeedback.actionComplete === true && (bsStatus.completedStepId === previous.stepId ||
+          ['HOLD','CHECK'].includes(bsStatus.phase) || bsStatus.phase === 'FAILED' && bsStatus.reason.endsWith('_FAILED') &&
+          !['SOURCE_OR_AUX_FAILED','ACTION_FAILED'].includes(bsStatus.reason)), '缺少本步实际送电反馈');
+        for (const id of frame.service) layers.setServed(id,true,'WAIT_RESTORE');
+      }
+    }
+    const bsEdge = sample && model.context.bsEdge && islandMode === 'I';
+    const f03 = actions.find(a => a.rule === 'F03');
+    const canTransfer = f03?.actual === true && f03.approved === true && layers.online(f03.id) && !layers.masked(f03.id);
+    const f03Ready = canTransfer || layers.F === 'IG' || (layers.onlineCount() ? f.f03Ready : false);
+    const released = reserveRelease();
+    const currentSoc = soc(activeStores());
+    const protectedSocReached = previouslyReleased && islandMode === 'I' && policy.bs !== null && currentSoc !== null && currentSoc <= policy.bs;
+    if ((bsEdge || protectedSocReached) && !m05 && ready.M04 !== true && released === null && !canTransfer && layers.F !== 'IG') {
+      throw unresolved('RESERVE_RELEASE_UNRESOLVED','独立柴发 K11 储备放宽资格待核',
+        {...reserveEvidence,required:['reserveRelease','independentDieselK11']});
+    }
+    if (bsEdge && !m05 && ready.M04 !== true && released === false) {
+      check(f03Ready === false || canTransfer || layers.F === 'IG','GENSET_TRANSFER_UNRESOLVED');
+    }
+    ready.M11 = Boolean(bsEdge);
+    const guard = {ready, socSeq:seq, f03Ready, reserveRelease:released, k16,
+      gridRestorePriority:f.gridRestorePriority ?? recovery.gridRestorePriority,
+      abortBlackstartAllowed:config.allowAbortBlackstart === true,bsStepQuality:bsStatus?.bsStepQuality};
+    model.send('fsm.evaluate',guard,target => {
+      if (target === 'G') checkGrid(frame?.reference);
+      if (target === 'I') checkIslandPcc(islandMode === 'G' && f.gridLost !== true && ready.M02 === true);
+      layers.setMode(target,frame?.reference);
+    });
+    const modeChanged = islandMode !== model.state;
+    if (modeChanged) {
+      const transition = model.context.lastTransition;
+      record(transition,before,summary(),{status:'committed',guards:guard,
+        ...(transition === 'M11' ? {reasonCodes:['CONTROLLED_SHUTDOWN']} : {})});
+      if (model.state === 'B') {
+        sequence = new BlackstartSequence(bs.steps,now*60);
+        bsStatus = sequence.result();
+      } else { sequence = null; bsStatus = null; }
+      if (model.state !== 'I') {
+        if (islandMode === 'I') lastReserveEvidence = reserveEvidence;
+        reserveEvidence = initialReserveEvidence();
+      }
+      if (model.state === 'D') {
+        recovery = {...frame?.recovery};
+        // 每次黑启动失败后都需重报重试许可。
+        if (islandMode === 'B') recovery = {...recovery,k11Other:false};
+      }
+      pvWindow();
+    }
+    if (!sorted.some(a=>a.rule === 'L04')) applyCapacityCuts();
+    for (const a of sorted.filter(a => rank(a.rule) === 3 && a.rule !== 'L04' && !capacityActions.includes(a))) {
+      if (a.rule === 'L01' && a.cause === 'soc' && a.socSeq === undefined) applyLayer({...a,socSeq:seq});
+      else {
+        const outcome=applyLayer(a);
+        if (a.rule === 'U05' && outcome.status === 'committed' && !Object.hasOwn(frame?.unitRanges ?? {},a.id))
+          applyUnitRanges(unitRanges,[a],null,id=>layers.units.has(id));
+      }
+    }
+    if (config.autoShedPermitted === true && sample && model.state === 'I' && model.context.shedEdge &&
+        !layers.onlineCount() && !actions.some(a => a.rule === 'L01') &&
+        [...layers.loads.values()].some(g=>g.stage > 0 && g.served)) {
+      applyLayer({rule:'L01',actual:true,approved:true,cause:'soc',token:'soc-shed-'+seq,socSeq:seq});
+    }
+    let triedPendingStart = false;
+    if (pendingGensetStart) {
+      const currentSoc = soc(activeStores());
+      if (layers.mode !== 'I' || layers.onlineCount() !== 0 || layers.units.get(pendingGensetStart.id)?.phase !== 'OFF' ||
+          currentSoc === null || currentSoc > policy.start) {
+        pendingGensetStart = null;
+      } else if (pendingGensetStart.timeMin <= now+eps) {
+        pendingGensetStart = null;
+        triedPendingStart = true;
+        requestSocStart('soc-start-guard-retry-'+seq);
+      }
+    }
+    if (!options.suppressSocStart && !triedPendingStart && config.startUnit && sample && sample.socPrev > policy.start && sample.socNow <= policy.start &&
+        layers.mode === 'I' && layers.onlineCount() === 0) {
+      requestSocStart('soc-start-'+seq);
+    }
+    if (frame?.service?.length && islandMode === 'B') check(frame.bsFeedback,'缺少本步实际送电反馈');
+    if (frame?.service?.length && islandMode !== 'B') {
+      check(modeChanged && model.context.lastTransition === 'M06', '缺少直接复电的实际送电依据');
+      for (const g of frame.service) layers.setServed(g,true,'WAIT_RESTORE');
+    }
+    if (frame?.supply) supply = structuredClone(frame.supply);
+    if (frame?.demandMW) Object.assign(demand,frame.demandMW);
+    if (layers.mode === 'I') checkIslandPcc();
+    if (layers.mode === 'G') checkGrid(layers.reference);
+    if (frame || modeChanged) {
+      const fields = hasLoadPF ? {loadInjections:[...layers.loads.values()].map(g => loadInjection(g))} : {};
+      snap(islandMode === 'B' || model.state === 'B' ? 'S_BS' : 'S_STEADY',fields);
+    }
+    if (bsStatus?.bsStepQuality === 'unresolved') throw unresolved(bsStatus.reason,bsStatus.reason,bsStatus.stepId);
+    if (layers.mode === 'I') check(layers.F, '缺少有效的本地参考源');
+    if (layers.mode === 'I' && f.reserveAdequate === false) {
+      finding('DEGRADED_RESERVE','有效孤网参考仍在，备用容量低于要求');
+    }
+  }
+  function nextTime(flows) {
+    let end = Math.min(endMin,events[cursor]?.timeMin ?? Infinity,selectiveClock?.(now).nextMin ?? (step()+1)*stepMin,
+      approvalTimes.find(t=>t > now) ?? Infinity,pendingGensetStart?.timeMin ?? Infinity);
+    const windowDue = pvSince === null ? null : pvSince + bs.pvStableMin;
+    for (const due of [windowDue,bsStatus?.nextDue_s == null ? null : bsStatus.nextDue_s/60]) {
+      if (due != null && due > now+eps) end = Math.min(end,due);
+    }
+    if (layers.mode === 'I') for (const s of activeStores()) {
+      const flow = flows.storage.find(row=>row.id === s.id);
+      const {chargeEfficiency,dischargeEfficiency} = storageEfficiencies(flow,s);
+      const drop = flow.acMW >= 0 ? flow.acMW/dischargeEfficiency + flow.dcAuxMW :
+        flow.acMW*chargeEfficiency + flow.dcAuxMW;
+      if (!drop) continue;
+      const targets = drop > 0 ? [policy.start,policy.shed,policy.bs] :
+        [policy.shed+policy.delta,policy.bs === null ? null : policy.bs+policy.delta];
+      for (const t of targets) if (t != null) {
+        const minutes = 60*(ledger.energy(s.id)-t*s.baseMWh)/drop;
+        if (minutes > eps) end = Math.min(end,now+minutes);
+      }
+    }
+    if (reserveEvidence.status === 'approved' && reserveEvidence.startEnergy) {
+      const {storageId,minMWh} = reserveEvidence.startEnergy;
+      const s = stores.find(row => row.id === storageId);
+      const flow = flows.storage.find(row => row.id === storageId);
+      const {chargeEfficiency,dischargeEfficiency} = storageEfficiencies(flow,s);
+      const drop = flow.acMW >= 0 ? flow.acMW/dischargeEfficiency + flow.dcAuxMW :
+        flow.acMW*chargeEfficiency + flow.dcAuxMW;
+      const minutes = 60*(ledger.energy(storageId)-minMWh)/drop;
+      if (drop > 0 && minutes > eps) end = Math.min(end,now+minutes);
+    }
+    const external = events[cursor]?.timeMin;
+    return external !== undefined && Math.abs(end-external) < eps ? external : end;
+  }
+  // A probe can end mid-interval. In that case keep the preceding natural boundary.
+  const saveAt = planning && Math.max(planning.saved?.now ?? 0, events.at(-1)?.timeMin ?? 0,
+    Math.floor(endMin / stepMin) * stepMin);
+  try {
+    while (true) {
+      // 仅观察自然边界，不能为了保存检查点而新增 SOC 样本、改写启机 token。
+      // 请求落在区间中间时保留其前一自然断面；注入新事件的分支从那里前推到精确时刻。
+      let checkpoint;
+      if (checkpointTimes.some(t=>t >= now)) checkpoint = saveCheckpoint();
+      if (checkpointTimes.includes(now)) checkpoints.set(now,checkpoint);
+      if (captureBoundary && now === endMin) endCheckpoint = checkpoint ?? saveCheckpoint();
+      if (planning && now === saveAt) planning.saved = saveCheckpoint(true);
+      const frame = events[cursor]?.timeMin === now ? events[cursor++] : null;
+      advance(frame);
+      if (now >= endMin) break;
+      const flows = injections(), group = activeStores(), prev = soc(group);
+      const groupEnergy = () => group.reduce((sum,s)=>sum+ledger.energy(s.id),0);
+      const startEnergy = groupEnergy();
+      let end = nextTime(flows);
+      check(end > now,'同刻事件未收敛');
+      try { ledger.append({...flows,startMin:now,endMin:end}, false); }
+      catch (err) {
+        if (err.code !== 'ENERGY_BOUNDARY' || err.timeMin <= now+eps || err.timeMin >= end) throw err;
+        end = err.timeMin;
+        ledger.append({...flows,startMin:now,endMin:end}, false);
+      }
+      const current = soc(group);
+      if (checkpoint && checkpointTimes.some(t=>t > now && t < end)) checkpoints.set(now,checkpoint);
+      const netAC = flows.storage.reduce((sum,s)=> sum + (group.some(g=>g.id === s.id) ? s.acMW : 0),0);
+      sample = model.state === 'I' && group.length ? {socPrev:prev,socNow:current,
+        netDischarge:netAC > 0 && current < prev && groupEnergy() < startEnergy} : null;
+      now = verifiedMin = end;
+      seq++;
+      options.onLedgerInterval?.(ledger.intervals.at(-1));
+    }
+  } catch (err) {
+    status = 'unresolved';
+    const code = err.code ?? 'SCENARIO_UNRESOLVED';
+    const detail = err.detail ?? err.message;
+    stop = {islandId,timeMin:now,eventId:parent,code,detail};
+    const last = findings.at(-1);
+    if (!(last?.timeMin === now && last.eventId === parent && last.code === code)) finding(code,detail);
+  }
+  const violations = findings.filter(row => row.code === 'NETWORK_LIMIT_VIOLATION');
+  const networkCompliance = {status:violations.length ? 'violated' : verifiedPowerFlowPoints.length ? 'compliant' : 'unverified',
+    scope:'verified_powerflow_points',points:verifiedPowerFlowPoints,violations};
+  const result = {islandId,status,throughMin:verifiedMin,final:layers.snapshot(),controlledShutdown:model.context.controlledShutdown,
+    reserveRelease:layers.mode === 'I' ? reserveRelease() : false,
+    reserveEvidence:layers.mode === 'I' ? reserveEvidence : lastReserveEvidence ?? reserveEvidence,stop,networkCompliance,unitRanges:{...unitRanges},
+    socArmed:{bs:model.context.bsArmed,shed:model.context.shedArmed},transitions,steps,transferChecks,findings,
+    ...(activeEfficiencies.size ? {storageEfficiencies:Object.fromEntries(activeEfficiencies)} : {}),
+    ...(efficiencyChanges.length ? {storageEfficiencyChanges:efficiencyChanges} : {}),
+    ...(loadStageChanges.length ? {loadStageChanges} : {}),...ledger.result(!!planning)};
+  if (!planning) finalizeIndexes(result);
+  if (checkpointTimes.length) result.checkpoints = checkpoints;
+  if (endCheckpoint) result.endCheckpoint = endCheckpoint;
+  if (options.captureTail) {
+    result.tail = {...saveCheckpoint(), reserveRelease:result.reserveRelease,afterAdvance:true,pendingEvents:structuredClone(events.slice(cursor))};
+  }
+  return result;
+}
+
+function finalizeIndexes(result) {
+  result.loadRestoration = summarizeLoadRestoration(result.transitions);
+  result.modeIndex = buildModeIndex(result);
+  for (const f of result.findings.filter(f => f.code === 'TRIP_RAW_EVIDENCE_REQUIRED')) {
+    result.modeIndex.missing.push({type:'sc',timeMin:f.timeMin,kind:'S_RAW',eventId:f.eventId,fields:[f.detail.required]});
+  }
+}
+
+module.exports = { runScenario, finalizeIndexes };
+if (require.main === module) {
+  try {
+    const [, , file, output] = process.argv;
+    check(file,'用法：node 运行单岛状态机.cjs 场景.json [新结果.json]');
+    const result = runScenario(JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'')));
+    const json = JSON.stringify(result,null,2)+'\n';
+    if (output) { fs.writeFileSync(output,json,{flag:'wx'}); console.log(result.status,result.throughMin+' min',output); }
+    else process.stdout.write(json);
+    if (result.status !== 'completed') process.exitCode = 2;
+  } catch (err) { console.error(err.message); process.exitCode = 1; }
+}

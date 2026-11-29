@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Model integrity and checkpoint fingerprints depend on the original file bytes.
+engine/** -text
