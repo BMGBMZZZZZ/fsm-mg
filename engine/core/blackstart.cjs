@@ -1,4 +1,5 @@
 // 单岛规划推演。动作、步骤潮流和动态校核均由项目宿主提交实际反馈。
+// 2026-11 修订：未收到校核帧时 CHECK 等待（WAIT_CHECK），指向其他步骤的回传不作本步证据。
 'use strict';
 
 function timeSeconds(value, label) {
@@ -31,14 +32,15 @@ class BlackstartSequence {
     this.history = [];
   }
 
-  result(completedStepId = null) {
+  result(completedStepId = null, notice = null) {
     const passed = this.phase === 'DONE';
     return {
       stepId: this.steps[this.index].id, phase: this.phase, reason: this.reason,
       nextDue_s: this.nextDue_s, completedStepId,
       ready: { M08: passed, M09: this.phase === 'FAILED' },
       bsStepQuality: passed ? 'validated' : this.phase === 'FAILED' ? 'failed' :
-        this.reason.startsWith('UNKNOWN_') ? 'unresolved' : 'pending'
+        this.reason.startsWith('UNKNOWN_') ? 'unresolved' : 'pending',
+      ...(notice ? { notice } : {})
     };
   }
 
@@ -63,8 +65,20 @@ class BlackstartSequence {
     this.lastTime_s = now_s;
     if (this.phase === 'FAILED' || this.phase === 'DONE') return this.result();
     if (facts.physicalFailure === true) return this.fail('SOURCE_OR_AUX_FAILED', now_s);
-    const event = facts.stepId === step.id ? facts : {};
+    // 保持到期的计时帧和指向其他步骤的回传（如重传的上一步校核）不含本步证据：
+    // 本步维持等待，只有指向本步且缺项的回传才记为未知。
+    const addressed = facts.stepId === step.id;
+    const event = addressed ? facts : {};
+    const finalStep = this.index === this.steps.length - 1;
+    const checks = [['powerflow', 'STEP_POWERFLOW']];
+    if (step.dynamic_required) checks.push(['dynamicPermit', 'DYNAMIC_PERMIT']);
+    if (finalStep) checks.push(['localReference', 'LOCAL_REFERENCE'], ['steadyCapacity', 'STEADY_CAPACITY']);
+    // null 表示已回传但未知（如潮流不收敛），与未回传区分。
+    const carriesCheck = checks.some(([field]) => Object.hasOwn(event, field));
+    const pending = notice => this.result(null,
+      typeof facts.stepId === 'string' && !addressed ? 'FEEDBACK_FOR_OTHER_STEP' : notice ?? null);
     if (this.phase === 'WAIT') {
+      if (!addressed) return pending();
       if (event.preconditions !== true) {
         this.reason = event.preconditions === false ? 'WAIT_ENTRY' : 'UNKNOWN_ENTRY';
         return this.result();
@@ -80,7 +94,7 @@ class BlackstartSequence {
       }
       if (event.actionComplete !== true) {
         this.reason = 'WAIT_FEEDBACK';
-        return this.result();
+        return pending();
       }
       this.phase = 'HOLD';
       this.nextDue_s = now_s + step.hold_s;
@@ -88,16 +102,17 @@ class BlackstartSequence {
     if (this.phase === 'HOLD') {
       if (now_s < this.nextDue_s) {
         this.reason = 'WAIT_HOLD';
-        return this.result();
+        // 保持未到期的校核不能作为本步证据，须在保持到期后重新回传。
+        return pending(carriesCheck ? 'CHECK_BEFORE_HOLD_EXPIRY' : null);
       }
       this.phase = 'CHECK';
       this.nextDue_s = null;
     }
-    const finalStep = this.index === this.steps.length - 1;
-    const checks = [['powerflow', 'STEP_POWERFLOW']];
-    if (step.dynamic_required) checks.push(['dynamicPermit', 'DYNAMIC_PERMIT']);
-    if (finalStep) checks.push(['localReference', 'LOCAL_REFERENCE'], ['steadyCapacity', 'STEADY_CAPACITY']);
-    // 各分项必须来自当前步骤保持到期后的同一有效校核帧。
+    // 各分项必须来自当前步骤保持到期后的同一有效校核帧；尚未收到校核帧时继续等待。
+    if (!carriesCheck) {
+      this.reason = 'WAIT_CHECK';
+      return pending();
+    }
     const failed = checks.find(([field]) => event[field] === false);
     if (failed) return this.fail(failed[1] + '_FAILED', now_s);
     const missing = checks.find(([field]) => event[field] !== true);

@@ -15,6 +15,8 @@
 
 进入同一目标模式可以有不同原因。M05 与 M11 均到 D，只有 M11 将 `controlledShutdown` 置为真，后续 M07 因此增加 K16 接续电源窗口检查。回放器合并同刻实际反馈后，在 I 中依次判断 M05、M04、M11，每帧至多提交一条主模式转换。并离网项目在 D 中优先核对 M06，排除可执行或在途的公网复电后才可考虑 M07。
 
+**引擎修订（2026-11）。** B 与 I 一样只能由本地源建压：M07 提交前及 B 驻留期间均核对 PCC 实际分闸，合位即以 `PCC_MODE_MISMATCH`（`detail.mode = "B"`）停算，防止黑启动向公网侧反送电。黑启动储能处于故障或检修退出时，已上报的 K11（`recovery.k11Other`）失效并记 `BLACKSTART_PERMIT_INVALIDATED`，修复后须重新上报。宿主已上报 K11 而 M07 仍未提交时，按原因变化记 `BLACKSTART_WAITING`，原因为 `GRID_RESTORE_PRIORITY`、`K16_WINDOW_PENDING` 或 `BLACKSTART_RESERVE_INSUFFICIENT`。同一帧既确认黑启动失败（M09）又确认公网已复电（M10）时以 `BLACKSTART_EXIT_CONFLICT` 停算，须按实际先后拆帧。孤网参考源跳闸或退出后，本帧既无 F03／F05 接管也无 M05 失电事实时，以 `REFERENCE_SOURCE_LOST` 停算。黑启动步骤校核须在保持到期后回传：到期时尚无校核帧则为 `WAIT_CHECK` 等待；指向本步的校核帧缺项才记未知并停算；指向其他步骤的回传不作本步证据，记 `FEEDBACK_FOR_OTHER_STEP`。修订记录与复现见[引擎修订记录](engine-review.md)。
+
 [岛级模型原文](../engine/model/TR4_V1_2.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
@@ -27,7 +29,7 @@
 | F 在线源组合及参考源 | F01～F08 | G0、GG 分别为并网无／有在线柴发。IE 为储能参考、无在线柴发，IEG 为储能参考且有在线柴发，IG 为柴发参考。BS、NONE 分别对应 B、D |
 | U 单台机组 | U01～U10 | 启动依次经过 OFF、STARTING、WARMING、READY、ONLINE。卸载、冷却、闭锁由后续规则处理 |
 | X 元件与开关 | X01～X06 | 记录故障隔离、转供、倒闸和修复。按实际位置及仍生效的退出原因重建拓扑 |
-| L 负荷组与减载级别 | L01～L04 | 按容量或 SOC 条件触发减载，恢复需满足分组许可及保持时间。当前减载级别为 L0～L3 |
+| L 负荷组与减载级别 | L01～L04 | 按容量或 SOC 条件触发减载，恢复需满足分组许可及保持时间。当前减载级别为 L0～L3。L04 在无剩余在供可切组时受理，不要求项目配满三级 |
 
 例如，储能正在给孤网提供参考时，柴发收到启动许可仅触发 U01。待其实际合闸且具备带载能力，U04 才将机组置为 ONLINE，F01 随后把 IE 更新为 IEG。此时主模式仍为 I，因而仅统计 M 转换会漏掉这次接管过程中的设备动作。
 
@@ -47,7 +49,7 @@
 
 同一时刻的反馈放入一帧，时刻取自起点后的相对分钟。相同事件 ID 和内容可重传，同一 ID 有冲突或同刻拆成多帧会被拒绝。回放器完成区间积分、设备反馈和守卫判定后，向 SCXML 提交 `fsm.soc` 与 `fsm.evaluate` 等内部事件。规则表的 `dispatch_phases` 记录 P0～P6 的同刻执行顺序。
 
-**SOC 门槛。** 孤网净放电且同一受控储能集合的 SOC 从阈值上方降到阈值或以下时，模型记录一次下穿。减载阈值为 `config.soc.shed`，黑启动储备阈值为 `config.soc.bs`。达到对应阈值加 `delta` 后可再次触发。M11 要求本帧序号一致、储备下穿有效，并已确认在线柴发无法连续接管且储备放宽不成立。纯离网须启用储备保护，并离网项目可将 `bs` 配置为 `null`。
+**SOC 门槛。** 孤网净放电且同一受控储能集合的 SOC 从阈值上方降到阈值或以下时，模型记录一次下穿。减载阈值为 `config.soc.shed`，黑启动储备阈值为 `config.soc.bs`。达到对应阈值加 `delta` 后可再次触发。M11 要求本帧序号一致、储备下穿有效，并已确认在线柴发无法连续接管且储备放宽不成立。纯离网须启用储备保护，并离网项目可将 `bs` 配置为 `null`。下穿时刻由能量积分得出，宿主通常无法预先在该时刻放置 L01：未设 `config.autoShedPermitted` 时，尚有在供可切组却未处置的 SOC_shed 边沿记 `SOC_SHED_EDGE_UNACTED`。储备边沿处在线柴发能否接管未知时以 `GENSET_TRANSFER_UNRESOLVED` 停算。
 
 [可运行的合成场景](../examples/) · [场景回放与能量边界处理](../engine/core/state_machine.cjs)
 
@@ -55,7 +57,7 @@
 
 | 字段 | 核对内容 |
 | --- | --- |
-| `status`、`throughMin`、`stop` | 已完成时为 `completed`。推演中途留下未决条件时，`unresolved` 配合 `throughMin` 给出已核截止时间，`stop.code` 与 `stop.detail` 给出原因。非法初始化可直接抛错 |
+| `status`、`throughMin`、`stop` | 已完成时为 `completed`。推演中途留下未决条件时，`unresolved` 配合 `throughMin` 给出已核截止时间，`stop.code` 与 `stop.detail` 给出原因。例如失网后能否即时保供未知时为 `GRID_LOSS_TRANSFER_UNRESOLVED`。非法初始化可直接抛错 |
 | `final`、`transitions[]` | 终态含 `mode`、`F`、`L`、参考源及设备实况。每条转换可由 `timeMin`、`eventId`、`rule`、`before`、`after` 定位 |
 | `intervals[]`、`snapshots[]` | 已核区间用于积分能量。快照保留事件前、故障瞬间、快速接管后或黑启动步骤等零时长断面 |
 | `totals`、`loadTotals`、`energyMWh`、`modeHours` | 分别用于总量核账、分负荷组核账、期末储能能量和主模式驻留小时数 |

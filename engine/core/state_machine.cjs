@@ -3,6 +3,8 @@
 // 冻结来源：EMS调度参考包_20261120/算例/运行依赖/运行单岛状态机.cjs
 // SHA-256: d2f85b79e93942ed87375fa93261f93ff1fb3aff4dee77856966c786cc2d3bb7
 // 扩展：按计划更新储能效率、负荷等级及柴发许可，校验当次经济减载许可并保留实际反馈。
+// 2026-11 修订：B 态 PCC 隔离、K11 黑启动源失效、M09/M10 同帧冲突、M07 等待原因、SOC 减载边沿留痕、
+// 未决停算码、同帧复归次序。模型 V1.2 字节未改，见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -235,13 +237,14 @@ function runScenario(input, options = {}) {
     return pccId === undefined ? null : layers.switches.get(pccId).closed &&
       pccIsolationIds.every(id => layers.switches.get(id).closed);
   }
-  function checkIslandPcc(planned = false) {
+  // B 与 I 一样只能由本地源建压：PCC 合位时黑启动会向公网侧反送电。
+  function checkIslandPcc(planned = false, mode = 'I') {
     const actual = pccClosed();
     if (actual === true || (planned && actual === null)) {
-      const detail = {mode:'I',pccId:pccId ?? null,pccClosed:actual,expectedClosed:false,
+      const detail = {mode,pccId:pccId ?? null,pccClosed:actual,expectedClosed:false,
         isolationSwitches:pccIsolationIds.map(id => ({id,closed:layers.switches.get(id).closed}))};
       throw unresolved(actual === null ? 'PCC_POSITION_REQUIRED' : 'PCC_MODE_MISMATCH',
-        '缺少与孤网模式一致的 PCC 实际隔离断面',detail);
+        mode === 'B' ? '黑启动缺少与公网隔离的 PCC 实际分闸断面' : '缺少与孤网模式一致的 PCC 实际隔离断面',detail);
     }
   }
   function checkGrid(ref) {
@@ -557,7 +560,8 @@ function runScenario(input, options = {}) {
       check(model.context.socSampleValid, model.context.socIssue);
     }
     const actions = frame?.actions ?? [];
-    const rank = id => id === 'X04' ? 0 : ['X01','U10','U08'].includes(id) ? 1 :
+    // P1：同刻修复／复归先于新故障处理，使新故障保留。U09 排在 X04 之后，以便同帧先解除掩码再复归。
+    const rank = id => id === 'X04' ? 0 : id === 'U09' ? 0.5 : ['X01','U10','U08'].includes(id) ? 1 :
       id.startsWith('X') || (id.startsWith('U') && !['U01','U05'].includes(id)) || id === 'F08' ? 2 : 3;
     const sorted = [...actions].sort((a,b)=>rank(a.rule)-rank(b.rule) ||
       (rank(a.rule) !== 3 ? (a.id ?? '').localeCompare(b.id ?? '') || a.rule.localeCompare(b.rule) : 0));
@@ -589,6 +593,11 @@ function runScenario(input, options = {}) {
     for (const a of sorted.filter(a => rank(a.rule) === 2)) {
       const res = applyLayer(a);
       if (a.rule === 'U06' && res.status === 'committed') lostReserveCandidates.add(a.id);
+    }
+    // K11 含“合格黑启动源”。黑启动储能处于故障／检修退出时，先前或同帧上报的许可均无效，修复后须重新上报。
+    if (bs && model.state === 'D' && layers.masked(bs.storageId) && recovery.k11Other === true) {
+      recovery.k11Other = false;
+      finding('BLACKSTART_PERMIT_INVALIDATED',{storageId:bs.storageId,outages:[...layers.masks.get(bs.storageId)].sort()});
     }
     if (pvAvailability) {
       const present = onlinePv();
@@ -667,7 +676,10 @@ function runScenario(input, options = {}) {
         }
         transfer = result.feasible;
       }
-      check(typeof transfer === 'boolean','GRID_LOSS_TRANSFER_UNRESOLVED');
+      if (typeof transfer !== 'boolean') {
+        throw unresolved('GRID_LOSS_TRANSFER_UNRESOLVED','失网后能否即时保供未知，缺 fastTransfer 或 transferEvidence',
+          {fastTransfer:f.fastTransfer ?? null,transferEvidence:frame.transferEvidence !== undefined});
+      }
       ready.M01 = transfer;
       ready.M03 = !transfer;
     }
@@ -680,7 +692,8 @@ function runScenario(input, options = {}) {
       pvWindow();
       const s = stores.find(row=>row.id === bs.storageId);
       const energyOK = ledger.energy(s.id)-s.minMWh + eps >= bs.budgetMWh;
-      ready.M07 = recovery.k11Other === true && energyOK;
+      // 故障或检修退出中的储能不是合格黑启动源，即使先前上报的 K11 仍为 true。
+      ready.M07 = recovery.k11Other === true && energyOK && !layers.masked(s.id);
       if (recovery.k11Other && !energyOK && !findings.some(x => x.code === 'BLACKSTART_RESERVE_INSUFFICIENT'))
         finding('BLACKSTART_RESERVE_INSUFFICIENT',{availableMWh:ledger.energy(s.id)-s.minMWh,budgetMWh:bs.budgetMWh});
     }
@@ -692,6 +705,7 @@ function runScenario(input, options = {}) {
       steps.push({timeMin:now,...bsStatus});
       Object.assign(ready, bsStatus.ready);
       if (bsStatus.bsStepQuality === 'unresolved') finding(bsStatus.reason,bsStatus.stepId);
+      if (bsStatus.notice) finding(bsStatus.notice,{stepId:bsStatus.stepId,feedbackStepId:frame?.bsFeedback?.stepId ?? null});
       if (frame?.service?.length) {
         check(previous.stepId === frame.bsFeedback?.stepId && ['WAIT','EXECUTE'].includes(previous.phase) &&
           frame.bsFeedback.actionComplete === true && (bsStatus.completedStepId === previous.stepId ||
@@ -711,16 +725,24 @@ function runScenario(input, options = {}) {
       throw unresolved('RESERVE_RELEASE_UNRESOLVED','独立柴发 K11 储备放宽资格待核',
         {...reserveEvidence,required:['reserveRelease','independentDieselK11']});
     }
-    if (bsEdge && !m05 && ready.M04 !== true && released === false) {
-      check(f03Ready === false || canTransfer || layers.F === 'IG','GENSET_TRANSFER_UNRESOLVED');
+    if (bsEdge && !m05 && ready.M04 !== true && released === false &&
+        !(f03Ready === false || canTransfer || layers.F === 'IG')) {
+      throw unresolved('GENSET_TRANSFER_UNRESOLVED','储备边沿处在线柴发能否按 F03 连续接管未知',
+        {f03Ready:f03Ready ?? null,onlineGensets:[...layers.units.keys()].filter(id => layers.online(id))});
     }
     ready.M11 = Boolean(bsEdge);
     const guard = {ready, socSeq:seq, f03Ready, reserveRelease:released, k16,
       gridRestorePriority:f.gridRestorePriority ?? recovery.gridRestorePriority,
       abortBlackstartAllowed:config.allowAbortBlackstart === true,bsStepQuality:bsStatus?.bsStepQuality};
+    if (islandMode === 'B' && ready.M09 === true && ready.M10 === true) {
+      // 冻结模型按文档顺序先取 M09；若公网已实际复电，转入 D 会把带电母线记为失电。
+      throw unresolved('BLACKSTART_EXIT_CONFLICT','同一帧既确认黑启动失败又确认已由公网复电，请按实际先后拆分事件',
+        {stepId:bsStatus?.stepId ?? null,reason:bsStatus?.reason ?? null});
+    }
     model.send('fsm.evaluate',guard,target => {
       if (target === 'G') checkGrid(frame?.reference);
       if (target === 'I') checkIslandPcc(islandMode === 'G' && f.gridLost !== true && ready.M02 === true);
+      if (target === 'B') checkIslandPcc(false,'B');
       layers.setMode(target,frame?.reference);
     });
     const modeChanged = islandMode !== model.state;
@@ -743,6 +765,23 @@ function runScenario(input, options = {}) {
       }
       pvWindow();
     }
+    // M07 on_fail：保持 D 时记录原因。仅在宿主已上报 K11、本次仍未进入 B 且原因变化时留痕。
+    if (bs && islandMode === 'D' && model.state === 'D' && recovery.k11Other === true) {
+      const s = storageById.get(bs.storageId);
+      const gridRestorePriority = f.gridRestorePriority ?? recovery.gridRestorePriority;
+      const reason = ledger.energy(s.id)-s.minMWh + eps < bs.budgetMWh ? 'BLACKSTART_RESERVE_INSUFFICIENT' :
+        model.context.projectType === 'grid_tied' && !(ready.M06 === false && gridRestorePriority === false) ? 'GRID_RESTORE_PRIORITY' :
+        model.context.controlledShutdown && !k16 ? 'K16_WINDOW_PENDING' : null;
+      const enteredDMin = transitions.findLast(t => t.status === 'committed' && /^M\d\d$/.test(t.rule) &&
+        t.after.mode === 'D')?.timeMin ?? -Infinity;
+      const last = findings.findLast(x => x.code === 'BLACKSTART_WAITING' && x.timeMin >= enteredDMin);
+      if (reason && last?.detail.reason !== reason) {
+        finding('BLACKSTART_WAITING',{reason,
+          ...(reason === 'GRID_RESTORE_PRIORITY' ? {M06:ready.M06 ?? null,gridRestorePriority:gridRestorePriority ?? null} : {}),
+          ...(reason === 'K16_WINDOW_PENDING' ? {pvSinceMin:pvSince,windowDueMin:pvSince === null ? null : pvSince+bs.pvStableMin,
+            dieselContinuation:recovery.dieselContinuation ?? null} : {})});
+      }
+    }
     if (!sorted.some(a=>a.rule === 'L04')) applyCapacityCuts();
     for (const a of sorted.filter(a => rank(a.rule) === 3 && a.rule !== 'L04' && !capacityActions.includes(a))) {
       if (a.rule === 'L01' && a.cause === 'soc' && a.socSeq === undefined) applyLayer({...a,socSeq:seq});
@@ -752,10 +791,15 @@ function runScenario(input, options = {}) {
           applyUnitRanges(unitRanges,[a],null,id=>layers.units.has(id));
       }
     }
-    if (config.autoShedPermitted === true && sample && model.state === 'I' && model.context.shedEdge &&
-        !layers.onlineCount() && !actions.some(a => a.rule === 'L01') &&
-        [...layers.loads.values()].some(g=>g.stage > 0 && g.served)) {
+    const socShedDue = sample && model.state === 'I' && model.context.shedEdge &&
+      !layers.onlineCount() && !actions.some(a => a.rule === 'L01') &&
+      [...layers.loads.values()].some(g=>g.stage > 0 && g.served);
+    if (socShedDue && config.autoShedPermitted === true) {
       applyLayer({rule:'L01',actual:true,approved:true,cause:'soc',token:'soc-shed-'+seq,socSeq:seq});
+    } else if (socShedDue && layers.shedStep !== step()) {
+      // 下穿时刻由能量积分得出，宿主通常无法预先在该时刻放置 L01；未处置的边沿不再复用，须留痕。
+      finding('SOC_SHED_EDGE_UNACTED',{socSeq:seq,soc:sample.socNow,threshold:policy.shed,
+        required:'config.autoShedPermitted 或该时刻的 L01(cause=soc)'});
     }
     let triedPendingStart = false;
     if (pendingGensetStart) {
@@ -781,7 +825,13 @@ function runScenario(input, options = {}) {
     if (frame?.supply) supply = structuredClone(frame.supply);
     if (frame?.demandMW) Object.assign(demand,frame.demandMW);
     if (layers.mode === 'I') checkIslandPcc();
+    if (layers.mode === 'B') checkIslandPcc(false,'B');
     if (layers.mode === 'G') checkGrid(layers.reference);
+    // 孤网参考源跳闸或退出后，若本帧既无 F03/F05 接管也无 M05 失电事实，稳态断面无法成立。
+    if (layers.mode === 'I' && !layers.F) {
+      throw unresolved('REFERENCE_SOURCE_LOST','孤网参考源已失效，缺少接管或物理失电结论',
+        {reference:{...layers.reference},required:['F03/F05 实际接管','facts.physicalBlackout']});
+    }
     if (frame || modeChanged) {
       const fields = hasLoadPF ? {loadInjections:[...layers.loads.values()].map(g => loadInjection(g))} : {};
       snap(islandMode === 'B' || model.state === 'B' ? 'S_BS' : 'S_STEADY',fields);

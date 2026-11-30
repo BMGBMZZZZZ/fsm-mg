@@ -34,6 +34,7 @@ $r.transitions | Select-Object timeMin, rule, status
 - [模型说明](docs/model.md)按 G/I/D/B 和 M/F/U/X/L 五层解释 39 条规则、16 个守卫及主要输入输出字段。
 - [SCXML 源模型](engine/model/TR4_V1_2.scxml)定义岛级转换，逐条提交条件和首期启用范围见[转换规则表](engine/model/transition_rules.json)。
 - [来源与版本](docs/provenance.md)列出 EL-grid 中的对应位置、历史实现与本仓库的关系、示例取材和复验办法。
+- [引擎修订记录](docs/engine-review.md)列出 2026-11 修复的 9 项问题、复现条件、回归测试和待定的 V1.3 模型问题。
 
 ```powershell
 node --test
