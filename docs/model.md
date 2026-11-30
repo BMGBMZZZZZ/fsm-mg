@@ -22,7 +22,7 @@
 - **入孤网即低于预留阈值。** M01、M02 由 G 进入 I 时，两个 SOC 门闩重新武装。若此时参考储能组的 SOC 已在某个阈值处或以下，且 SOC 最低的储能须交流放电，回放器在同一时刻以新帧号发送瞬时样本（`fsm.soc` 带 `instant: true`），SCXML 按一次下穿处理。到 SOC_bs 时，有在线机组则先执行 F03，否则同刻提交 M11；到 SOC_shed 时走 L01 的 SOC 分支。入孤网时 SOC 已低于 SOC_start，则按 K13 同刻申请启机。M08 后两个门闩仍解除武装，按回差复位。
 - **计划离网要求 SOC_isl。** 启用 SOC_bs 的项目须配置 `soc.isl`，且其值高于 SOC_bs，取值宜按 SOC_bs 加桥接能量对应的 SOC 确定。参考组最小 SOC 低于 SOC_isl 时报计划离网完成，以 `PLAN_ISLAND_SOC_INSUFFICIENT` 停算；未配置 `soc.isl` 时以 `SOC_ISL_REQUIRED` 停算。
 - **B 态出口按物理事实优先。** 出口仲裁次序为 M10 > M09 > M08：公网已实际复电时，即使同一帧报告黑启动失败或末步完成，也按 G 记录。项目不允许中止黑启动时，同帧失败与复电仍按冲突停算。
-- **黑启动时限与公网稳定时间。** 每个步骤可选配置 `entry_timeout_s` 和 `check_timeout_s`，黑启动整体可选配置 `maxDurationMin`。入口超时或总时长超限走 M09；校核超时属于证据缺失，以 `UNKNOWN_CHECK_TIMEOUT` 停算。配置 `gridStableMin`（K05 的 T_stab，分钟）后，本侧在本帧合上 PCC 并转 G（M04、M06、M10）时，公网侧须已连续可用满该时长，否则以 `GRID_STABLE_TIME_NOT_MET` 停算；起算时刻未知时以 `GRID_STABLE_TIME_UNKNOWN` 停算。起算时刻取 PCC 退出原因全部解除的时刻，或 `facts.gridAvailable: true` 所在帧的时刻。
+- **黑启动时限与公网稳定时间。** 每个步骤可选配置 `entry_timeout_s` 和 `check_timeout_s`，黑启动整体可选配置 `maxDurationMin`。入口超时或总时长超限走 M09；校核超时属于证据缺失，以 `UNKNOWN_CHECK_TIMEOUT` 停算。配置 `gridStableMin`（K05 的 T_stab，分钟）后，本侧在本帧合上 PCC 并转 G（M04、M06、M10）时，公网侧须已连续可用满该时长，否则以 `GRID_STABLE_TIME_NOT_MET` 停算；起算时刻未知时以 `GRID_STABLE_TIME_UNKNOWN` 停算。起算时刻取 PCC 退出原因全部解除的时刻，或 `facts.gridAvailable: true` 所在帧的时刻。取值依据见[引擎修订记录](engine-review.md)第 5 节：380 V 接入在 (20 s, 300 s] 内取值；10(6)～35 kV 接入以调度许可为准，T_stab 只是本地必要条件。
 
 [岛级模型原文](../engine/model/TR4_V1_3.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
