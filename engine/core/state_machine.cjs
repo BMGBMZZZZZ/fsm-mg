@@ -4,7 +4,8 @@
 // SHA-256: d2f85b79e93942ed87375fa93261f93ff1fb3aff4dee77856966c786cc2d3bb7
 // 扩展：按计划更新储能效率、负荷等级及柴发许可，校验当次经济减载许可并保留实际反馈。
 // 2026-11 修订：B 态 PCC 隔离、K11 黑启动源失效、M09/M10 同帧冲突、M07 等待原因、SOC 减载边沿留痕、
-// 未决停算码、同帧复归次序。模型 V1.2 字节未改，见 docs/engine-review.md。
+// 未决停算码、同帧复归次序。V1.3：瞬时 SOC 样本、SOC_isl、T_stab、黑启动时限。V1.4：调度逐次许可。
+// 详见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -169,6 +170,11 @@ function runScenario(input, options = {}) {
     finite(gridStableMin, 'gridStableMin', 0);
     check(init.projectType === 'grid_tied' && pccId !== undefined, 'gridStableMin 仅适用于可识别 PCC 的并离网项目');
   }
+  // V1.4：10(6)kV～35kV 微电网的计划离网与转并网须经调度逐次许可（GB/T 33589-2026 第 10.1.1、10.2.1、10.3.1 条）。
+  const dispatchPermitRequired = config.dispatchPermitRequired === true;
+  check(config.dispatchPermitRequired === undefined || typeof config.dispatchPermitRequired === 'boolean',
+    'dispatchPermitRequired 须为布尔值');
+  if (dispatchPermitRequired) check(init.projectType === 'grid_tied', 'dispatchPermitRequired 仅适用于并离网项目');
   let transitions = [], findings = [], steps = [], transferChecks = [];
   let supply = structuredClone(input.supply);
   let demand = { ...input.demandMW };
@@ -176,6 +182,7 @@ function runScenario(input, options = {}) {
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
   // 公网侧可用状态：初始未退出的 PCC 视为外侧已长期稳定（sinceMin=null）；unavailable 表示退出中或起算时刻未知。
   let gridAvailability = pccId !== undefined && layers.masked(pccId) ? {status:'unavailable'} : {status:'available',sinceMin:null};
+  let usedDispatchPermits = [];
   const initialReserveEvidence = () => config.allowReserveRelease === true ?
     {status:'unknown',reason:'K11_NOT_PROVIDED'} : {status:'disabled',reason:'RESERVE_RELEASE_DISABLED'};
   let reserveEvidence = initialReserveEvidence(), lastReserveEvidence = null;
@@ -211,7 +218,7 @@ function runScenario(input, options = {}) {
     const context = Object.fromEntries(Object.entries(model.context).filter(([,v]) => typeof v !== 'function'));
     const snapshot = {mode:model.state,context,layers,ledger,sequence,
       now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints,gridAvailability,
+      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
@@ -235,7 +242,7 @@ function runScenario(input, options = {}) {
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints,gridAvailability} = s);
+      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits} = s);
     ({transitions,findings,steps,transferChecks} = s);
   }
   const activeStores = () => refStores.filter(s => layers.validEss(s.id));
@@ -282,6 +289,27 @@ function runScenario(input, options = {}) {
       throw unresolved('GRID_STABLE_TIME_NOT_MET','公网侧连续可用时长未达 T_stab',
         {availableSinceMin:since,gridStableMin,earliestMin:since + gridStableMin});
     }
+  }
+  // V1.4 调度逐次许可：许可须适用于本次提交的转换、已经下达且未过期，同一许可只能使用一次。
+  function checkDispatchPermit(rule, f) {
+    if (!dispatchPermitRequired) return null;
+    const permit = f.dispatchPermit;
+    if (permit === undefined || permit === null) {
+      throw unresolved('DISPATCH_PERMIT_REQUIRED','10(6)kV～35kV 微电网的该项转换须经电力调度机构许可',
+        {rule,required:'facts.dispatchPermit = {id, rule, grantedAtMin, validUntilMin?}'});
+    }
+    check(typeof permit === 'object' && !Array.isArray(permit) && typeof permit.id === 'string' && permit.id.trim() &&
+      ['M02','M04','M06','M10'].includes(permit.rule) && Number.isFinite(permit.grantedAtMin) && permit.grantedAtMin >= 0 &&
+      (permit.validUntilMin === undefined || Number.isFinite(permit.validUntilMin) && permit.validUntilMin >= permit.grantedAtMin),
+      '调度许可记录无效');
+    const detail = {rule,permit};
+    if (permit.rule !== rule) throw unresolved('DISPATCH_PERMIT_SCOPE_MISMATCH','调度许可不适用于本次转换',detail);
+    if (permit.grantedAtMin > now + eps) throw unresolved('DISPATCH_PERMIT_NOT_YET_GRANTED','操作时调度许可尚未下达',detail);
+    if (permit.validUntilMin !== undefined && permit.validUntilMin + eps < now) {
+      throw unresolved('DISPATCH_PERMIT_EXPIRED','调度许可已过期',detail);
+    }
+    if (usedDispatchPermits.includes(permit.id)) throw unresolved('DISPATCH_PERMIT_REUSED','逐次许可不能重复使用',detail);
+    return structuredClone(permit);
   }
   // V1.3 瞬时样本：已武装门闩在阈值处或以下，且 SOC 最低的参考储能须交流放电时，同刻另判一次。
   // 入孤网时已低于阈值、参考组成员变化等情形不存在“从上方穿越”，只能在区间开始前判定。
@@ -801,6 +829,7 @@ function runScenario(input, options = {}) {
       throw unresolved('BLACKSTART_EXIT_CONFLICT','同一帧既确认黑启动失败又确认已由公网复电，请按实际先后拆分事件',
         {stepId:bsStatus?.stepId ?? null,reason:bsStatus?.reason ?? null});
     }
+    let dispatchPermit = null;
     model.send('fsm.evaluate',guard,target => {
       if (target === 'G') {
         checkGrid(frame?.reference);
@@ -808,12 +837,18 @@ function runScenario(input, options = {}) {
       }
       if (target === 'I') checkIslandPcc(islandMode === 'G' && f.gridLost !== true && ready.M02 === true);
       if (target === 'B') checkIslandPcc(false,'B');
+      // G→I 中 M01 在 SCXML 中先于 M02；只有计划离网（M02）与各条转并网路径需要调度许可。
+      const permitRule = target === 'G' ? {I:'M04',D:'M06',B:'M10'}[islandMode] :
+        target === 'I' && islandMode === 'G' && ready.M01 !== true ? 'M02' : null;
+      if (permitRule) dispatchPermit = checkDispatchPermit(permitRule, f);
       layers.setMode(target,frame?.reference);
     });
     const modeChanged = islandMode !== model.state;
     if (modeChanged) {
       const transition = model.context.lastTransition;
+      if (dispatchPermit) usedDispatchPermits.push(dispatchPermit.id);
       record(transition,before,summary(),{status:'committed',guards:guard,
+        ...(dispatchPermit ? {dispatchPermit} : {}),
         ...(transition === 'M11' ? {reasonCodes:['CONTROLLED_SHUTDOWN']} : {})});
       if (model.state === 'B') {
         sequence = new BlackstartSequence(bs.steps,now*60,blackstartOptions());

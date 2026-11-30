@@ -23,7 +23,7 @@ python -X utf8 history/stage1/verify_evidence.py
 node history/ems/verify.cjs
 ```
 
-宿主历史报告的 234、238、251 项对应不同版本和测试集合，含年度调度、工作台等宿主功能。当前独立引擎有 49 项自动测试。三例覆盖统计仅计原样输入中 `status=committed` 的记录，未计入负向测试构造的事件。三例未触发的 18 条已启用规则由 [合成规则用例](../tests/rules.test.cjs) 各至少实际提交一次，2026-11 的引擎修订见[修订记录](../docs/engine-review.md)。
+宿主历史报告的 234、238、251 项对应不同版本和测试集合，含年度调度、工作台等宿主功能。当前独立引擎有 52 项自动测试。三例覆盖统计仅计原样输入中 `status=committed` 的记录，未计入负向测试构造的事件。三例未触发的 18 条已启用规则由 [合成规则用例](../tests/rules.test.cjs) 各至少实际提交一次，2026-11 的引擎修订见[修订记录](../docs/engine-review.md)。
 
 ## 可见的资料缺口
 

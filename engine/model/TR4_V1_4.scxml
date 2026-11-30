@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV13" initial="UNINITIALIZED">
+       name="TR4IslandModeV14" initial="UNINITIALIZED">
   <!--
+    V1.4（2026-11-30）相对 V1.3 的改动：转换结构不变。按 GB/T 33589-2026 第 10.1.1、
+    10.2.1、10.3.1 条，10(6)kV～35kV 微电网的计划离网（M02）、离网转并网（M04）、依托
+    外部电网复电（M06）和中止黑启动转并网（M10）须经电力调度机构逐次许可。许可属于
+    K15、K05 的外部守卫，仍由宿主计入 ready；回放引擎核对许可记录的适用转换、时效与
+    一次性使用。
+
     V1.3（2026-11-30）相对 V1.2 的改动：
     1. fsm.soc 增加瞬时样本 instant=true：socPrev=socNow 为当前值，netDischarge 表示
        维持本岛须由参考组中 SOC 最低的储能交流放电。门闩已武装且样本处于阈值处或

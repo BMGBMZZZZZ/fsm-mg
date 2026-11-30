@@ -714,6 +714,73 @@ test('V1.3: the SCXML treats an armed instant sample at or below a threshold as 
   }
 });
 
+// ---- V1.4 dispatch permits (GB/T 33589-2026 §10.1.1, §10.2.1, §10.3.1) ---------------------
+
+const permit = (id, rule, grantedAtMin, extra = {}) => ({ id, rule, grantedAtMin, ...extra });
+
+test('V1.4: resynchronisation needs a dispatch permit for M04 that is granted and still valid', () => {
+  const withPermit = dispatchPermit => {
+    const input = example('blackstart.json');
+    input.config.dispatchPermitRequired = true;
+    const resync = input.events.at(-1);
+    if (dispatchPermit) resync.facts.dispatchPermit = dispatchPermit;
+    return replay(input);
+  };
+  const missing = withPermit(null);
+  assert.deepEqual([missing.stop.code, missing.stop.detail.rule, missing.throughMin], ['DISPATCH_PERMIT_REQUIRED', 'M04', 11]);
+  // M03, M07 and M08 before the resynchronisation need no permit.
+  assert.deepEqual(modeChanges(missing).map(row => row[0]), ['M03', 'M07', 'M08']);
+
+  const granted = withPermit(permit('DD-2026-11-30-01', 'M04', 10, { validUntilMin: 15 }));
+  const resync = committed(granted).find(row => row.rule === 'M04');
+  assert.deepEqual([resync.timeMin, resync.dispatchPermit.id], [11, 'DD-2026-11-30-01']);
+
+  assert.equal(withPermit(permit('DD-1', 'M06', 10)).stop.code, 'DISPATCH_PERMIT_SCOPE_MISMATCH');
+  assert.equal(withPermit(permit('DD-1', 'M04', 11.5)).stop.code, 'DISPATCH_PERMIT_NOT_YET_GRANTED');
+  assert.equal(withPermit(permit('DD-1', 'M04', 9, { validUntilMin: 10.5 })).stop.code, 'DISPATCH_PERMIT_EXPIRED');
+});
+
+test('V1.4: each dispatch permit can be used only once', () => {
+  const input = gridTied();
+  input.config.dispatchPermitRequired = true;
+  const resync = (timeMin, id, tag) => ({ id: 'resync-' + tag, timeMin, reference: { kind: 'grid', id: 'PCC' },
+    supply: { balanceBy: 'grid' }, facts: { resyncComplete: true, dispatchPermit: permit(id, 'M04', timeMin) }, actions: [
+      { rule: 'X04', id: 'PCC', token: 'pcc-ok-' + tag, actual: true, reason: 'UTILITY' },
+      { rule: 'X03', id: 'PCC', token: 'pcc-close-' + tag, actual: true, approved: true, closed: true }] });
+  input.events = [gridLoss(2, true), resync(4, 'DD-A', 'a'),
+    { ...gridLoss(6, true), id: 'grid-loss-2',
+      actions: [{ rule: 'X01', id: 'PCC', token: 'pcc-trip-2', actual: true, reason: 'UTILITY', closed: false }] },
+    resync(8, 'DD-A', 'b')];
+  const reused = replay(input);
+  assert.deepEqual([reused.stop.code, reused.throughMin], ['DISPATCH_PERMIT_REUSED', 8]);
+  assert.deepEqual(modeChanges(reused), [['M01', 2, 'G', 'I'], ['M04', 4, 'I', 'G'], ['M01', 6, 'G', 'I']]);
+
+  input.events[3].facts.dispatchPermit.id = 'DD-B';
+  assert.deepEqual(modeChanges(replay(input)).at(-1), ['M04', 8, 'I', 'G']);
+});
+
+test('V1.4: planned islanding, dead-bus restoration and black-start abort need their own permits; M01 does not', () => {
+  const required = (input, rule, timeMin) => {
+    input.config.dispatchPermitRequired = true;
+    const blocked = replay(input);
+    assert.deepEqual([blocked.stop.code, blocked.stop.detail.rule], ['DISPATCH_PERMIT_REQUIRED', rule]);
+    const frame = input.events.find(event => event.timeMin === timeMin);
+    frame.facts = { ...frame.facts, dispatchPermit: permit('DD-' + rule, rule, timeMin) };
+    const done = replay(input);
+    assert.equal(committed(done).find(row => row.rule === rule).dispatchPermit.rule, rule);
+  };
+  required(scenarios.plannedIslanding(), 'M02', 2);
+  required(scenarios.deadBusGridRestore(), 'M06', 6);
+  required(scenarios.abortBlackstartToGrid(), 'M10', 2.8);
+
+  const unplanned = gridTied();
+  unplanned.config.dispatchPermitRequired = true;
+  unplanned.events.push(gridLoss(2, true));
+  assert.deepEqual(modeChanges(replay(unplanned)), [['M01', 2, 'G', 'I']]);
+  assert.throws(() => runScenario({ ...offGrid(), config: { ...offGrid().config, dispatchPermitRequired: true } }),
+    /dispatchPermitRequired/);
+});
+
 // ---- Coverage ---------------------------------------------------------------------------
 
 test('examples and synthetic cases commit every rule enabled in phase 1', () => {

@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.3
+# 单岛状态机模型 V1.4
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -22,9 +22,11 @@
 - **入孤网即低于预留阈值。** M01、M02 由 G 进入 I 时，两个 SOC 门闩重新武装。若此时参考储能组的 SOC 已在某个阈值处或以下，且 SOC 最低的储能须交流放电，回放器在同一时刻以新帧号发送瞬时样本（`fsm.soc` 带 `instant: true`），SCXML 按一次下穿处理。到 SOC_bs 时，有在线机组则先执行 F03，否则同刻提交 M11；到 SOC_shed 时走 L01 的 SOC 分支。入孤网时 SOC 已低于 SOC_start，则按 K13 同刻申请启机。M08 后两个门闩仍解除武装，按回差复位。
 - **计划离网要求 SOC_isl。** 启用 SOC_bs 的项目须配置 `soc.isl`，且其值高于 SOC_bs，取值宜按 SOC_bs 加桥接能量对应的 SOC 确定。参考组最小 SOC 低于 SOC_isl 时报计划离网完成，以 `PLAN_ISLAND_SOC_INSUFFICIENT` 停算；未配置 `soc.isl` 时以 `SOC_ISL_REQUIRED` 停算。
 - **B 态出口按物理事实优先。** 出口仲裁次序为 M10 > M09 > M08：公网已实际复电时，即使同一帧报告黑启动失败或末步完成，也按 G 记录。项目不允许中止黑启动时，同帧失败与复电仍按冲突停算。
-- **黑启动时限与公网稳定时间。** 每个步骤可选配置 `entry_timeout_s` 和 `check_timeout_s`，黑启动整体可选配置 `maxDurationMin`。入口超时或总时长超限走 M09；校核超时属于证据缺失，以 `UNKNOWN_CHECK_TIMEOUT` 停算。配置 `gridStableMin`（K05 的 T_stab，分钟）后，本侧在本帧合上 PCC 并转 G（M04、M06、M10）时，公网侧须已连续可用满该时长，否则以 `GRID_STABLE_TIME_NOT_MET` 停算；起算时刻未知时以 `GRID_STABLE_TIME_UNKNOWN` 停算。起算时刻取 PCC 退出原因全部解除的时刻，或 `facts.gridAvailable: true` 所在帧的时刻。取值依据见[引擎修订记录](engine-review.md)第 5 节：380 V 接入在 (20 s, 300 s] 内取值；10(6)～35 kV 接入以调度许可为准，T_stab 只是本地必要条件。
+- **黑启动时限与公网稳定时间。** 每个步骤可选配置 `entry_timeout_s` 和 `check_timeout_s`，黑启动整体可选配置 `maxDurationMin`。入口超时或总时长超限走 M09；校核超时属于证据缺失，以 `UNKNOWN_CHECK_TIMEOUT` 停算。配置 `gridStableMin`（K05 的 T_stab，分钟）后，本侧在本帧合上 PCC 并转 G（M04、M06、M10）时，公网侧须已连续可用满该时长，否则以 `GRID_STABLE_TIME_NOT_MET` 停算；起算时刻未知时以 `GRID_STABLE_TIME_UNKNOWN` 停算。起算时刻取 PCC 退出原因全部解除的时刻，或 `facts.gridAvailable: true` 所在帧的时刻。取值依据见[引擎修订记录](engine-review.md)第 5 节：380 V 接入故障后重启须连续 1 min 合格（GB/T 33589-2026 第 10.1.2 条 b），与 IEC 61727 共同满足的区间为 1～5 min；10(6)～35 kV 接入以调度许可为准，T_stab 只是本地必要条件。
 
-[岛级模型原文](../engine/model/TR4_V1_3.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.4 调度逐次许可（2026-11-30）。** 依据 GB/T 33589-2026 第 10.1.1、10.2.1、10.3.1 条，10(6)～35 kV 微电网的计划离网（M02）、离网转并网（M04）、依托外部电网复电（M06）和中止黑启动转并网（M10）须经电力调度机构许可；非计划离网（M01，第 10.3.3 条）不需要。项目配置 `dispatchPermitRequired: true` 后，上述转换的提交帧须给出 `facts.dispatchPermit`，格式为 `{id, rule, grantedAtMin, validUntilMin?}`。引擎核对四项：`rule` 与本次转换一致；许可已在操作时刻前下达；许可未过期；同一 `id` 未被使用过。任一不满足即分别以 `DISPATCH_PERMIT_REQUIRED`、`DISPATCH_PERMIT_SCOPE_MISMATCH`、`DISPATCH_PERMIT_NOT_YET_GRANTED`、`DISPATCH_PERMIT_EXPIRED` 或 `DISPATCH_PERMIT_REUSED` 停算。许可记录写入该次转换的 `dispatchPermit` 字段，并随检查点保存。转换结构不变，规则表的 K05、K15 及各条 refs 已注明标准条款。
+
+[岛级模型原文](../engine/model/TR4_V1_4.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -53,7 +55,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
-| V1.3 可选参数 | `config.soc.isl`（0～1）、`config.gridStableMin`（分钟）、`config.blackstart.maxDurationMin`（分钟）、`steps[].entry_timeout_s` 与 `steps[].check_timeout_s`（秒）、`facts.gridAvailable`（布尔） | 依次对应计划离网 SOC 门槛、K05 的 T_stab、黑启动总时长上限、步骤入口与校核时限，以及无 PCC 退出记录时的公网恢复可用时刻。不配置时保持 V1.2 行为；但启用 SOC_bs 的项目做计划离网时必须配置 `soc.isl` |
+| V1.3、V1.4 可选参数 | `config.soc.isl`（0～1）、`config.gridStableMin`（分钟）、`config.blackstart.maxDurationMin`（分钟）、`steps[].entry_timeout_s` 与 `steps[].check_timeout_s`（秒）、`facts.gridAvailable`（布尔）、`config.dispatchPermitRequired`（布尔）与 `facts.dispatchPermit` | 依次对应计划离网 SOC 门槛、K05 的 T_stab、黑启动总时长上限、步骤入口与校核时限、无 PCC 退出记录时的公网恢复可用时刻，以及调度逐次许可。不配置时保持 V1.2 行为；但启用 SOC_bs 的项目做计划离网时必须配置 `soc.isl`，10(6)～35 kV 并网的项目应开启 `dispatchPermitRequired` |
 
 同一时刻的反馈放入一帧，时刻取自起点后的相对分钟。相同事件 ID 和内容可重传，同一 ID 有冲突或同刻拆成多帧会被拒绝。回放器完成区间积分、设备反馈和守卫判定后，向 SCXML 提交 `fsm.soc` 与 `fsm.evaluate` 等内部事件。规则表的 `dispatch_phases` 记录 P0～P6 的同刻执行顺序。
 
