@@ -6,10 +6,11 @@
 
 | 对象 | 版本或来源 | 对应内容 |
 | --- | --- | --- |
-| 岛级模型和规则 | TR4 V1.2，2026-11-18 | [SCXML](../engine/model/TR4_V1_2.scxml)与[规则表](../engine/model/transition_rules.json)在原 EMS 参考包、阶段一归档和 V2 引擎中的字节一致 |
+| 岛级模型和规则 | 当前为 TR4 V1.3，2026-11-30 | [SCXML](../engine/model/TR4_V1_3.scxml)与[规则表](../engine/model/transition_rules.json)由 V1.2 修订而来，改动见[引擎修订记录](engine-review.md)第 4 节和规则表 `revision_notes`。三项 SHA-256 记录在[完整性清单](../engine/core/model_integrity.cjs) |
+| 岛级模型和规则（上一版） | TR4 V1.2，2026-11-18 | 原件保存在 [EMS 参考包运行依赖](../history/ems/算例/运行依赖/)，SCXML 与规则表的 SHA-256 分别为 `6442126d…effa68`、`b46d1130…a373`，与原 EMS 参考包、阶段一归档和 V2 引擎字节一致 |
 | 早期 EMS 参考包 | `EMS调度参考包_20261120/算例/运行依赖/` | 原始单岛回放、准稳态与 EMS 封装、定值区管理。装置切区请求、生效与收讫属于该封装层 |
 | 阶段一工程及归档 | `阶段一/工程/扩展/`、`归档/阶段一/软件/阶段一/工程/扩展/版本记录.md` | v1.0 保留扩展补丁。v1.1 归档记录了预编译与严格双模式、检查点和断点恢复的演进 |
-| 独立运行时 | `phase1_v2/engine/`，引擎 2.0.0 | [回放入口](../engine/core/state_machine.cjs)及其依赖含设备分层、能量核账、黑启动、接管校核、潮流与短路方式索引。迁入时 16 个文件均保留原字节。2026-11 修订改动了其中 `state_machine.cjs`、`layers.cjs`、`blackstart.cjs` 三个运行时文件，模型三件套字节未变，见[引擎修订记录](engine-review.md) |
+| 独立运行时 | `phase1_v2/engine/`，引擎 2.0.0 | [回放入口](../engine/core/state_machine.cjs)及其依赖含设备分层、能量核账、黑启动、接管校核、潮流与短路方式索引。迁入时 16 个文件均保留原字节。2026-11 修订和 V1.3 改动了其中 `state_machine.cjs`、`layers.cjs`、`blackstart.cjs`、`model_integrity.cjs` 与模型加载路径，见[引擎修订记录](engine-review.md) |
 | 阶段一宿主 | `phase1_v2/elgrid_phase1/`、`phase1_v2/engine/runner.cjs` | 2.2.0 对应上层工作台与 Python 包。年调度、优化、批量工况和工程项目文件由宿主管理 |
 
 上游的详细设计 V1.1、方法说明 V1.0 和上一版规则表在当前 EL-grid 目录中仅见文件名引用。具体名称及章节可从规则表的 `sources` 与各规则的 `refs` 查到。

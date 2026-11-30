@@ -131,6 +131,7 @@ function runScenario(input, options = {}) {
   for (const key of ['delta','shed']) finite(policy[key], 'soc.'+key, eps);
   if (policy.bs !== null) finite(policy.bs,'soc.bs',eps);
   if (policy.start != null) finite(policy.start,'soc.start',eps);
+  if (policy.isl != null) finite(policy.isl,'soc.isl',eps);
   if (config.startUnit) check(policy.start != null && layers.units.has(config.startUnit),
     '自动启机需有效启动阈值和机组 ID');
   const refStores = policy.ids.map(id => stores.find(s => s.id === id));
@@ -148,20 +149,33 @@ function runScenario(input, options = {}) {
     check(policy.bs === null ? init.projectType === 'grid_tied' :
       policy.bs > lo && policy.bs < policy.shed, '黑启动预留阈值无效');
     if (policy.start != null) check(policy.start > policy.shed && policy.start < hi, '柴发启动阈值无效');
+    // V1.3：K15 的 SOC_isl 须高于 SOC_bs；桥接能量裕度由项目按 SOC_isl ≥ SOC_bs + E_bridge/E_base 取值。
+    if (policy.isl != null) check(policy.isl > lo && policy.isl <= hi + eps && (policy.bs === null || policy.isl > policy.bs),
+      '计划离网 SOC 阈值 soc.isl 无效');
   }
   const bs = config.blackstart;
+  const blackstartOptions = () => ({maxDuration_s: bs.maxDurationMin == null ? null : bs.maxDurationMin * 60});
   if (bs) {
     check(stores.some(s => s.id === bs.storageId), '黑启动储能未配置');
     finite(bs.budgetMWh, '黑启动能量预算', 0);
     finite(bs.pvStableMin, '光伏窗口时长', 0);
     finite(bs.requiredPvMW, '接续光伏门槛', eps);
-    new BlackstartSequence(bs.steps, 0); // 进入场景前检查步骤表。
+    if (bs.maxDurationMin != null) finite(bs.maxDurationMin, '黑启动总时长上限 maxDurationMin', eps);
+    new BlackstartSequence(bs.steps, 0, blackstartOptions()); // 进入场景前检查步骤表。
+  }
+  // V1.3 K05：T_stab 由项目参数给出，仅核对本侧合上 PCC 的情形。
+  const gridStableMin = config.gridStableMin;
+  if (gridStableMin !== undefined) {
+    finite(gridStableMin, 'gridStableMin', 0);
+    check(init.projectType === 'grid_tied' && pccId !== undefined, 'gridStableMin 仅适用于可识别 PCC 的并离网项目');
   }
   let transitions = [], findings = [], steps = [], transferChecks = [];
   let supply = structuredClone(input.supply);
   let demand = { ...input.demandMW };
   let network = input.network ?? null;
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
+  // 公网侧可用状态：初始未退出的 PCC 视为外侧已长期稳定（sinceMin=null）；unavailable 表示退出中或起算时刻未知。
+  let gridAvailability = pccId !== undefined && layers.masked(pccId) ? {status:'unavailable'} : {status:'available',sinceMin:null};
   const initialReserveEvidence = () => config.allowReserveRelease === true ?
     {status:'unknown',reason:'K11_NOT_PROVIDED'} : {status:'disabled',reason:'RESERVE_RELEASE_DISABLED'};
   let reserveEvidence = initialReserveEvidence(), lastReserveEvidence = null;
@@ -197,7 +211,7 @@ function runScenario(input, options = {}) {
     const context = Object.fromEntries(Object.entries(model.context).filter(([,v]) => typeof v !== 'function'));
     const snapshot = {mode:model.state,context,layers,ledger,sequence,
       now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints,
+      verifiedPowerFlowPoints,gridAvailability,
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
@@ -221,7 +235,7 @@ function runScenario(input, options = {}) {
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints} = s);
+      verifiedPowerFlowPoints,gridAvailability} = s);
     ({transitions,findings,steps,transferChecks} = s);
   }
   const activeStores = () => refStores.filter(s => layers.validEss(s.id));
@@ -255,6 +269,32 @@ function runScenario(input, options = {}) {
     }
     check(ref?.kind === 'grid' && (!sw || sw.closed) && !layers.masked(ref.id),
       '公网参考与实际开关位置或退出记录不符');
+  }
+  // V1.3 K05：本帧由本侧合上 PCC 并转 G 时，公网侧须已连续可用 T_stab。公网经已合 PCC 直接复电不核对。
+  function checkGridStable(pccClosedAtStart) {
+    if (gridStableMin === undefined || pccClosedAtStart !== false || pccClosed() !== true) return;
+    if (gridAvailability.status !== 'available') {
+      throw unresolved('GRID_STABLE_TIME_UNKNOWN','合上 PCC 前缺少公网侧恢复可用的起算时刻',
+        {gridStableMin,required:'X04 解除 PCC 全部退出原因，或 facts.gridAvailable=true'});
+    }
+    const since = gridAvailability.sinceMin;
+    if (since !== null && now - since + eps < gridStableMin) {
+      throw unresolved('GRID_STABLE_TIME_NOT_MET','公网侧连续可用时长未达 T_stab',
+        {availableSinceMin:since,gridStableMin,earliestMin:since + gridStableMin});
+    }
+  }
+  // V1.3 瞬时样本：已武装门闩在阈值处或以下，且 SOC 最低的参考储能须交流放电时，同刻另判一次。
+  // 入孤网时已低于阈值、参考组成员变化等情形不存在“从上方穿越”，只能在区间开始前判定。
+  function instantSocSample(flows) {
+    if (model.state !== 'I') return null;
+    const group = activeStores(), level = soc(group);
+    if (level === null) return null;
+    const {bsArmed, shedArmed} = model.context;
+    if (!((policy.bs !== null && bsArmed && level <= policy.bs) || (shedArmed && level <= policy.shed))) return null;
+    const ac = id => flows.storage.find(row => row.id === id)?.acMW ?? 0;
+    const lowest = group.filter(s => roundSoc(ledger.energy(s.id) / s.baseMWh) === level);
+    const netAC = group.reduce((sum, s) => sum + ac(s.id), 0);
+    return netAC > 0 && lowest.some(s => ac(s.id) > 0) ? {socPrev:level, socNow:level, netDischarge:true, instant:true} : null;
   }
   const snap = (kind, fields = {}) => ledger.snapshot({
     timeMin:now, kind, mode:layers.mode, sourceMode:layers.F, islandId, eventId:parent,
@@ -517,6 +557,9 @@ function runScenario(input, options = {}) {
     const f = frame?.facts ?? {};
     const before = summary();
     const hadNetwork = network != null;
+    // K05 T_stab：记录帧前 PCC 位置与退出状态，用于识别本帧本侧合闸和外侧恢复可用的起算时刻。
+    const pccClosedAtStart = pccClosed(), pccMaskedAtStart = pccId !== undefined && layers.masked(pccId);
+    if (f.gridAvailable !== undefined) check(typeof f.gridAvailable === 'boolean', 'facts.gridAvailable 须为布尔值');
     if (frame) snap('S_PRE');
     if (frame?.network !== undefined) network = frame.network;
     if (frame?.powerFlowResult !== undefined) {
@@ -594,6 +637,11 @@ function runScenario(input, options = {}) {
       const res = applyLayer(a);
       if (a.rule === 'U06' && res.status === 'committed') lostReserveCandidates.add(a.id);
     }
+    if (pccId !== undefined) {
+      if (layers.masked(pccId) || f.gridLost === true) gridAvailability = {status:'unavailable'};
+      else if (gridAvailability.status !== 'available' && (pccMaskedAtStart || f.gridAvailable === true))
+        gridAvailability = {status:'available',sinceMin:now};
+    }
     // K11 含“合格黑启动源”。黑启动储能处于故障／检修退出时，先前或同帧上报的许可均无效，修复后须重新上报。
     if (bs && model.state === 'D' && layers.masked(bs.storageId) && recovery.k11Other === true) {
       recovery.k11Other = false;
@@ -646,6 +694,19 @@ function runScenario(input, options = {}) {
     }
     const islandMode = model.state;
     const ready = {};
+    if (islandMode === 'G' && f.plannedIslandComplete === true && f.gridLost !== true && f.plannedIslandDenied !== true) {
+      // V1.3 方案 A：K15 含 SOC≥SOC_isl；启用黑启动预留时 SOC_isl 须高于 SOC_bs 加桥接能量。
+      const islandSoc = soc(activeStores());
+      if (policy.isl == null) {
+        if (policy.bs !== null) throw unresolved('SOC_ISL_REQUIRED','启用黑启动预留的项目须配置 soc.isl 才能核对计划离网',
+          {socBs:policy.bs});
+      } else if (islandSoc === null) {
+        throw unresolved('PLAN_ISLAND_SOC_UNKNOWN','计划离网时参考储能组 SOC 不可得',{socIsl:policy.isl});
+      } else if (islandSoc < policy.isl) {
+        throw unresolved('PLAN_ISLAND_SOC_INSUFFICIENT','计划离网时参考储能组最小 SOC 低于 SOC_isl',
+          {soc:islandSoc,socIsl:policy.isl,socBs:policy.bs});
+      }
+    }
     if (islandMode === 'G' && f.plannedIslandDenied === true) {
       if (f.plannedIslandComplete === true && f.gridLost !== true) {
         throw Object.assign(Error('同帧计划离网既被拒绝又已完成'), {code:'PLAN_EVIDENCE_CONFLICT'});
@@ -734,13 +795,17 @@ function runScenario(input, options = {}) {
     const guard = {ready, socSeq:seq, f03Ready, reserveRelease:released, k16,
       gridRestorePriority:f.gridRestorePriority ?? recovery.gridRestorePriority,
       abortBlackstartAllowed:config.allowAbortBlackstart === true,bsStepQuality:bsStatus?.bsStepQuality};
-    if (islandMode === 'B' && ready.M09 === true && ready.M10 === true) {
-      // 冻结模型按文档顺序先取 M09；若公网已实际复电，转入 D 会把带电母线记为失电。
+    if (islandMode === 'B' && ready.M09 === true && ready.M10 === true &&
+        !(model.context.projectType === 'grid_tied' && config.allowAbortBlackstart === true)) {
+      // V1.3 中可提交的 M10 优先于 M09。项目不允许中止时 M10 不能提交，转入 D 会把带电母线记为失电。
       throw unresolved('BLACKSTART_EXIT_CONFLICT','同一帧既确认黑启动失败又确认已由公网复电，请按实际先后拆分事件',
         {stepId:bsStatus?.stepId ?? null,reason:bsStatus?.reason ?? null});
     }
     model.send('fsm.evaluate',guard,target => {
-      if (target === 'G') checkGrid(frame?.reference);
+      if (target === 'G') {
+        checkGrid(frame?.reference);
+        checkGridStable(pccClosedAtStart);
+      }
       if (target === 'I') checkIslandPcc(islandMode === 'G' && f.gridLost !== true && ready.M02 === true);
       if (target === 'B') checkIslandPcc(false,'B');
       layers.setMode(target,frame?.reference);
@@ -751,7 +816,7 @@ function runScenario(input, options = {}) {
       record(transition,before,summary(),{status:'committed',guards:guard,
         ...(transition === 'M11' ? {reasonCodes:['CONTROLLED_SHUTDOWN']} : {})});
       if (model.state === 'B') {
-        sequence = new BlackstartSequence(bs.steps,now*60);
+        sequence = new BlackstartSequence(bs.steps,now*60,blackstartOptions());
         bsStatus = sequence.result();
       } else { sequence = null; bsStatus = null; }
       if (model.state !== 'I') {
@@ -813,7 +878,13 @@ function runScenario(input, options = {}) {
         requestSocStart('soc-start-guard-retry-'+seq);
       }
     }
-    if (!options.suppressSocStart && !triedPendingStart && config.startUnit && sample && sample.socPrev > policy.start && sample.socNow <= policy.start &&
+    // V1.3：由 G 入孤网时 SOC 已在 SOC_start 处或以下，同样按 K13 申请启机，不等待不存在的下穿。
+    const enteredBelowStart = modeChanged && islandMode === 'G' && model.state === 'I' && policy.start != null &&
+      (soc(activeStores()) ?? Infinity) <= policy.start;
+    if (!options.suppressSocStart && !triedPendingStart && config.startUnit && enteredBelowStart &&
+        layers.onlineCount() === 0) {
+      requestSocStart('soc-start-entry-'+seq);
+    } else if (!options.suppressSocStart && !triedPendingStart && config.startUnit && sample && sample.socPrev > policy.start && sample.socNow <= policy.start &&
         layers.mode === 'I' && layers.onlineCount() === 0) {
       requestSocStart('soc-start-'+seq);
     }
@@ -890,7 +961,17 @@ function runScenario(input, options = {}) {
       const frame = events[cursor]?.timeMin === now ? events[cursor++] : null;
       advance(frame);
       if (now >= endMin) break;
-      const flows = injections(), group = activeStores(), prev = soc(group);
+      let flows = injections();
+      const instant = instantSocSample(flows);
+      if (instant) {
+        // V1.3：同一时刻另占新帧号送瞬时样本，使入孤网后的 M11、F03 判定或 SOC 减载在区间积分前完成。
+        seq++;
+        sample = instant;
+        const f03Ready = frame?.facts?.f03Ready;
+        advance({id:'soc-instant@' + now, timeMin:now, ...(f03Ready === undefined ? {} : {facts:{f03Ready}})});
+        flows = injections();
+      }
+      const group = activeStores(), prev = soc(group);
       const groupEnergy = () => group.reduce((sum,s)=>sum+ledger.energy(s.id),0);
       const startEnergy = groupEnergy();
       let end = nextTime(flows);

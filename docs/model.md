@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.2
+# 单岛状态机模型 V1.3
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -6,18 +6,25 @@
 
 | 主状态 | 物理含义 | 可提交的转换 |
 | --- | --- | --- |
-| G | 并网带电，由有效公网路径提供参考 | M01 失网后即时保供 → I。M02 计划离网且实际分闸 → I。M03 失网且已确认不能即时保供 → D |
-| I | 孤网带电，由本地构网源提供参考 | M04 实际同期合闸并恢复公网参考 → G。M05 已证实物理失电 → D。M11 触及黑启动储备保护并受控停机 → D |
+| G | 并网带电，由有效公网路径提供参考 | M01 失网后即时保供 → I。M02 计划离网且实际分闸 → I，要求 SOC≥SOC_isl。M03 失网且已确认不能即时保供 → D |
+| I | 孤网带电，由本地构网源提供参考 | M04 实际同期合闸并恢复公网参考 → G。M05 已证实物理失电 → D。M11 触及黑启动储备保护并受控停机 → D，含入孤网时已低于 SOC_bs 的同刻停机 |
 | D | 全岛交流失电 | M06 公网已向死母线实际送电 → G。M07 黑启动前提满足并进入步序 → B |
-| B | 正在执行黑启动步序 | M08 末步实际完成且逐步校核通过 → I。M09 明确物理失败 → D。M10 项目允许中止黑启动且已受控恢复公网供电 → G |
+| B | 正在执行黑启动步序 | 出口按 M10 > M09 > M08 仲裁。M10 项目允许中止黑启动且已受控恢复公网供电 → G。M09 明确物理失败或超时 → D。M08 末步实际完成且逐步校核通过 → I |
 
 新建实例从 `UNINITIALIZED` 装载，经 `fsm.init` 接受 G、I 或 D。纯离网项目只接受 I 或 D。初始化需要 `approved: true`，初态或许可有误时进入 `INIT_REJECTED` 并给出 `initError`。两个诊断节点的物理驻留时间均为零。
 
 进入同一目标模式可以有不同原因。M05 与 M11 均到 D，只有 M11 将 `controlledShutdown` 置为真，后续 M07 因此增加 K16 接续电源窗口检查。回放器合并同刻实际反馈后，在 I 中依次判断 M05、M04、M11，每帧至多提交一条主模式转换。并离网项目在 D 中优先核对 M06，排除可执行或在途的公网复电后才可考虑 M07。
 
-**引擎修订（2026-11）。** B 与 I 一样只能由本地源建压：M07 提交前及 B 驻留期间均核对 PCC 实际分闸，合位即以 `PCC_MODE_MISMATCH`（`detail.mode = "B"`）停算，防止黑启动向公网侧反送电。黑启动储能处于故障或检修退出时，已上报的 K11（`recovery.k11Other`）失效并记 `BLACKSTART_PERMIT_INVALIDATED`，修复后须重新上报。宿主已上报 K11 而 M07 仍未提交时，按原因变化记 `BLACKSTART_WAITING`，原因为 `GRID_RESTORE_PRIORITY`、`K16_WINDOW_PENDING` 或 `BLACKSTART_RESERVE_INSUFFICIENT`。同一帧既确认黑启动失败（M09）又确认公网已复电（M10）时以 `BLACKSTART_EXIT_CONFLICT` 停算，须按实际先后拆帧。孤网参考源跳闸或退出后，本帧既无 F03／F05 接管也无 M05 失电事实时，以 `REFERENCE_SOURCE_LOST` 停算。黑启动步骤校核须在保持到期后回传：到期时尚无校核帧则为 `WAIT_CHECK` 等待；指向本步的校核帧缺项才记未知并停算；指向其他步骤的回传不作本步证据，记 `FEEDBACK_FOR_OTHER_STEP`。修订记录与复现见[引擎修订记录](engine-review.md)。
+**引擎修订（2026-11）。** B 与 I 一样只能由本地源建压：M07 提交前及 B 驻留期间均核对 PCC 实际分闸，合位即以 `PCC_MODE_MISMATCH`（`detail.mode = "B"`）停算，防止黑启动向公网侧反送电。黑启动储能处于故障或检修退出时，已上报的 K11（`recovery.k11Other`）失效并记 `BLACKSTART_PERMIT_INVALIDATED`，修复后须重新上报。宿主已上报 K11 而 M07 仍未提交时，按原因变化记 `BLACKSTART_WAITING`，原因为 `GRID_RESTORE_PRIORITY`、`K16_WINDOW_PENDING` 或 `BLACKSTART_RESERVE_INSUFFICIENT`。项目不允许中止黑启动，而同一帧既确认黑启动失败（M09）又确认公网已复电（M10）时，以 `BLACKSTART_EXIT_CONFLICT` 停算，须按实际先后拆帧；允许中止时按 V1.3 的出口次序由 M10 提交。孤网参考源跳闸或退出后，本帧既无 F03／F05 接管也无 M05 失电事实时，以 `REFERENCE_SOURCE_LOST` 停算。黑启动步骤校核须在保持到期后回传：到期时尚无校核帧则为 `WAIT_CHECK` 等待；指向本步的校核帧缺项才记未知并停算；指向其他步骤的回传不作本步证据，记 `FEEDBACK_FOR_OTHER_STEP`。修订记录与复现见[引擎修订记录](engine-review.md)。
 
-[岛级模型原文](../engine/model/TR4_V1_2.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.3 模型修订（2026-11-30）。** 以下四项改动了 SCXML 或规则表，V1.2 原件保存在 [EMS 历史参考包](../history/ems/算例/运行依赖/)。
+
+- **入孤网即低于预留阈值。** M01、M02 由 G 进入 I 时，两个 SOC 门闩重新武装。若此时参考储能组的 SOC 已在某个阈值处或以下，且 SOC 最低的储能须交流放电，回放器在同一时刻以新帧号发送瞬时样本（`fsm.soc` 带 `instant: true`），SCXML 按一次下穿处理。到 SOC_bs 时，有在线机组则先执行 F03，否则同刻提交 M11；到 SOC_shed 时走 L01 的 SOC 分支。入孤网时 SOC 已低于 SOC_start，则按 K13 同刻申请启机。M08 后两个门闩仍解除武装，按回差复位。
+- **计划离网要求 SOC_isl。** 启用 SOC_bs 的项目须配置 `soc.isl`，且其值高于 SOC_bs，取值宜按 SOC_bs 加桥接能量对应的 SOC 确定。参考组最小 SOC 低于 SOC_isl 时报计划离网完成，以 `PLAN_ISLAND_SOC_INSUFFICIENT` 停算；未配置 `soc.isl` 时以 `SOC_ISL_REQUIRED` 停算。
+- **B 态出口按物理事实优先。** 出口仲裁次序为 M10 > M09 > M08：公网已实际复电时，即使同一帧报告黑启动失败或末步完成，也按 G 记录。项目不允许中止黑启动时，同帧失败与复电仍按冲突停算。
+- **黑启动时限与公网稳定时间。** 每个步骤可选配置 `entry_timeout_s` 和 `check_timeout_s`，黑启动整体可选配置 `maxDurationMin`。入口超时或总时长超限走 M09；校核超时属于证据缺失，以 `UNKNOWN_CHECK_TIMEOUT` 停算。配置 `gridStableMin`（K05 的 T_stab，分钟）后，本侧在本帧合上 PCC 并转 G（M04、M06、M10）时，公网侧须已连续可用满该时长，否则以 `GRID_STABLE_TIME_NOT_MET` 停算；起算时刻未知时以 `GRID_STABLE_TIME_UNKNOWN` 停算。起算时刻取 PCC 退出原因全部解除的时刻，或 `facts.gridAvailable: true` 所在帧的时刻。
+
+[岛级模型原文](../engine/model/TR4_V1_3.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -46,6 +53,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.3 可选参数 | `config.soc.isl`（0～1）、`config.gridStableMin`（分钟）、`config.blackstart.maxDurationMin`（分钟）、`steps[].entry_timeout_s` 与 `steps[].check_timeout_s`（秒）、`facts.gridAvailable`（布尔） | 依次对应计划离网 SOC 门槛、K05 的 T_stab、黑启动总时长上限、步骤入口与校核时限，以及无 PCC 退出记录时的公网恢复可用时刻。不配置时保持 V1.2 行为；但启用 SOC_bs 的项目做计划离网时必须配置 `soc.isl` |
 
 同一时刻的反馈放入一帧，时刻取自起点后的相对分钟。相同事件 ID 和内容可重传，同一 ID 有冲突或同刻拆成多帧会被拒绝。回放器完成区间积分、设备反馈和守卫判定后，向 SCXML 提交 `fsm.soc` 与 `fsm.evaluate` 等内部事件。规则表的 `dispatch_phases` 记录 P0～P6 的同刻执行顺序。
 

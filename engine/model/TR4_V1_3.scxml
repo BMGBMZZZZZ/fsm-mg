@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV12" initial="UNINITIALIZED">
+       name="TR4IslandModeV13" initial="UNINITIALIZED">
   <!--
+    V1.3（2026-11-30）相对 V1.2 的改动：
+    1. fsm.soc 增加瞬时样本 instant=true：socPrev=socNow 为当前值，netDischarge 表示
+       维持本岛须由参考组中 SOC 最低的储能交流放电。门闩已武装且样本处于阈值处或
+       以下时即为一次下穿。用于入孤网时已低于阈值、参考组成员变化等无“从上方穿越”的情形。
+    2. M01、M02 由 G 进入 I 时两个门闩重新武装：一次新的孤网运行重新评估 SOC 门槛。
+       M08 后仍解除武装，按回差复位。
+    3. B 的出口按物理事实优先：M10（公网已实际复电）> M09（失败）> M08（完成）。
+    4. M02 的 K15 含 SOC≥SOC_isl，且 SOC_isl 须高于 SOC_bs 加桥接能量；K05 含 T_stab。
+       二者由宿主计算 ready，回放引擎另作交叉核对，不改变本模型的 ready 契约。
+
     矿山微电网时序计算模型；按电气岛建立实例。UNINITIALIZED 只供装载，
     没有驻留时间。INIT_REJECTED 是输入诊断节点，也不计物理驻留。
     M01 至 M11 对应详设 V1.1 第 5 节。宿主提交已经
@@ -23,8 +33,8 @@
     保护时传入 socBs；并离网未启用时明确传 null，独立保留减载边沿。
     netDischarge=true 表示本区间同一受控储能集合确实净放电、能量下降。
     宿主必须提供经核实的同一集合的区间两端，不能拼接设备切换前后数值。
-    fsm.soc 只在判定前发一次。获准下穿的条件为 socPrev 大于阈值、
-    socNow 小于等于阈值、netDischarge=true 且相应门闩已使能。
+    fsm.soc 每帧只在判定前发一次；瞬时样本另占一个新帧号。区间样本获准下穿的条件为
+    socPrev 大于阈值、socNow 小于等于阈值、netDischarge=true 且相应门闩已使能。
     每个阈值只在其 SOC 达到本阈值加回差时重新使能。M08 后两个门闩
     均关闭；首段若实际起点已达复位点，可确认该段真实下穿。
     读 bsEdge/shedEdge 时必须同时检查 socSampleValid 和当前 socSeq。
@@ -110,18 +120,24 @@
         if (!validThreshold(d.socBs, d.deltaSoc) || d.socBs >= d.socShed)
           return 'SOC_BS_THRESHOLD_INVALID';
       }
-      if (typeof d.netDischarge !== 'boolean' || (d.netDischarge && d.socNow >= d.socPrev))
+      if ('instant' in d && d.instant !== true) return 'SOC_INSTANT_INVALID';
+      if (typeof d.netDischarge !== 'boolean') return 'SOC_DISCHARGE_INVALID';
+      if (d.instant === true) {
+        if (d.socNow !== d.socPrev) return 'SOC_INSTANT_INVALID';
+      } else if (d.netDischarge && d.socNow >= d.socPrev) {
         return 'SOC_DISCHARGE_INVALID';
+      }
       return '';
     }
     function snapshot(d) {
       return {socPrev:d.socPrev, socNow:d.socNow, socBs:d.socBs, socShed:d.socShed,
-              deltaSoc:d.deltaSoc, netDischarge:d.netDischarge};
+              deltaSoc:d.deltaSoc, netDischarge:d.netDischarge, instant:d.instant === true};
     }
     function sameSample(a, b) {
       return a && b && a.socPrev === b.socPrev && a.socNow === b.socNow &&
              a.socBs === b.socBs && a.socShed === b.socShed &&
-             a.deltaSoc === b.deltaSoc && a.netDischarge === b.netDischarge;
+             a.deltaSoc === b.deltaSoc && a.netDischarge === b.netDischarge &&
+             a.instant === (b.instant === true);
     }
     function atReset(value, threshold, gap) {
       if (threshold === null || value <= threshold) return false;
@@ -130,8 +146,10 @@
       return value >= reset || reset - value <= 2.220446049250313e-16 * Math.max(value, reset);
     }
     function downward(d, threshold, armed) {
-      return threshold !== null && d.netDischarge && d.socPrev > threshold &&
-             d.socNow <= threshold && (armed || atReset(d.socPrev, threshold, d.deltaSoc));
+      if (threshold === null || !d.netDischarge || d.socNow > threshold) return false;
+      // 瞬时样本：已武装且仍须在阈值处或以下放电，按一次下穿处理。
+      if (d.instant === true) return armed;
+      return d.socPrev > threshold && (armed || atReset(d.socPrev, threshold, d.deltaSoc));
     }
     function nextArmed(d, threshold, armed, edge) {
       return threshold !== null && !edge &&
@@ -164,9 +182,13 @@
   <state id="INIT_REJECTED"/>
 
   <state id="G">
-    <!-- M01 公网实际失去，有即时保供路径；包括准许的快切/限发。 -->
+    <!-- M01 公网实际失去，有即时保供路径；包括准许的快切/限发。
+         V1.3：入孤网即重新武装两个 SOC 门闩；若已处于阈值处或以下且须放电，
+         由随后的瞬时样本触发 F03、L01 或 M11。 -->
     <transition event="fsm.evaluate" target="I"
                 cond="_event.data &amp;&amp; _event.data.ready &amp;&amp; _event.data.ready.M01 === true">
+      <assign location="bsArmed" expr="true"/>
+      <assign location="shedArmed" expr="true"/>
       <assign location="lastTransition" expr="'M01'"/>
     </transition>
     <!-- M03 已失网且确认无法即时保供。M01 未知不能推出物理失电。 -->
@@ -175,9 +197,12 @@
       <assign location="controlledShutdown" expr="false"/>
       <assign location="lastTransition" expr="'M03'"/>
     </transition>
-    <!-- M02 有效的计划离网命令已按 K15 完成预调和实际分闸。 -->
+    <!-- M02 有效的计划离网命令已按 K15 完成预调和实际分闸。
+         V1.3：K15 的 SOC_isl 须高于 SOC_bs 加桥接能量；入孤网时同样重新武装门闩。 -->
     <transition event="fsm.evaluate" target="I"
                 cond="_event.data &amp;&amp; _event.data.ready &amp;&amp; _event.data.ready.M02 === true">
+      <assign location="bsArmed" expr="true"/>
+      <assign location="shedArmed" expr="true"/>
       <assign location="lastTransition" expr="'M02'"/>
     </transition>
   </state>
@@ -227,8 +252,9 @@
                 cond="projectType === 'grid_tied' &amp;&amp; _event.data &amp;&amp; _event.data.ready &amp;&amp; _event.data.ready.M04 === true">
       <assign location="lastTransition" expr="'M04'"/>
     </transition>
-    <!-- M11 须使用本帧监测到的净放电下穿。若 F03 成立，F 层维持 I 并
-         转 IG。已有放宽资格时由宿主按有效下限积分；缺证据时暂停判定。 -->
+    <!-- M11 须使用本帧监测到的净放电下穿，或本帧瞬时样本给出的已武装、在阈值处或以下
+         且须放电的边沿（V1.3）。若 F03 成立，F 层维持 I 并转 IG。已有放宽资格时由宿主
+         按有效下限积分；缺证据时暂停判定。 -->
     <transition event="fsm.evaluate" target="D"
                 cond="_event.data &amp;&amp; _event.data.ready &amp;&amp; _event.data.ready.M11 === true
                       &amp;&amp; _event.data.f03Ready === false &amp;&amp; _event.data.reserveRelease === false
@@ -264,8 +290,16 @@
   </state>
 
   <state id="B">
-    <!-- M09 步序或设备明确失败。若尚在同一受控停机恢复周期，重试继续
-         要求 K16；普通失电启动失败仍为普通失电。数值未知不上报 M09。 -->
+    <!-- V1.3 出口次序按物理事实优先：公网已实际复电（M10）> 步序失败（M09）> 步序完成（M08）。
+         M10 仅在项目显式允许、路径已受控退出并实际完成复电时可提交；此时即使同帧
+         黑启动电源失败，母线也已由公网带电。 -->
+    <transition event="fsm.evaluate" target="G"
+                cond="projectType === 'grid_tied' &amp;&amp; _event.data &amp;&amp; _event.data.ready &amp;&amp; _event.data.ready.M10 === true &amp;&amp; _event.data.abortBlackstartAllowed === true">
+      <assign location="controlledShutdown" expr="false"/>
+      <assign location="lastTransition" expr="'M10'"/>
+    </transition>
+    <!-- M09 步序或设备明确失败，含入口、动作和总时长超时。若尚在同一受控停机恢复周期，
+         重试继续要求 K16；普通失电启动失败仍为普通失电。数值未知不上报 M09。 -->
     <transition event="fsm.evaluate" target="D"
                 cond="_event.data &amp;&amp; _event.data.ready &amp;&amp; _event.data.ready.M09 === true">
       <assign location="lastTransition" expr="'M09'"/>
@@ -278,12 +312,6 @@
       <assign location="bsArmed" expr="false"/>
       <assign location="shedArmed" expr="false"/>
       <assign location="lastTransition" expr="'M08'"/>
-    </transition>
-    <!-- M10 仅在项目显式允许、路径已受控退出并实际完成复电时可提交。 -->
-    <transition event="fsm.evaluate" target="G"
-                cond="projectType === 'grid_tied' &amp;&amp; _event.data &amp;&amp; _event.data.ready &amp;&amp; _event.data.ready.M10 === true &amp;&amp; _event.data.abortBlackstartAllowed === true">
-      <assign location="controlledShutdown" expr="false"/>
-      <assign location="lastTransition" expr="'M10'"/>
     </transition>
   </state>
 </scxml>

@@ -462,14 +462,19 @@ test('a step check frame with a missing item still stops as unknown', () => {
   assert.equal(result.throughMin, 3);
 });
 
-test('same-frame black-start failure and grid restoration stop as a conflict', () => {
+test('V1.3: same-frame failure and grid restoration commit M10, or stop when abort is not permitted', () => {
   const input = scenarios.abortBlackstartToGrid();
   input.events.at(-1).bsFeedback = { stepId: 'BS-ESS-VOLTAGE', physicalFailure: true };
   const result = replay(input);
-  assert.equal(result.status, 'unresolved');
-  assert.equal(result.stop.code, 'BLACKSTART_EXIT_CONFLICT');
-  assert.equal(result.final.mode, 'B');
-  assert.ok(!committed(result).some(row => ['M09', 'M10'].includes(row.rule)));
+  assert.deepEqual(modeChanges(result).at(-1), ['M10', 2.8, 'B', 'G']);
+  assert.ok(!committed(result).some(row => row.rule === 'M09'));
+
+  input.config.allowAbortBlackstart = false;
+  const refused = replay(input);
+  assert.equal(refused.status, 'unresolved');
+  assert.equal(refused.stop.code, 'BLACKSTART_EXIT_CONFLICT');
+  assert.equal(refused.final.mode, 'B');
+  assert.ok(!committed(refused).some(row => ['M09', 'M10'].includes(row.rule)));
 });
 
 test('unknown transfer outcomes stop with their own codes', () => {
@@ -490,6 +495,223 @@ test('unknown transfer outcomes stop with their own codes', () => {
   const lost2 = replay(lostReference);
   assert.deepEqual([lost2.stop.code, lost2.throughMin, lost2.stop.detail.reference.id],
     ['REFERENCE_SOURCE_LOST', 12, 'DG1']);
+});
+
+// ---- V1.3 model decisions ---------------------------------------------------------------
+
+// Grid-tied island with reserve protection: SOC_bs 0.20, SOC_shed 0.25. The grid trips at 2 min
+// and storage takes over at the given initial energy (1 MWh base, so energy equals SOC).
+function reserveProtected(energyMWh) {
+  return {
+    islandId: 'T-V13', stepMin: 15, endMin: 10,
+    init: { projectType: 'grid_tied', initialMode: 'G', approved: true },
+    config: {
+      reference: { kind: 'grid', id: 'PCC' },
+      sources: [{ id: 'ESS1', kind: 'ess', online: true }],
+      storage: [{ id: 'ESS1', baseMWh: 1, energyMWh, minMWh: 0.05, maxMWh: 1,
+        chargeEfficiency: 1, dischargeEfficiency: 1, dischargeMaxMW: 3, chargeMaxMW: 3 }],
+      soc: { ids: ['ESS1'], bs: 0.20, shed: 0.25, start: null, delta: 0.02 },
+      units: [{ id: 'DG1', phase: 'OFF', minOffMs: 0, startMs: 60000, warmMs: 60000, minOnMs: 0, coolMs: 60000 }],
+      switches: [{ id: 'PCC', closed: true }],
+      loads: [{ id: 'CRIT', stage: 'never', served: true }, { id: 'S1', stage: 1, served: true }],
+    },
+    demandMW: { CRIT: 0.5, S1: 0.2 },
+    supply: { balanceBy: 'grid' },
+    events: [gridLoss(2, true)],
+  };
+}
+
+test('V1.3: islanding with SOC already below SOC_bs shuts down at the same instant', () => {
+  const result = replay(reserveProtected(0.19));
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(modeChanges(result), [['M01', 2, 'G', 'I'], ['M11', 2, 'I', 'D']]);
+  const shutdown = committed(result).find(row => row.rule === 'M11');
+  assert.equal(shutdown.eventId, 'soc-instant@2');
+  assert.equal(result.controlledShutdown, true);
+  assert.equal(result.modeHours.I, 0);
+  assertCloseMWh(result.energyMWh.ESS1, 0.19);
+});
+
+test('V1.3: a loaded genset takes over at entry instead of M11, unless F03 is ruled out', () => {
+  const takeover = reserveProtected(0.19);
+  takeover.config.units[0].phase = 'ONLINE';
+  takeover.supply = { balanceBy: 'grid', unitMW: { DG1: 0.2 } };
+  takeover.events[0].actions.push({ rule: 'F03', id: 'DG1', token: 'f03', actual: true, approved: true });
+  takeover.events[0].supply = { unitMW: { DG1: 0.7 }, storageMW: { ESS1: 0 } };
+  const kept = replay(takeover);
+  assert.deepEqual(modeChanges(kept), [['M01', 2, 'G', 'I']]);
+  assert.equal(kept.final.F, 'IG');
+
+  const noTakeover = reserveProtected(0.19);
+  noTakeover.config.units[0].phase = 'ONLINE';
+  noTakeover.events[0].facts.f03Ready = false;
+  noTakeover.events[0].supply = { balanceBy: 'ESS1', unitMW: { DG1: 0.2 } };
+  assert.deepEqual(modeChanges(replay(noTakeover)), [['M01', 2, 'G', 'I'], ['M11', 2, 'I', 'D']]);
+});
+
+test('V1.3: entering between SOC_bs and SOC_shed sheds at entry; below SOC_start requests a start', () => {
+  const shedding = reserveProtected(0.22);
+  shedding.config.autoShedPermitted = true;
+  const shed = replay(shedding);
+  const cut = committed(shed).find(row => row.rule === 'L01');
+  assert.deepEqual([cut.timeMin, cut.action.cause, cut.ids], [2, 'soc', ['S1']]);
+  assert.deepEqual(modeChanges(shed).at(-1), ['M11', 4.4, 'I', 'D']);
+
+  const starting = reserveProtected(0.22);
+  Object.assign(starting.config, { startUnit: 'DG1', autoStartPermitted: true });
+  starting.config.soc.start = 0.5;
+  const started = replay(starting);
+  const start = committed(started).find(row => row.rule === 'U01');
+  assert.deepEqual([start.timeMin, start.action.token], [2, 'soc-start-entry-1']);
+  assert.deepEqual(started.findings.map(row => [row.code, row.timeMin]), [['SOC_SHED_EDGE_UNACTED', 2]]);
+});
+
+test('V1.3: every islanding from G re-arms the SOC latches', () => {
+  // bs disabled; SOC 0.27 crosses SOC_shed 0.25 at 3 min, the grid returns at 4 min without
+  // recharging, and the second islanding at 6 min starts at SOC 0.24 below the threshold.
+  const input = reserveProtected(0.27);
+  input.config.soc.bs = null;
+  input.demandMW = { CRIT: 0.4, S1: 0.2 };
+  input.events = [
+    { ...gridLoss(1, true) },
+    { id: 'resync', timeMin: 4, facts: { resyncComplete: true }, reference: { kind: 'grid', id: 'PCC' },
+      supply: { balanceBy: 'grid' }, actions: [
+        { rule: 'X04', id: 'PCC', token: 'pcc-ok', actual: true, reason: 'UTILITY' },
+        { rule: 'X03', id: 'PCC', token: 'pcc-close', actual: true, approved: true, closed: true }] },
+    { ...gridLoss(6, true), id: 'grid-loss-2',
+      actions: [{ rule: 'X01', id: 'PCC', token: 'pcc-trip-2', actual: true, reason: 'UTILITY', closed: false }] },
+  ];
+  const result = replay(input);
+  assert.deepEqual(modeChanges(result), [['M01', 1, 'G', 'I'], ['M04', 4, 'I', 'G'], ['M01', 6, 'G', 'I']]);
+  assert.deepEqual(result.findings.map(row => [row.code, round(row.timeMin)]),
+    [['SOC_SHED_EDGE_UNACTED', 3], ['SOC_SHED_EDGE_UNACTED', 6]]);
+});
+
+test('V1.3: planned islanding requires SOC_isl above SOC_bs', () => {
+  const planned = (energyMWh, soc) => {
+    const input = scenarios.plannedIslanding();
+    input.config.storage[0].energyMWh = energyMWh;
+    input.config.storage[0].baseMWh = 2;
+    Object.assign(input.config.soc, soc);
+    return input;
+  };
+  assert.deepEqual(modeChanges(replay(planned(1.6, { bs: 0.20, isl: 0.5 }))), [['M02', 2, 'G', 'I']]);
+  const low = replay(planned(0.8, { bs: 0.20, isl: 0.5 }));
+  assert.deepEqual([low.stop.code, low.stop.detail.soc, low.final.mode], ['PLAN_ISLAND_SOC_INSUFFICIENT', 0.4, 'G']);
+  assert.equal(replay(planned(1.6, { bs: 0.20 })).stop.code, 'SOC_ISL_REQUIRED');
+  assert.deepEqual(modeChanges(replay(planned(1.6, { bs: null }))), [['M02', 2, 'G', 'I']]);
+  assert.throws(() => runScenario(planned(1.6, { bs: 0.20, isl: 0.20 })), /soc\.isl/);
+});
+
+test('V1.3: M10 also outranks a validated last step reported in the same frame', () => {
+  const input = example('blackstart.json');
+  input.config.allowAbortBlackstart = true;
+  const last = input.events.find(event => event.id === 'bs-1sharp/pv-pickup-verification');
+  Object.assign(last, { facts: { abortAndGridComplete: true }, reference: { kind: 'grid', id: 'PCC' },
+    supply: { balanceBy: 'grid', renewableMW: { PV1: 0.1 } }, actions: [
+      { rule: 'X04', id: 'PCC', token: 'pcc-release', actual: true, reason: 'BS-1SHARP-OUTAGE' },
+      { rule: 'X03', id: 'PCC', token: 'pcc-close', actual: true, approved: true, closed: true }] });
+  input.events = input.events.filter(event => event.timeMin <= last.timeMin);
+  input.endMin = 7;
+  assert.deepEqual(modeChanges(replay(input)).at(-1), ['M10', 5.5, 'B', 'G']);
+});
+
+test('V1.3: black-start entry, check and total timeouts', () => {
+  const entry = example('blackstart.json');
+  entry.config.blackstart.steps[1].entry_timeout_s = 60;
+  entry.events = entry.events.filter(event => event.timeMin <= 3);
+  entry.endMin = 4.5;
+  const late = replay(entry);
+  assert.deepEqual(modeChanges(late).at(-1), ['M09', 4, 'B', 'D']);
+  assert.equal(late.steps.at(-1).reason, 'ENTRY_TIMEOUT');
+
+  const check = example('blackstart.json');
+  check.config.blackstart.steps[0].check_timeout_s = 6;
+  check.events.find(event => event.id === 'bs-1sharp/ess-voltage-verification').timeMin = 3.2;
+  const unresolvedCheck = replay(check);
+  assert.deepEqual([unresolvedCheck.stop.code, unresolvedCheck.throughMin, unresolvedCheck.final.mode],
+    ['UNKNOWN_CHECK_TIMEOUT', 3.1, 'B']);
+
+  const total = example('blackstart.json');
+  total.config.blackstart.maxDurationMin = 3;
+  total.events = total.events.filter(event => event.timeMin <= 4.5);
+  total.endMin = 5.2;
+  const capped = replay(total);
+  assert.deepEqual(modeChanges(capped).at(-1), ['M09', 5, 'B', 'D']);
+  assert.equal(capped.steps.at(-1).reason, 'BLACKSTART_TIMEOUT');
+
+  // The last check arriving exactly at the deadline still completes the sequence.
+  const onTime = example('blackstart.json');
+  onTime.config.blackstart.maxDurationMin = 3.5;
+  assert.deepEqual(modeChanges(replay(onTime)).map(row => row[0]), ['M03', 'M07', 'M08', 'M04']);
+});
+
+test('V1.3: closing the PCC requires the grid side to be available for gridStableMin', () => {
+  const early = example('blackstart.json');
+  early.config.gridStableMin = 5;
+  const tooEarly = replay(early);
+  assert.equal(tooEarly.stop.code, 'GRID_STABLE_TIME_NOT_MET');
+  assert.deepEqual(tooEarly.stop.detail, { availableSinceMin: 11, gridStableMin: 5, earliestMin: 16 });
+
+  const stable = example('blackstart.json');
+  stable.config.gridStableMin = 5;
+  const resync = stable.events.at(-1);
+  stable.events.splice(-1, 0, { id: 'grid-available', timeMin: 6, actions: [resync.actions.shift()] });
+  assert.deepEqual(modeChanges(replay(stable)).at(-1), ['M04', 11, 'I', 'G']);
+
+  // M06 after a grid loss reported without a PCC outage needs an explicit availability time.
+  const deadBus = gridTied();
+  deadBus.config.gridStableMin = 2;
+  deadBus.events = [
+    { id: 'loss', timeMin: 1, facts: { gridLost: true, fastTransfer: false },
+      actions: [{ rule: 'X03', id: 'PCC', token: 'pcc-open', actual: true, approved: true, closed: false }] },
+    { id: 'restore', timeMin: 6, facts: { deadBusGridComplete: true }, reference: { kind: 'grid', id: 'PCC' },
+      service: ['CRIT'], supply: { balanceBy: 'grid' },
+      actions: [{ rule: 'X03', id: 'PCC', token: 'pcc-close', actual: true, approved: true, closed: true }] }];
+  assert.equal(replay(deadBus).stop.code, 'GRID_STABLE_TIME_UNKNOWN');
+  deadBus.events.splice(1, 0, { id: 'grid-back', timeMin: 3, facts: { gridAvailable: true } });
+  assert.deepEqual(modeChanges(replay(deadBus)), [['M03', 1, 'G', 'D'], ['M06', 6, 'D', 'G']]);
+});
+
+test('V1.3: a checkpoint keeps the grid availability time for the T_stab check', () => {
+  const input = example('blackstart.json');
+  input.config.gridStableMin = 5;
+  const resync = input.events.at(-1);
+  input.events.splice(-1, 0, { id: 'grid-available', timeMin: 9, actions: [resync.actions.shift()] }, { id: 'marker', timeMin: 10 });
+  const full = replay(input);
+  assert.deepEqual([full.stop.code, full.stop.detail.availableSinceMin], ['GRID_STABLE_TIME_NOT_MET', 9]);
+  const checkpoint = runScenario(structuredClone(input), { checkpointTimes: [10] }).checkpoints.get(10);
+  assert.deepEqual(checkpoint.gridAvailability, { status: 'available', sinceMin: 9 });
+  const { checkpoints, ...resumed } = runScenario(structuredClone(input), { resume: checkpoint });
+  assert.equal(checkpoints, undefined);
+  assert.deepStrictEqual(resumed, full);
+});
+
+test('V1.3: the SCXML treats an armed instant sample at or below a threshold as an edge', () => {
+  const { createModel } = require('../engine/model/scxml_model.cjs');
+  const sample = (socSeq, soc, extra = {}) => ({ socSeq, socPrev: soc, socNow: soc, socBs: 0.2, socShed: 0.25,
+    deltaSoc: 0.02, netDischarge: true, instant: true, ...extra });
+  for (const strict of [false, true]) {
+    const islanded = createModel(strict);
+    islanded.send('fsm.init', { projectType: 'off_grid', initialMode: 'I', approved: true });
+    islanded.send('fsm.soc', sample(1, 0.19));
+    assert.deepEqual([islanded.context.bsEdge, islanded.context.shedEdge, islanded.context.bsArmed], [true, true, false]);
+    islanded.send('fsm.evaluate', { ready: { M11: true }, f03Ready: false, reserveRelease: false, socSeq: 1 });
+    assert.equal(islanded.state, 'D');
+
+    const invalid = createModel(strict);
+    invalid.send('fsm.init', { projectType: 'off_grid', initialMode: 'I', approved: true });
+    invalid.send('fsm.soc', sample(1, 0.19, { socNow: 0.18 }));
+    assert.equal(invalid.context.socIssue, 'SOC_INSTANT_INVALID');
+
+    // After a black start (M08) both latches stay disarmed until SOC recovers by the hysteresis.
+    const recovered = createModel(strict);
+    recovered.send('fsm.init', { projectType: 'off_grid', initialMode: 'D', approved: true });
+    recovered.send('fsm.evaluate', { ready: { M07: true } });
+    recovered.send('fsm.evaluate', { ready: { M08: true }, bsStepQuality: 'validated' });
+    recovered.send('fsm.soc', sample(1, 0.19));
+    assert.deepEqual([recovered.state, recovered.context.bsEdge, recovered.context.shedEdge], ['I', false, false]);
+  }
 });
 
 // ---- Coverage ---------------------------------------------------------------------------
