@@ -2,7 +2,7 @@
 
 EL-grid 的单岛微电网状态机。给定初始接线、设备状态、功率和带时标的事件，回放电气岛在并网（G）、孤网（I）、失电（D）和黑启动（B）之间的转换。每次回放输出事件轨迹、设备状态、供电量与缺供量，并标出证据可以支持的最后一分钟。
 
-当前基线为 TR4 岛级模型 V1.4（2026-11-30，由 V1.2 经 V1.3 修订）和源自 EL-grid 阶段一 2.0.0 引擎的单岛运行时。适用于离线方案推演、EMS 接口联调及电力电量核账。潮流、短路和保护专业可用结果中的断面索引对接各自的工程模型。
+当前基线为 TR4 岛级模型 V1.5（2026-11-30，由 V1.2 逐版修订）和源自 EL-grid 阶段一 2.0.0 引擎的单岛运行时。适用于离线方案推演、EMS 接口联调及电力电量核账。潮流、短路和保护专业可用结果中的断面索引对接各自的工程模型。
 
 继续开发时，可先读[历史工作与验收交接](history/README.md)。自动化工具可直接读取 [history/index.json](history/index.json)，定位原始报告、验收凭证、当前规则覆盖和复验命令。
 
@@ -32,9 +32,9 @@ $r.transitions | Select-Object timeMin, rule, status
 ## 查模型与维护
 
 - [模型说明](docs/model.md)按 G/I/D/B 和 M/F/U/X/L 五层解释 39 条规则、16 个守卫及主要输入输出字段。
-- [SCXML 源模型](engine/model/TR4_V1_4.scxml)定义岛级转换，逐条提交条件和首期启用范围见[转换规则表](engine/model/transition_rules.json)。
+- [SCXML 源模型](engine/model/TR4_V1_5.scxml)定义岛级转换，逐条提交条件和首期启用范围见[转换规则表](engine/model/transition_rules.json)。
 - [来源与版本](docs/provenance.md)列出 EL-grid 中的对应位置、历史实现与本仓库的关系、示例取材和复验办法。
-- [引擎修订记录](docs/engine-review.md)列出 2026-11 修复的 9 项问题、V1.3、V1.4 模型修订及其标准依据、复现条件和回归测试。
+- [引擎修订记录](docs/engine-review.md)列出 2026-11 修复的 9 项问题、V1.3～V1.5 模型修订及其标准依据、复现条件和回归测试。
 
 ```powershell
 node --test

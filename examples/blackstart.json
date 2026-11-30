@@ -42,7 +42,7 @@
       "ids": [
         "ESS1"
       ],
-      "bs": null,
+      "bs": 0.2,
       "shed": 0.3,
       "start": null,
       "delta": 0.01

@@ -211,6 +211,8 @@ const scenarios = {
   },
   blackstartFailureAndRetry() {
     const input = example('blackstart.json');
+    // The retry 0.5 min after the failure needs an explicit interval below the 10 min typical default.
+    input.config.blackstart.retry = { minIntervalMin: 0.5, maxAttempts: 3 };
     const action = input.events.find(event => event.id === 'bs-1sharp/ess-voltage-action');
     action.bsFeedback = { stepId: 'BS-ESS-VOLTAGE', preconditions: true, actionFailed: true };
     input.events = input.events.filter(event => event.timeMin <= action.timeMin);
@@ -779,6 +781,118 @@ test('V1.4: planned islanding, dead-bus restoration and black-start abort need t
   assert.deepEqual(modeChanges(replay(unplanned)), [['M01', 2, 'G', 'I']]);
   assert.throws(() => runScenario({ ...offGrid(), config: { ...offGrid().config, dispatchPermitRequired: true } }),
     /dispatchPermitRequired/);
+});
+
+// ---- V1.5 ----------------------------------------------------------------------------------
+
+test('V1.5: the black-start reserve is also held while grid-connected (GB/T 47850-2026 §4.3)', () => {
+  // SOC 0.25 with a scheduled 0.6 MW discharge reaches SOC_bs 0.20 at 5 min.
+  const held = reserveProtected(0.25);
+  held.endMin = 8;
+  held.events = [];
+  held.supply = { balanceBy: 'grid', storageMW: { ESS1: 0.6 } };
+  const grid = replay(held);
+  assert.equal(grid.status, 'completed');
+  assert.deepEqual(grid.findings.map(row => [row.code, round(row.timeMin)]), [['BLACKSTART_RESERVE_HELD', 5]]);
+  assertCloseMWh(grid.energyMWh.ESS1, 0.20);
+  const last = grid.intervals.at(-1);
+  assert.deepEqual([last.storage[0].acMW, last.storage[0].reserveHeldMW], [0, 0.6]);
+  assertCloseMWh(last.gridMW, 0.7);
+
+  // When the storage itself balances the island in G, the reserve cannot be handed to the grid.
+  held.supply = { balanceBy: 'ESS1', gridMW: 0.1 };
+  const floor = replay(held);
+  assert.deepEqual([floor.stop.code, round(floor.throughMin)], ['BLACKSTART_RESERVE_FLOOR', 5]);
+
+  const unprotected = example('blackstart.json');
+  unprotected.config.soc.bs = null;
+  assert.throws(() => runScenario(unprotected), /soc\.bs/);
+});
+
+test('V1.5: PCC exchange is checked against 20% of renewable capacity and 20% of load capacity', () => {
+  const input = gridTied();
+  input.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1 };
+  const imported = replay(input);
+  assert.deepEqual(imported.pccExchange.limits.maxExportMW, 0.4);
+  assertCloseMWh(imported.pccExchange.limits.maxImportMW, 0.22);
+  assert.equal(imported.pccExchange.status, 'violated');
+  assert.deepEqual(imported.pccExchange.episodes.map(row => [row.direction, row.startMin, row.endMin]), [['import', 0, 30]]);
+  assertCloseMWh(imported.pccExchange.totals.importExcessMWh, 0.88 * 0.5);
+  assert.deepEqual(codes(imported), ['PCC_IMPORT_LIMIT_EXCEEDED']);
+  assert.deepEqual(imported.parameterDefaults.map(row => [row.parameter, row.value, row.basis]), [
+    ['pcc.maxExportRatio', 0.2, 'project_default'], ['pcc.maxImportRatio', 0.2, 'project_default'],
+    ['pcc.islandPreadjustRatio', 0.05, 'standard']]);
+
+  // Ratios are adjustable; an explicit limit replaces the ratio for that direction.
+  input.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1, maxImportRatio: 1 };
+  assert.equal(replay(input).pccExchange.status, 'compliant');
+  input.config.pcc = { renewableInstalledMW: 2, maxImportMW: 1.2 };
+  assert.deepEqual(replay(input).parameterDefaults.map(row => row.parameter), ['pcc.maxExportRatio', 'pcc.islandPreadjustRatio']);
+
+  // Storage discharging 1.6 MW into a 1.1 MW load exports 0.5 MW against a 0.4 MW limit.
+  const exporting = gridTied();
+  exporting.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1, maxImportRatio: 1 };
+  exporting.supply = { balanceBy: 'grid', storageMW: { ESS1: 1.6 } };
+  exporting.endMin = 10;
+  const exported = replay(exporting);
+  assert.deepEqual(exported.pccExchange.episodes.map(row => [row.direction, round(row.maxExcessMW)]), [['export', 0.1]]);
+});
+
+test('V1.5: planned islanding should first bring the PCC exchange within 5% (GB/T 33589-2026 §10.3.2)', () => {
+  const input = scenarios.plannedIslanding();
+  input.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1, maxImportRatio: 1 };
+  const abrupt = replay(input);
+  const notice = abrupt.findings.find(row => row.code === 'PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED');
+  assert.deepEqual([notice.timeMin, round(notice.detail.limitMW)], [2, 0.055]);
+  assert.deepEqual(modeChanges(abrupt), [['M02', 2, 'G', 'I']]);
+
+  input.events.unshift({ id: 'preadjust', timeMin: 1, supply: { balanceBy: 'grid', storageMW: { ESS1: 1.1 } } });
+  assert.ok(!codes(replay(input)).includes('PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED'));
+});
+
+test('V1.5: K16 uses essential load plus minimum charging unless a fixed threshold is configured', () => {
+  const computed = scenarios.restoreWindowBlackstart();
+  delete computed.config.blackstart.requiredPvMW;
+  const started = replay(computed);
+  // 0.4 MW essential load + 0.1 MWh budget recharged in the typical 4 h = 0.425 MW, below the reported 0.5 MW.
+  assert.deepEqual(modeChanges(started).at(-1), ['M07', 17, 'D', 'B']);
+  const waiting = started.findings.find(row => row.code === 'BLACKSTART_WAITING');
+  assert.deepEqual([waiting.detail.k16Basis, waiting.detail.essentialMW], ['computed', 0.4]);
+  assertCloseMWh(waiting.detail.k16ThresholdMW, 0.425);
+  assert.ok(started.parameterDefaults.some(row => row.parameter === 'blackstart.rechargeHours' && row.value === 4));
+
+  computed.events[0].recovery.pvAvailableMW = 0.42;
+  assert.equal(replay(computed).final.mode, 'D');
+
+  // The configured 0.3 MW threshold is below the 0.4 MW essential load: K16 can pass while PV cannot carry the island.
+  const configured = replay(scenarios.restoreWindowBlackstart());
+  assert.deepEqual(configured.findings.filter(row => row.code === 'K16_THRESHOLD_BELOW_ESSENTIAL_LOAD')
+    .map(row => [row.timeMin, row.detail.requiredPvMW, row.detail.essentialMW]), [[12, 0.3, 0.4]]);
+});
+
+test('V1.5: black-start retries wait for the minimum interval and stop at the attempt limit until reset', () => {
+  const retry = example('blackstart.json');
+  const action = retry.events.find(event => event.id === 'bs-1sharp/ess-voltage-action');
+  action.bsFeedback = { stepId: 'BS-ESS-VOLTAGE', preconditions: true, actionFailed: true };
+  retry.events = retry.events.filter(event => event.timeMin <= action.timeMin);
+  retry.events.push({ id: 'retry-permit', timeMin: 3,
+    recovery: { k11Other: true, deadBusGridComplete: false, gridRestorePriority: false } });
+  retry.endMin = 13;
+  // Typical default: 10 min after the failure at 2.5 min.
+  const waited = replay(retry);
+  assert.deepEqual(modeChanges(waited).slice(-2), [['M09', 2.5, 'B', 'D'], ['M07', 12.5, 'D', 'B']]);
+  assert.deepEqual(waited.findings.filter(row => row.code === 'BLACKSTART_WAITING')
+    .map(row => [row.timeMin, row.detail.reason, row.detail.retryDueMin]), [[3, 'RETRY_INTERVAL_PENDING', 12.5]]);
+
+  retry.config.blackstart.retry = { minIntervalMin: 0.5, maxAttempts: 1 };
+  const limited = replay(retry);
+  assert.equal(limited.final.mode, 'D');
+  assert.equal(limited.findings.find(row => row.code === 'BLACKSTART_WAITING').detail.reason, 'RETRY_LIMIT_REACHED');
+  retry.events.push({ id: 'operator-reset', timeMin: 4,
+    recovery: { blackstartRetryReset: true, k11Other: true, deadBusGridComplete: false, gridRestorePriority: false } });
+  const reset = replay(retry);
+  assert.deepEqual(modeChanges(reset).at(-1), ['M07', 4, 'D', 'B']);
+  assert.ok(codes(reset).includes('BLACKSTART_RETRY_RESET'));
 });
 
 // ---- Coverage ---------------------------------------------------------------------------

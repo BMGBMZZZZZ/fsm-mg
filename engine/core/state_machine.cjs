@@ -5,6 +5,7 @@
 // 扩展：按计划更新储能效率、负荷等级及柴发许可，校验当次经济减载许可并保留实际反馈。
 // 2026-11 修订：B 态 PCC 隔离、K11 黑启动源失效、M09/M10 同帧冲突、M07 等待原因、SOC 减载边沿留痕、
 // 未决停算码、同帧复归次序。V1.3：瞬时 SOC 样本、SOC_isl、T_stab、黑启动时限。V1.4：调度逐次许可。
+// V1.5：并网态黑启动预留、并网点交换功率限值、K16 门槛计算、黑启动重试、默认值留痕。
 // 详见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -154,15 +155,62 @@ function runScenario(input, options = {}) {
     if (policy.isl != null) check(policy.isl > lo && policy.isl <= hi + eps && (policy.bs === null || policy.isl > policy.bs),
       '计划离网 SOC 阈值 soc.isl 无效');
   }
+  // V1.5：未配置时采用的默认取值逐项列入 result.parameterDefaults，区分标准值、项目默认值与典型值（工程假设）。
+  const parameterDefaults = [];
+  const defaulted = (parameter, value, unit, basis, note) => {
+    parameterDefaults.push({parameter, value, unit, basis, note});
+    return value;
+  };
   const bs = config.blackstart;
   const blackstartOptions = () => ({maxDuration_s: bs.maxDurationMin == null ? null : bs.maxDurationMin * 60});
+  let retryPolicy = null, k16RechargeHours = null;
   if (bs) {
     check(stores.some(s => s.id === bs.storageId), '黑启动储能未配置');
+    // GB/T 47850-2026 第 4.3 条：正常运行期间黑启动电源应预留黑启动所需能量。
+    check(policy.bs !== null, '配置黑启动的项目须设置 soc.bs，以在正常运行期间预留黑启动能量（GB/T 47850-2026 第 4.3 条）');
     finite(bs.budgetMWh, '黑启动能量预算', 0);
     finite(bs.pvStableMin, '光伏窗口时长', 0);
-    finite(bs.requiredPvMW, '接续光伏门槛', eps);
+    // K16 门槛：给出 requiredPvMW 时按定值；否则按“必保负荷 + 最小充电功率”计算。
+    if (bs.requiredPvMW !== undefined) finite(bs.requiredPvMW, '接续光伏门槛', eps);
+    if (bs.minChargeMW !== undefined) finite(bs.minChargeMW, 'blackstart.minChargeMW', 0);
+    if (bs.rechargeHours !== undefined) finite(bs.rechargeHours, 'blackstart.rechargeHours', eps);
+    if (bs.requiredPvMW === undefined && bs.minChargeMW === undefined) {
+      k16RechargeHours = bs.rechargeHours ?? defaulted('blackstart.rechargeHours', 4, 'h', 'typical_assumption',
+        'K16 最小充电功率按黑启动能量预算在该时长内充回计算');
+    }
     if (bs.maxDurationMin != null) finite(bs.maxDurationMin, '黑启动总时长上限 maxDurationMin', eps);
+    const retry = bs.retry ?? {};
+    check(retry && typeof retry === 'object' && !Array.isArray(retry), 'blackstart.retry 须为对象');
+    retryPolicy = {
+      minIntervalMin: retry.minIntervalMin ?? defaulted('blackstart.retry.minIntervalMin', 10, 'min', 'typical_assumption',
+        'M09 后再次 M07 的最小间隔'),
+      maxAttempts: retry.maxAttempts ?? defaulted('blackstart.retry.maxAttempts', 3, '次', 'typical_assumption',
+        '同一次停电内的黑启动尝试上限，超过后须人工复位'),
+    };
+    finite(retryPolicy.minIntervalMin, 'blackstart.retry.minIntervalMin', 0);
+    check(Number.isInteger(retryPolicy.maxAttempts) && retryPolicy.maxAttempts >= 1, 'blackstart.retry.maxAttempts 须为正整数');
     new BlackstartSequence(bs.steps, 0, blackstartOptions()); // 进入场景前检查步骤表。
+  }
+  // V1.5：并网点交换有功限值（GB/T 33589-2026 第 3.4、3.5、5.1、10.1.4、10.3.2 条）。
+  let pccLimits = null;
+  if (config.pcc !== undefined) {
+    const p = config.pcc;
+    check(p && typeof p === 'object' && !Array.isArray(p), 'config.pcc 须为对象');
+    check(init.projectType === 'grid_tied', 'config.pcc 仅适用于并离网项目');
+    const limit = (explicitKey, ratioKey, baseKey, unit) => {
+      if (p[explicitKey] !== undefined) return {mw: finite(p[explicitKey], 'pcc.' + explicitKey, 0), ratio: null};
+      const ratio = p[ratioKey] ?? defaulted('pcc.' + ratioKey, 0.2, unit, 'project_default', '项目确定的默认比例，可调整');
+      finite(ratio, 'pcc.' + ratioKey, 0);
+      return {mw: ratio * finite(p[baseKey], 'pcc.' + baseKey, 0), ratio};
+    };
+    const exportLimit = limit('maxExportMW', 'maxExportRatio', 'renewableInstalledMW', '新能源装机容量的比例');
+    const importLimit = limit('maxImportMW', 'maxImportRatio', 'loadCapacityMW', '负荷容量的比例');
+    const islandPreadjustRatio = p.islandPreadjustRatio ?? defaulted('pcc.islandPreadjustRatio', 0.05, '最大交换功率的比例',
+      'standard', 'GB/T 33589-2026 第 10.3.2 条');
+    finite(islandPreadjustRatio, 'pcc.islandPreadjustRatio', 0);
+    pccLimits = {maxExportMW: exportLimit.mw, maxImportMW: importLimit.mw, islandPreadjustRatio,
+      basis: {renewableInstalledMW: p.renewableInstalledMW ?? null, maxExportRatio: exportLimit.ratio,
+        loadCapacityMW: p.loadCapacityMW ?? null, maxImportRatio: importLimit.ratio}};
   }
   // V1.3 K05：T_stab 由项目参数给出，仅核对本侧合上 PCC 的情形。
   const gridStableMin = config.gridStableMin;
@@ -183,6 +231,8 @@ function runScenario(input, options = {}) {
   // 公网侧可用状态：初始未退出的 PCC 视为外侧已长期稳定（sinceMin=null）；unavailable 表示退出中或起算时刻未知。
   let gridAvailability = pccId !== undefined && layers.masked(pccId) ? {status:'unavailable'} : {status:'available',sinceMin:null};
   let usedDispatchPermits = [];
+  // V1.5：同一次停电内的黑启动尝试次数、最近一次失败时刻，以及并网点交换功率越限时段。
+  let bsAttempts = 0, lastBsFailureMin = null, pccEpisodes = [];
   const initialReserveEvidence = () => config.allowReserveRelease === true ?
     {status:'unknown',reason:'K11_NOT_PROVIDED'} : {status:'disabled',reason:'RESERVE_RELEASE_DISABLED'};
   let reserveEvidence = initialReserveEvidence(), lastReserveEvidence = null;
@@ -218,7 +268,7 @@ function runScenario(input, options = {}) {
     const context = Object.fromEntries(Object.entries(model.context).filter(([,v]) => typeof v !== 'function'));
     const snapshot = {mode:model.state,context,layers,ledger,sequence,
       now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,
+      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,bsAttempts,lastBsFailureMin,pccEpisodes,
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
@@ -242,7 +292,7 @@ function runScenario(input, options = {}) {
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits} = s);
+      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,bsAttempts,lastBsFailureMin,pccEpisodes} = s);
     ({transitions,findings,steps,transferChecks} = s);
   }
   const activeStores = () => refStores.filter(s => layers.validEss(s.id));
@@ -310,6 +360,38 @@ function runScenario(input, options = {}) {
     }
     if (usedDispatchPermits.includes(permit.id)) throw unresolved('DISPATCH_PERMIT_REUSED','逐次许可不能重复使用',detail);
     return structuredClone(permit);
+  }
+  // 本次进入 D 以来（含初始 D）的留痕，用于按停电过程去重。
+  const enteredDMin = () => transitions.findLast(t => t.status === 'committed' && /^M\d\d$/.test(t.rule) &&
+    t.after.mode === 'D')?.timeMin ?? -Infinity;
+  const findingsSinceD = code => findings.filter(x => x.code === code && x.timeMin >= enteredDMin());
+  // V1.5 K16：光伏可用功率连续 T_pv_stable 不低于“必保负荷 + 最小充电功率”。必保负荷取 stage 为 never 的组的当前需求。
+  function k16Threshold() {
+    const essentialMW = [...layers.loads.values()].filter(g => g.stage === 0).reduce((sum, g) => sum + (demand[g.id] ?? 0), 0);
+    if (bs.requiredPvMW !== undefined) return {mw:bs.requiredPvMW, basis:'configured', essentialMW};
+    const store = storageById.get(bs.storageId);
+    const chargeEfficiency = activeEfficiencies.get(store.id)?.chargeEfficiency ?? store.chargeEfficiency;
+    const minChargeMW = bs.minChargeMW ?? bs.budgetMWh / (chargeEfficiency * k16RechargeHours);
+    return {mw:essentialMW + minChargeMW, basis:'computed', essentialMW, minChargeMW};
+  }
+  // V1.5：并网态逐区间核对交换有功；相邻同向越限区间合并为一个时段，只在时段开始时留痕。
+  function checkPccExchange(interval) {
+    const tolerance = config.balanceToleranceMW ?? 1e-8;
+    for (const [direction, mw, limitMW] of [['import', Math.max(0, interval.gridMW), pccLimits.maxImportMW],
+      ['export', Math.max(0, -interval.gridMW), pccLimits.maxExportMW]]) {
+      if (mw <= limitMW + tolerance) continue;
+      const excessMW = mw - limitMW, last = pccEpisodes.at(-1);
+      if (last?.direction === direction && Math.abs(last.endMin - interval.startMin) < eps) {
+        last.endMin = interval.endMin;
+        last.maxExcessMW = Math.max(last.maxExcessMW, excessMW);
+        last.excessMWh += excessMW * interval.durationHours;
+      } else {
+        pccEpisodes.push({direction, startMin:interval.startMin, endMin:interval.endMin, limitMW,
+          maxExcessMW:excessMW, excessMWh:excessMW * interval.durationHours});
+        finding(direction === 'import' ? 'PCC_IMPORT_LIMIT_EXCEEDED' : 'PCC_EXPORT_LIMIT_EXCEEDED',
+          {gridMW:interval.gridMW, limitMW, excessMW});
+      }
+    }
   }
   // V1.3 瞬时样本：已武装门闩在阈值处或以下，且 SOC 最低的参考储能须交流放电时，同刻另判一次。
   // 入孤网时已低于阈值、参考组成员变化等情形不存在“从上方穿越”，只能在区间开始前判定。
@@ -468,10 +550,25 @@ function runScenario(input, options = {}) {
       }
       return {id:s.id, acMW:dead ? 0 : finite(supply.storageMW?.[s.id] ?? 0,s.id),
         dcAuxRequestedMW:requested,dcAuxMW:cutoffReached ? 0 : requested,
-        dischargeFloorMWh: state.mode === 'I' && reserveRelease() !== true && policy.bs !== null && policy.ids.includes(s.id)
-          ? policy.bs * s.baseMWh : s.minMWh,
+        // V1.5：并网态同样保留黑启动预留（GB/T 47850-2026 第 4.3 条）；孤网态已获储备放宽时按 minMWh。
+        dischargeFloorMWh: policy.bs !== null && policy.ids.includes(s.id) &&
+          (state.mode === 'G' || state.mode === 'I' && reserveRelease() !== true) ? policy.bs * s.baseMWh : s.minMWh,
         ...activeEfficiencies.get(s.id)};
     });
+    // 并网态到预留下限后停止计划放电，差额按 balanceBy 由公网平衡；不由公网平衡时在账本处停算。
+    if (state.mode === 'G') for (const row of storage) {
+      const device = storageById.get(row.id);
+      if (row.acMW > 0 && row.dischargeFloorMWh > device.minMWh &&
+          ledger.energy(row.id) <= row.dischargeFloorMWh * (1 + 1e-12)) {
+        const previous = ledger.intervals.at(-1)?.storage.find(flow => flow.id === row.id);
+        if (!(previous?.reserveHeldMW > 0)) {
+          finding('BLACKSTART_RESERVE_HELD',{storageId:row.id,heldMW:row.acMW,floorMWh:row.dischargeFloorMWh,
+            balancedBy:supply.balanceBy ?? null});
+        }
+        row.reserveHeldMW = row.acMW;
+        row.acMW = 0;
+      }
+    }
     const residual = loads.reduce((sum,g)=>sum+g.servedMW,acAuxMW+lossMW) - gridMW - pvMW - windMW - hydroMW - dieselMW -
       storage.reduce((sum,s)=>sum+s.acMW,0);
     if (!dead && supply.balanceBy != null) {
@@ -501,7 +598,7 @@ function runScenario(input, options = {}) {
     const eligiblePV = renewableAvailableMW === undefined ? recovery.pvAvailableMW :
       pvResourceMW({renewableAvailableMW},renewableKinds,id =>
         layers.masked(id) || layers.sources.get(id)?.needsOnlineFeedback);
-    if (!bs || layers.mode !== 'D' || !(eligiblePV >= bs.requiredPvMW)) pvSince = null;
+    if (!bs || layers.mode !== 'D' || !(eligiblePV >= k16Threshold().mw)) pvSince = null;
     else if (pvSince === null) pvSince = now;
   }
   function updateReserveEvidence(f, lostCandidates) {
@@ -778,11 +875,28 @@ function runScenario(input, options = {}) {
     ready.M06 = f.deadBusGridComplete ?? recovery.deadBusGridComplete;
     ready.M10 = f.abortAndGridComplete;
     if (bs && islandMode === 'D') {
+      // V1.5：运行人员复位后，清除本次停电内的黑启动尝试计数与重试间隔。
+      if (recovery.blackstartRetryReset === true) {
+        finding('BLACKSTART_RETRY_RESET',{attempts:bsAttempts,lastFailureMin:lastBsFailureMin});
+        bsAttempts = 0;
+        lastBsFailureMin = null;
+        recovery.blackstartRetryReset = false;
+      }
       pvWindow();
       const s = stores.find(row=>row.id === bs.storageId);
       const energyOK = ledger.energy(s.id)-s.minMWh + eps >= bs.budgetMWh;
+      // V1.5：M09 的“经有时间间隔的重试许可”——失败后须满足最小间隔，且同一次停电内尝试次数不超过上限。
+      const retryDueMin = lastBsFailureMin === null ? null : lastBsFailureMin + retryPolicy.minIntervalMin;
+      const retryOK = (retryDueMin === null || now + eps >= retryDueMin) && bsAttempts < retryPolicy.maxAttempts;
       // 故障或检修退出中的储能不是合格黑启动源，即使先前上报的 K11 仍为 true。
-      ready.M07 = recovery.k11Other === true && energyOK && !layers.masked(s.id);
+      ready.M07 = recovery.k11Other === true && energyOK && !layers.masked(s.id) && retryOK;
+      if (model.context.controlledShutdown) {
+        const threshold = k16Threshold();
+        if (threshold.basis === 'configured' && threshold.mw + eps < threshold.essentialMW &&
+            !findingsSinceD('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD').length) {
+          finding('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD',{requiredPvMW:threshold.mw,essentialMW:threshold.essentialMW});
+        }
+      }
       if (recovery.k11Other && !energyOK && !findings.some(x => x.code === 'BLACKSTART_RESERVE_INSUFFICIENT'))
         finding('BLACKSTART_RESERVE_INSUFFICIENT',{availableMWh:ledger.energy(s.id)-s.minMWh,budgetMWh:bs.budgetMWh});
     }
@@ -863,23 +977,45 @@ function runScenario(input, options = {}) {
         // 每次黑启动失败后都需重报重试许可。
         if (islandMode === 'B') recovery = {...recovery,k11Other:false};
       }
+      // V1.5：黑启动尝试计数按“同一次停电”统计；由 G/I 新失电或恢复带电时清零。
+      if (model.state === 'B') bsAttempts++;
+      if (model.state === 'D' && islandMode === 'B') lastBsFailureMin = now;
+      if (model.state === 'D' && ['G','I'].includes(islandMode) || ['G','I'].includes(model.state) && ['D','B'].includes(islandMode)) {
+        bsAttempts = 0;
+        lastBsFailureMin = null;
+      }
+      // V1.5：GB/T 33589-2026 第 10.3.2 条，转离网前宜先将交换有功降至最大交换功率的 5% 以内（“宜”，只留痕）。
+      const lastInterval = ledger.intervals.at(-1);
+      if (transition === 'M02' && pccLimits && lastInterval?.mode === 'G') {
+        const limitMW = pccLimits.islandPreadjustRatio * Math.max(pccLimits.maxExportMW, pccLimits.maxImportMW);
+        if (Math.abs(lastInterval.gridMW) > limitMW + (config.balanceToleranceMW ?? 1e-8)) {
+          finding('PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED',{gridMW:lastInterval.gridMW,limitMW,
+            ratio:pccLimits.islandPreadjustRatio});
+        }
+      }
       pvWindow();
     }
     // M07 on_fail：保持 D 时记录原因。仅在宿主已上报 K11、本次仍未进入 B 且原因变化时留痕。
     if (bs && islandMode === 'D' && model.state === 'D' && recovery.k11Other === true) {
       const s = storageById.get(bs.storageId);
       const gridRestorePriority = f.gridRestorePriority ?? recovery.gridRestorePriority;
+      const retryDueMin = lastBsFailureMin === null ? null : lastBsFailureMin + retryPolicy.minIntervalMin;
       const reason = ledger.energy(s.id)-s.minMWh + eps < bs.budgetMWh ? 'BLACKSTART_RESERVE_INSUFFICIENT' :
+        bsAttempts >= retryPolicy.maxAttempts ? 'RETRY_LIMIT_REACHED' :
+        retryDueMin !== null && now + eps < retryDueMin ? 'RETRY_INTERVAL_PENDING' :
         model.context.projectType === 'grid_tied' && !(ready.M06 === false && gridRestorePriority === false) ? 'GRID_RESTORE_PRIORITY' :
         model.context.controlledShutdown && !k16 ? 'K16_WINDOW_PENDING' : null;
-      const enteredDMin = transitions.findLast(t => t.status === 'committed' && /^M\d\d$/.test(t.rule) &&
-        t.after.mode === 'D')?.timeMin ?? -Infinity;
-      const last = findings.findLast(x => x.code === 'BLACKSTART_WAITING' && x.timeMin >= enteredDMin);
+      const last = findingsSinceD('BLACKSTART_WAITING').at(-1);
       if (reason && last?.detail.reason !== reason) {
+        const threshold = reason === 'K16_WINDOW_PENDING' ? k16Threshold() : null;
         finding('BLACKSTART_WAITING',{reason,
+          ...(reason === 'RETRY_LIMIT_REACHED' ? {attempts:bsAttempts,maxAttempts:retryPolicy.maxAttempts,
+            required:'recovery.blackstartRetryReset'} : {}),
+          ...(reason === 'RETRY_INTERVAL_PENDING' ? {retryDueMin} : {}),
           ...(reason === 'GRID_RESTORE_PRIORITY' ? {M06:ready.M06 ?? null,gridRestorePriority:gridRestorePriority ?? null} : {}),
-          ...(reason === 'K16_WINDOW_PENDING' ? {pvSinceMin:pvSince,windowDueMin:pvSince === null ? null : pvSince+bs.pvStableMin,
-            dieselContinuation:recovery.dieselContinuation ?? null} : {})});
+          ...(threshold ? {pvSinceMin:pvSince,windowDueMin:pvSince === null ? null : pvSince+bs.pvStableMin,
+            dieselContinuation:recovery.dieselContinuation ?? null,k16ThresholdMW:threshold.mw,k16Basis:threshold.basis,
+            essentialMW:threshold.essentialMW} : {})});
       }
     }
     if (!sorted.some(a=>a.rule === 'L04')) applyCapacityCuts();
@@ -952,7 +1088,8 @@ function runScenario(input, options = {}) {
     let end = Math.min(endMin,events[cursor]?.timeMin ?? Infinity,selectiveClock?.(now).nextMin ?? (step()+1)*stepMin,
       approvalTimes.find(t=>t > now) ?? Infinity,pendingGensetStart?.timeMin ?? Infinity);
     const windowDue = pvSince === null ? null : pvSince + bs.pvStableMin;
-    for (const due of [windowDue,bsStatus?.nextDue_s == null ? null : bsStatus.nextDue_s/60]) {
+    const retryDue = layers.mode === 'D' && lastBsFailureMin !== null ? lastBsFailureMin + retryPolicy.minIntervalMin : null;
+    for (const due of [windowDue,retryDue,bsStatus?.nextDue_s == null ? null : bsStatus.nextDue_s/60]) {
       if (due != null && due > now+eps) end = Math.min(end,due);
     }
     if (layers.mode === 'I') for (const s of activeStores()) {
@@ -1013,10 +1150,18 @@ function runScenario(input, options = {}) {
       check(end > now,'同刻事件未收敛');
       try { ledger.append({...flows,startMin:now,endMin:end}, false); }
       catch (err) {
+        // V1.5：并网态预留已到下限、而平衡源仍是该储能时，不能由公网补足，按预留下限停算。
+        if (err.code === 'ENERGY_BOUNDARY' && err.timeMin <= now+eps && flows.mode === 'G' &&
+            flows.storage.find(row => row.id === err.id)?.dischargeFloorMWh === err.limitMWh &&
+            err.limitMWh > storageById.get(err.id).minMWh) {
+          throw unresolved('BLACKSTART_RESERVE_FLOOR','并网态黑启动预留已到下限，平衡源仍为该储能',
+            {storageId:err.id,floorMWh:err.limitMWh,balanceBy:supply.balanceBy ?? null});
+        }
         if (err.code !== 'ENERGY_BOUNDARY' || err.timeMin <= now+eps || err.timeMin >= end) throw err;
         end = err.timeMin;
         ledger.append({...flows,startMin:now,endMin:end}, false);
       }
+      if (pccLimits && flows.mode === 'G') checkPccExchange(ledger.intervals.at(-1));
       const current = soc(group);
       if (checkpoint && checkpointTimes.some(t=>t > now && t < end)) checkpoints.set(now,checkpoint);
       const netAC = flows.storage.reduce((sum,s)=> sum + (group.some(g=>g.id === s.id) ? s.acMW : 0),0);
@@ -1041,6 +1186,14 @@ function runScenario(input, options = {}) {
     reserveRelease:layers.mode === 'I' ? reserveRelease() : false,
     reserveEvidence:layers.mode === 'I' ? reserveEvidence : lastReserveEvidence ?? reserveEvidence,stop,networkCompliance,unitRanges:{...unitRanges},
     socArmed:{bs:model.context.bsArmed,shed:model.context.shedArmed},transitions,steps,transferChecks,findings,
+    ...(pccLimits ? {pccExchange:{status:pccEpisodes.length ? 'violated' : 'compliant',
+      limits:{maxExportMW:pccLimits.maxExportMW,maxImportMW:pccLimits.maxImportMW,islandPreadjustRatio:pccLimits.islandPreadjustRatio,
+        basis:pccLimits.basis},
+      episodes:pccEpisodes,
+      totals:{violationHours:pccEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0),
+        importExcessMWh:pccEpisodes.filter(e=>e.direction === 'import').reduce((sum,e)=>sum+e.excessMWh,0),
+        exportExcessMWh:pccEpisodes.filter(e=>e.direction === 'export').reduce((sum,e)=>sum+e.excessMWh,0)}}} : {}),
+    ...(parameterDefaults.length ? {parameterDefaults} : {}),
     ...(activeEfficiencies.size ? {storageEfficiencies:Object.fromEntries(activeEfficiencies)} : {}),
     ...(efficiencyChanges.length ? {storageEfficiencyChanges:efficiencyChanges} : {}),
     ...(loadStageChanges.length ? {loadStageChanges} : {}),...ledger.result(!!planning)};
