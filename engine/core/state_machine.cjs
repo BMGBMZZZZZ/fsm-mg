@@ -7,6 +7,7 @@
 // 未决停算码、同帧复归次序。V1.3：瞬时 SOC 样本、SOC_isl、T_stab、黑启动时限。V1.4：调度逐次许可。
 // V1.5：并网态黑启动预留、并网点交换功率限值、K16 门槛计算、黑启动重试、默认值留痕。
 // V1.6：最大下网功率以报装容量（视在功率）为基数，按功率因数折算为有功。
+// V1.7：解析边界吸附相邻自然边界；平衡储能到放电下限且无在线机组时派生 M05；恢复类事实可带有效期。
 // 详见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -205,8 +206,9 @@ function runScenario(input, options = {}) {
       return finite(ratio, 'pcc.' + key, 0);
     };
     const exportLimit = p.maxExportMW !== undefined ? {mw: finite(p.maxExportMW, 'pcc.maxExportMW', 0), ratio: null} : (() => {
-      const ratio = ratioOf('maxExportRatio', '新能源装机容量的比例');
-      return {mw: ratio * finite(p.renewableInstalledMW, 'pcc.renewableInstalledMW', 0), ratio};
+      // V1.7：新能源装机容量按供电协议或接入批复中的交流侧额定功率（MW）计，不用光伏直流侧峰值功率（MWp）。
+      const ratio = ratioOf('maxExportRatio', '新能源装机容量（交流侧额定功率）的比例');
+      return {mw: ratio * finite(p.renewableInstalledMW, 'pcc.renewableInstalledMW（交流侧额定功率，MW）', 0), ratio};
     })();
     const importLimit = p.maxImportMW !== undefined ? {mw: finite(p.maxImportMW, 'pcc.maxImportMW', 0), ratio: null, powerFactor: null} : (() => {
       const ratio = ratioOf('maxImportRatio', '报装容量的比例');
@@ -240,6 +242,8 @@ function runScenario(input, options = {}) {
   let demand = { ...input.demandMW };
   let network = input.network ?? null;
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
+  // V1.7：宿主恢复类事实（K11、复电优先级等）的有效期，键为 recovery 字段名，值为 validUntilMin。
+  let recoveryValidUntil = {};
   // 公网侧可用状态：初始未退出的 PCC 视为外侧已长期稳定（sinceMin=null）；unavailable 表示退出中或起算时刻未知。
   let gridAvailability = pccId !== undefined && layers.masked(pccId) ? {status:'unavailable'} : {status:'available',sinceMin:null};
   let usedDispatchPermits = [];
@@ -282,6 +286,7 @@ function runScenario(input, options = {}) {
       now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
       verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,bsAttempts,lastBsFailureMin,pccEpisodes,
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
+      ...(Object.keys(recoveryValidUntil).length ? {recoveryValidUntil} : {}),
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
       ...(efficiencyChanges.length ? {efficiencyChanges} : {}),
@@ -301,6 +306,7 @@ function runScenario(input, options = {}) {
     efficiencyChanges = s.efficiencyChanges ?? efficiencyChanges;
     loadStageChanges = s.loadStageChanges ?? loadStageChanges;
     pendingGensetStart = s.pendingGensetStart ?? null;
+    recoveryValidUntil = s.recoveryValidUntil ?? {};
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
@@ -351,6 +357,32 @@ function runScenario(input, options = {}) {
       throw unresolved('GRID_STABLE_TIME_NOT_MET','公网侧连续可用时长未达 T_stab',
         {availableSinceMin:since,gridStableMin,earliestMin:since + gridStableMin});
     }
+  }
+  // V1.7：recovery.validUntilMin 适用于同帧上报的各项事实；不带时为长期有效，直至被新值覆盖或进入 D 时清空。
+  function applyRecovery(incoming, replace = false) {
+    const {validUntilMin, ...facts} = incoming ?? {};
+    if (validUntilMin !== undefined) {
+      check(Number.isFinite(validUntilMin) && validUntilMin + eps >= now, 'recovery.validUntilMin 须为不早于本帧时刻的分钟数');
+    }
+    if (facts.pvAvailableMW !== undefined) finite(facts.pvAvailableMW,'可用光伏功率',0);
+    if (replace) { recovery = {}; recoveryValidUntil = {}; }
+    Object.assign(recovery,facts);
+    for (const key of Object.keys(facts)) {
+      if (validUntilMin === undefined) delete recoveryValidUntil[key];
+      else recoveryValidUntil[key] = validUntilMin;
+    }
+  }
+  // 引擎改写某项事实（如 K11 作废）时，该项不再沿用宿主给出的有效期。
+  function overrideRecovery(key, value) {
+    recovery[key] = value;
+    delete recoveryValidUntil[key];
+  }
+  function expireRecovery() {
+    const expired = Object.entries(recoveryValidUntil).filter(([,until]) => until + eps < now)
+      .sort(([left],[right]) => left.localeCompare(right,'en'));
+    if (!expired.length) return;
+    for (const [key] of expired) { delete recovery[key]; delete recoveryValidUntil[key]; }
+    finding('RECOVERY_FACT_EXPIRED',{expired:expired.map(([key,validUntilMin]) => ({key,validUntilMin}))});
   }
   // V1.4 调度逐次许可：许可须适用于本次提交的转换、已经下达且未过期，同一许可只能使用一次。
   function checkDispatchPermit(rule, f) {
@@ -417,6 +449,19 @@ function runScenario(input, options = {}) {
     const lowest = group.filter(s => roundSoc(ledger.energy(s.id) / s.baseMWh) === level);
     const netAC = group.reduce((sum, s) => sum + ac(s.id), 0);
     return netAC > 0 && lowest.some(s => ac(s.id) > 0) ? {socPrev:level, socNow:level, netDischarge:true, instant:true} : null;
+  }
+  // V1.7：孤网中平衡储能已在有效放电下限（获准放宽后为 minMWh，否则为 SOC_bs 或 minMWh），本区间仍须放电。
+  function exhaustedBalance(flows) {
+    if (flows.mode !== 'I' || supply.balanceBy == null || supply.balanceBy === 'grid') return null;
+    const row = flows.storage.find(s => s.id === supply.balanceBy);
+    if (!row || !(row.acMW > 0)) return null;
+    // 与账本一致：按当前放电速率到下限不足 eps 分钟，即视为已到下限（账本会在本时刻报 ENERGY_BOUNDARY）。
+    const {dischargeEfficiency} = storageEfficiencies(row,storageById.get(row.id));
+    const drop = row.acMW/dischargeEfficiency + row.dcAuxMW;
+    if (60*(ledger.energy(row.id)-row.dischargeFloorMWh)/drop > eps) return null;
+    return {storageId:row.id,energyMWh:ledger.energy(row.id),floorMWh:row.dischargeFloorMWh,requiredMW:row.acMW,
+      floorBasis:row.dischargeFloorMWh > storageById.get(row.id).minMWh ? 'SOC_bs' : 'minMWh',
+      reserveRelease:reserveRelease()};
   }
   const snap = (kind, fields = {}) => ledger.snapshot({
     timeMin:now, kind, mode:layers.mode, sourceMode:layers.F, islandId, eventId:parent,
@@ -728,10 +773,9 @@ function runScenario(input, options = {}) {
         frame = {...frame,bsFeedback:{...frame.bsFeedback,powerflow}};
       }
     }
-    if (frame?.recovery) {
-      if (frame.recovery.pvAvailableMW !== undefined) finite(frame.recovery.pvAvailableMW,'可用光伏功率',0);
-      Object.assign(recovery,frame.recovery);
-    }
+    if (frame?.recovery) applyRecovery(frame.recovery);
+    // 恢复类事实只在 D 中使用，进入 D 时整体替换，因此只在 D 中核对时效。
+    if (model.state === 'D') expireRecovery();
     // The incoming interval already closed at this time. Record S_PRE first,
     // then apply settings before the same-time load action guards run.
     if (hasScheduledChange(frame)) applyScheduledSettings(frame);
@@ -781,7 +825,7 @@ function runScenario(input, options = {}) {
     }
     // K11 含“合格黑启动源”。黑启动储能处于故障／检修退出时，先前或同帧上报的许可均无效，修复后须重新上报。
     if (bs && model.state === 'D' && layers.masked(bs.storageId) && recovery.k11Other === true) {
-      recovery.k11Other = false;
+      overrideRecovery('k11Other',false);
       finding('BLACKSTART_PERMIT_INVALIDATED',{storageId:bs.storageId,outages:[...layers.masks.get(bs.storageId)].sort()});
     }
     if (pvAvailability) {
@@ -892,7 +936,7 @@ function runScenario(input, options = {}) {
         finding('BLACKSTART_RETRY_RESET',{attempts:bsAttempts,lastFailureMin:lastBsFailureMin});
         bsAttempts = 0;
         lastBsFailureMin = null;
-        recovery.blackstartRetryReset = false;
+        overrideRecovery('blackstartRetryReset',false);
       }
       pvWindow();
       const s = stores.find(row=>row.id === bs.storageId);
@@ -985,9 +1029,9 @@ function runScenario(input, options = {}) {
         reserveEvidence = initialReserveEvidence();
       }
       if (model.state === 'D') {
-        recovery = {...frame?.recovery};
+        applyRecovery(frame?.recovery,true);
         // 每次黑启动失败后都需重报重试许可。
-        if (islandMode === 'B') recovery = {...recovery,k11Other:false};
+        if (islandMode === 'B') overrideRecovery('k11Other',false);
       }
       // V1.5：黑启动尝试计数按“同一次停电”统计；由 G/I 新失电或恢复带电时清零。
       if (model.state === 'B') bsAttempts++;
@@ -1104,6 +1148,8 @@ function runScenario(input, options = {}) {
     for (const due of [windowDue,retryDue,bsStatus?.nextDue_s == null ? null : bsStatus.nextDue_s/60]) {
       if (due != null && due > now+eps) end = Math.min(end,due);
     }
+    // V1.7：以上为自然边界（整步、事件、终点与各计时到期），以下为能量积分得出的解析边界。
+    const natural = end;
     if (layers.mode === 'I') for (const s of activeStores()) {
       const flow = flows.storage.find(row=>row.id === s.id);
       const {chargeEfficiency,dischargeEfficiency} = storageEfficiencies(flow,s);
@@ -1127,6 +1173,9 @@ function runScenario(input, options = {}) {
       const minutes = 60*(ledger.energy(storageId)-minMWh)/drop;
       if (drop > 0 && minutes > eps) end = Math.min(end,now+minutes);
     }
+    // V1.7：解析边界与相邻自然边界只差浮点舍入（不足 eps）时取自然边界，
+    // 避免 7.9999999999999964 一类的转换时刻、退化区间和缺供量的数值残差。
+    if (natural - end < eps) end = natural;
     const external = events[cursor]?.timeMin;
     return external !== undefined && Math.abs(end-external) < eps ? external : end;
   }
@@ -1153,6 +1202,21 @@ function runScenario(input, options = {}) {
         sample = instant;
         const f03Ready = frame?.facts?.f03Ready;
         advance({id:'soc-instant@' + now, timeMin:now, ...(f03Ready === undefined ? {} : {facts:{f03Ready}})});
+        flows = injections();
+      }
+      // V1.7：平衡储能到放电下限后停止交流输出（soc_policy.enforcement）。无在线机组可接管即物理失电，
+      // 同一时刻另占新帧号派生 M05 转入 D 继续核账；有在线机组时接管结论未知，停算待宿主给出 F03 或失电事实。
+      const exhausted = exhaustedBalance(flows);
+      if (exhausted) {
+        if (layers.onlineCount()) {
+          throw unresolved('STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED','平衡储能已到放电下限，在线机组能否接管未知',
+            {...exhausted,onlineUnits:[...layers.units.keys()].filter(id => layers.online(id)),
+              required:['F03 实际接管','facts.physicalBlackout']});
+        }
+        seq++;
+        sample = null;
+        advance({id:'storage-exhausted@' + now, timeMin:now, facts:{physicalBlackout:true}});
+        finding('STORAGE_EXHAUSTED_BLACKOUT',exhausted);
         flows = injections();
       }
       const group = activeStores(), prev = soc(group);

@@ -905,6 +905,103 @@ test('V1.5: black-start retries wait for the minimum interval and stop at the at
 
 // ---- Coverage ---------------------------------------------------------------------------
 
+// ---- V1.7 -----------------------------------------------------------------------------
+
+test('V1.7: a SOC crossing that differs from the end time only by rounding ends exactly there', () => {
+  // DG1 trips at 2 min; ESS1 then carries 0.8 MW and reaches SOC_bs at exactly 8 min, the end time.
+  const input = offGridWithGenset();
+  input.endMin = 8;
+  input.config.loads = [{ id: 'CRIT', stage: 'never', served: true }];
+  input.events.push({ id: 'trip', timeMin: 2, actions: [{ rule: 'U10', id: 'DG1', token: 'trip', actual: true }],
+    supply: { balanceBy: 'ESS1' } });
+  const result = replay(input);
+  const m11 = committed(result).find(row => row.rule === 'M11');
+  assert.equal(m11.timeMin, 8);
+  assert.equal(result.intervals.at(-1).endMin, 8);
+  assert.equal(result.intervals.at(-1).mode, 'I');
+  assert.equal(result.modeHours.D, 0);
+  assert.equal(result.totals.physicalENSMWh, 0);
+});
+
+// Off-grid island whose black-start reserve has been released against the independent diesel DG9.
+function releasedReserve({ gensetOnline = false } = {}) {
+  const input = offGrid();
+  input.config.units = [{ id: 'DG9', phase: gensetOnline ? 'ONLINE' : 'OFF', minOffMs: 0, startMs: 60000, warmMs: 60000,
+    minOnMs: 0, coolMs: 60000, retryMs: 120000, maxAttempts: 3 }];
+  input.config.allowReserveRelease = true;
+  input.config.independentDieselId = 'DG9';
+  if (gensetOnline) input.supply = { balanceBy: 'ESS1', unitMW: { DG9: 0.1 } };
+  input.events.push({ id: 'release', timeMin: 1, facts: { reserveRelease: true, independentDieselK11: true } });
+  return input;
+}
+
+test('V1.7: a released reserve that runs down to minMWh ends in a derived physical blackout', () => {
+  const result = replay(releasedReserve());
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(modeChanges(result), [['M05', 25, 'I', 'D']]);
+  const m05 = committed(result).find(row => row.rule === 'M05');
+  assert.match(m05.eventId, /^storage-exhausted@/);
+  const exhausted = result.findings.find(row => row.code === 'STORAGE_EXHAUSTED_BLACKOUT');
+  assert.equal(exhausted.eventId, m05.eventId);
+  assert.deepEqual([exhausted.detail.storageId, exhausted.detail.floorBasis, exhausted.detail.reserveRelease],
+    ['ESS1', 'minMWh', true]);
+  assertCloseMWh(exhausted.detail.floorMWh, 0.05);
+  // 0.6 MW unserved from 25 to 30 min.
+  assertCloseMWh(result.totals.physicalENSMWh, 0.05);
+  assert.equal(result.final.mode, 'D');
+
+  // An online genset might take over: the replay stops at the floor instead of guessing.
+  const parallel = releasedReserve({ gensetOnline: true });
+  parallel.endMin = 40;
+  const stopped = replay(parallel);
+  assert.equal(stopped.stop.code, 'STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED');
+  assert.equal(round(stopped.throughMin), 30);
+  assert.deepEqual(stopped.stop.detail.onlineUnits, ['DG9']);
+});
+
+test('V1.7: without black-start reserve protection the exhausted balancing storage also ends in M05', () => {
+  const input = gridTied();
+  input.endMin = 120;
+  input.config.autoShedPermitted = true;
+  input.events.push(gridLoss(2, true));
+  const result = replay(input);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(modeChanges(result), [['M01', 2, 'G', 'I'], ['M05', 88.666667, 'I', 'D']]);
+  const exhausted = result.findings.find(row => row.code === 'STORAGE_EXHAUSTED_BLACKOUT');
+  assert.deepEqual([exhausted.detail.floorBasis, exhausted.detail.reserveRelease], ['minMWh', false]);
+});
+
+test('V1.7: recovery facts expire after validUntilMin and must be reported again', () => {
+  const withValidity = (validUntilMin, again = false) => {
+    const input = offGrid();
+    input.events.push({ id: 'k11', timeMin: 12, recovery: { k11Other: true, pvAvailableMW: 0.5, validUntilMin } });
+    if (again) input.events.push({ id: 'k11-again', timeMin: 20, recovery: { k11Other: true, pvAvailableMW: 0.5 } });
+    return input;
+  };
+  // validUntilMin itself is still valid: the K16 window ends at 17 min.
+  const onTime = replay(withValidity(17));
+  assert.deepEqual(modeChanges(onTime), [['M11', 10, 'I', 'D'], ['M07', 17, 'D', 'B']]);
+  assert.equal(codes(onTime).includes('RECOVERY_FACT_EXPIRED'), false);
+
+  const expired = replay(withValidity(15));
+  assert.deepEqual(modeChanges(expired), [['M11', 10, 'I', 'D']]);
+  const row = expired.findings.find(x => x.code === 'RECOVERY_FACT_EXPIRED');
+  assert.equal(row.timeMin, 17);
+  assert.deepEqual(row.detail.expired, [{ key: 'k11Other', validUntilMin: 15 }, { key: 'pvAvailableMW', validUntilMin: 15 }]);
+
+  const input = withValidity(15, true);
+  const full = replay(input);
+  assert.deepEqual(modeChanges(full), [['M11', 10, 'I', 'D'], ['M07', 25, 'D', 'B']]);
+  const checkpoint = runScenario(structuredClone(input), { checkpointTimes: [15] }).checkpoints.get(15);
+  assert.deepEqual(checkpoint.recoveryValidUntil, { k11Other: 15, pvAvailableMW: 15 });
+  const { checkpoints, ...resumed } = runScenario(structuredClone(input), { resume: checkpoint });
+  assert.deepStrictEqual(resumed, full);
+
+  const stale = replay(withValidity(10));
+  assert.equal(stale.status, 'unresolved');
+  assert.match(stale.stop.detail, /validUntilMin/);
+});
+
 test('examples and synthetic cases commit every rule enabled in phase 1', () => {
   const seen = new Set();
   const inputs = [...['grid-loss-bridge.json', 'ems-day.json', 'blackstart.json'].map(example),
