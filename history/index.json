@@ -2,7 +2,7 @@
   "schema_version": 1,
   "path_base": "repository_root",
   "handoff": "history/README.md",
-  "model": "engine/model/TR4_V1_5.scxml",
+  "model": "engine/model/TR4_V1_6.scxml",
   "rules": "engine/model/transition_rules.json",
   "collections": [
     {

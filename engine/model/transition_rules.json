@@ -1,6 +1,6 @@
 {
   "name": "矿山微电网状态机转换规则表",
-  "version": "1.5",
+  "version": "1.6",
   "date": "2026-11-30",
   "sources": [
     {
@@ -134,7 +134,7 @@
     "plan_island_soc": "启用 SOC_bs 的项目须配置 soc.isl，且 SOC_isl>SOC_bs。计划离网已完成而参考组最小 SOC 低于 SOC_isl 时按 PLAN_ISLAND_SOC_INSUFFICIENT 停算，SOC 不可得时按 PLAN_ISLAND_SOC_UNKNOWN 停算，启用 SOC_bs 而未配置时按 SOC_ISL_REQUIRED 停算。",
     "dispatch_permit": "配置 dispatchPermitRequired=true 时（10(6)kV～35kV 并网，GB/T 33589-2026 第 10.1.1、10.2.1、10.3.1 条），M02、M04、M06、M10 的提交帧须给出 facts.dispatchPermit={id, rule, grantedAtMin, validUntilMin?}：rule 与提交的转换一致，grantedAtMin 不晚于当前时刻，validUntilMin 未过期，id 未被使用过（逐次许可）。缺失按 DISPATCH_PERMIT_REQUIRED 停算，适用转换不符按 DISPATCH_PERMIT_SCOPE_MISMATCH，尚未许可按 DISPATCH_PERMIT_NOT_YET_GRANTED，过期按 DISPATCH_PERMIT_EXPIRED，重复使用按 DISPATCH_PERMIT_REUSED。许可记录随转换留痕。M01、M03、M05、M07、M08、M09、M11 不需要调度许可。",
     "grid_reserve": "V1.5：并网态同样保留黑启动预留（GB/T 47850-2026 第 4.3 条）。配置黑启动的项目须设置 soc.bs；并网态参考组储能的交流放电下限为 SOC_bs，到下限后停止计划放电，差额由公网平衡并记 BLACKSTART_RESERVE_HELD；平衡源为该储能时按 BLACKSTART_RESERVE_FLOOR 停算。直流辅电仍按本机截止值单列。",
-    "pcc_exchange": "V1.5：配置 config.pcc 时核对并网点交换有功（GB/T 33589-2026 第 5.1、10.1.4 条）。最大上网功率默认取新能源装机容量的 20%，最大下网功率默认取负荷容量的 20%，比例可配置，也可直接给出 maxExportMW、maxImportMW。并网态逐区间核对，越限按同向连续时段汇总于 result.pccExchange，并在时段开始时记 PCC_IMPORT_LIMIT_EXCEEDED 或 PCC_EXPORT_LIMIT_EXCEEDED；M02 提交前一区间的交换有功超过最大交换功率的 5%（第 10.3.2 条，可配置）时记 PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED。",
+    "pcc_exchange": "V1.5：配置 config.pcc 时核对并网点交换有功（GB/T 33589-2026 第 5.1、10.1.4 条）。最大上网功率默认取新能源装机容量的 20%，最大下网功率默认取报装容量的 20%（V1.6：报装容量为视在功率，按 importPowerFactor 折算为有功，默认 1.0），比例可配置，也可直接给出 maxExportMW、maxImportMW。并网态逐区间核对，越限按同向连续时段汇总于 result.pccExchange，并在时段开始时记 PCC_IMPORT_LIMIT_EXCEEDED 或 PCC_EXPORT_LIMIT_EXCEEDED；M02 提交前一区间的交换有功超过最大交换功率的 5%（第 10.3.2 条，可配置）时记 PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED。越限只记录、不停算（用户确认）：交换功率是持续运行约束，推演不因越限中断。",
     "parameter_defaults": "V1.5：未配置而采用的默认值逐项列入 result.parameterDefaults，basis 区分 standard（标准规定）、project_default（项目默认值）与 typical_assumption（典型值，工程假设）。"
   },
   "soc_policy": {
@@ -243,6 +243,11 @@
       "source": "V1.5；用户确认",
       "previous": "联络线充电与 IG 态储能接管未作说明。",
       "current": "联络线充电不支持；IG 态参考机组跳闸后的储能接管预留至扩展阶段。"
+    },
+    {
+      "source": "V1.6；用户确认",
+      "previous": "最大下网功率以“负荷容量”为基数，口径未定；交换功率越限的处理方式待确认。",
+      "current": "最大下网功率以报装容量（MVA）为基数，按功率因数折算为有功，默认 1.0；交换功率越限只记录、不停算。"
     }
   ],
   "dispatch_phases": [

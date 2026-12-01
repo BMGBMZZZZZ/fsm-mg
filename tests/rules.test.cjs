@@ -809,9 +809,9 @@ test('V1.5: the black-start reserve is also held while grid-connected (GB/T 4785
   assert.throws(() => runScenario(unprotected), /soc\.bs/);
 });
 
-test('V1.5: PCC exchange is checked against 20% of renewable capacity and 20% of load capacity', () => {
+test('V1.6: PCC exchange is checked against 20% of renewable capacity and 20% of contracted capacity', () => {
   const input = gridTied();
-  input.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1 };
+  input.config.pcc = { renewableInstalledMW: 2, contractedCapacityMVA: 1.1 };
   const imported = replay(input);
   assert.deepEqual(imported.pccExchange.limits.maxExportMW, 0.4);
   assertCloseMWh(imported.pccExchange.limits.maxImportMW, 0.22);
@@ -821,17 +821,25 @@ test('V1.5: PCC exchange is checked against 20% of renewable capacity and 20% of
   assert.deepEqual(codes(imported), ['PCC_IMPORT_LIMIT_EXCEEDED']);
   assert.deepEqual(imported.parameterDefaults.map(row => [row.parameter, row.value, row.basis]), [
     ['pcc.maxExportRatio', 0.2, 'project_default'], ['pcc.maxImportRatio', 0.2, 'project_default'],
-    ['pcc.islandPreadjustRatio', 0.05, 'standard']]);
+    ['pcc.importPowerFactor', 1, 'typical_assumption'], ['pcc.islandPreadjustRatio', 0.05, 'standard']]);
+
+  // The contracted capacity is apparent power: cos φ = 0.98 lowers the import limit by 2%.
+  input.config.pcc = { renewableInstalledMW: 2, contractedCapacityMVA: 1.1, importPowerFactor: 0.98 };
+  const converted = replay(input).pccExchange.limits;
+  assertCloseMWh(converted.maxImportMW, 0.2 * 1.1 * 0.98);
+  assert.deepEqual([converted.basis.contractedCapacityMVA, converted.basis.importPowerFactor], [1.1, 0.98]);
+  input.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1 };
+  assert.throws(() => runScenario(input), /contractedCapacityMVA/);
 
   // Ratios are adjustable; an explicit limit replaces the ratio for that direction.
-  input.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1, maxImportRatio: 1 };
+  input.config.pcc = { renewableInstalledMW: 2, contractedCapacityMVA: 1.1, maxImportRatio: 1 };
   assert.equal(replay(input).pccExchange.status, 'compliant');
   input.config.pcc = { renewableInstalledMW: 2, maxImportMW: 1.2 };
   assert.deepEqual(replay(input).parameterDefaults.map(row => row.parameter), ['pcc.maxExportRatio', 'pcc.islandPreadjustRatio']);
 
   // Storage discharging 1.6 MW into a 1.1 MW load exports 0.5 MW against a 0.4 MW limit.
   const exporting = gridTied();
-  exporting.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1, maxImportRatio: 1 };
+  exporting.config.pcc = { renewableInstalledMW: 2, contractedCapacityMVA: 1.1, maxImportRatio: 1 };
   exporting.supply = { balanceBy: 'grid', storageMW: { ESS1: 1.6 } };
   exporting.endMin = 10;
   const exported = replay(exporting);
@@ -840,7 +848,7 @@ test('V1.5: PCC exchange is checked against 20% of renewable capacity and 20% of
 
 test('V1.5: planned islanding should first bring the PCC exchange within 5% (GB/T 33589-2026 §10.3.2)', () => {
   const input = scenarios.plannedIslanding();
-  input.config.pcc = { renewableInstalledMW: 2, loadCapacityMW: 1.1, maxImportRatio: 1 };
+  input.config.pcc = { renewableInstalledMW: 2, contractedCapacityMVA: 1.1, maxImportRatio: 1 };
   const abrupt = replay(input);
   const notice = abrupt.findings.find(row => row.code === 'PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED');
   assert.deepEqual([notice.timeMin, round(notice.detail.limitMW)], [2, 0.055]);

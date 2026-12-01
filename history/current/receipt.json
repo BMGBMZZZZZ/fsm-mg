@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "ruleTableVersion": "1.5",
+  "ruleTableVersion": "1.6",
   "cases": [
     {
       "name": "grid-loss-bridge",

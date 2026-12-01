@@ -6,6 +6,7 @@
 // 2026-11 修订：B 态 PCC 隔离、K11 黑启动源失效、M09/M10 同帧冲突、M07 等待原因、SOC 减载边沿留痕、
 // 未决停算码、同帧复归次序。V1.3：瞬时 SOC 样本、SOC_isl、T_stab、黑启动时限。V1.4：调度逐次许可。
 // V1.5：并网态黑启动预留、并网点交换功率限值、K16 门槛计算、黑启动重试、默认值留痕。
+// V1.6：最大下网功率以报装容量（视在功率）为基数，按功率因数折算为有功。
 // 详见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -192,25 +193,36 @@ function runScenario(input, options = {}) {
     new BlackstartSequence(bs.steps, 0, blackstartOptions()); // 进入场景前检查步骤表。
   }
   // V1.5：并网点交换有功限值（GB/T 33589-2026 第 3.4、3.5、5.1、10.1.4、10.3.2 条）。
+  // V1.6：最大下网功率以报装容量为基数；报装容量为视在功率，按功率因数折算为有功。
   let pccLimits = null;
   if (config.pcc !== undefined) {
     const p = config.pcc;
     check(p && typeof p === 'object' && !Array.isArray(p), 'config.pcc 须为对象');
     check(init.projectType === 'grid_tied', 'config.pcc 仅适用于并离网项目');
-    const limit = (explicitKey, ratioKey, baseKey, unit) => {
-      if (p[explicitKey] !== undefined) return {mw: finite(p[explicitKey], 'pcc.' + explicitKey, 0), ratio: null};
-      const ratio = p[ratioKey] ?? defaulted('pcc.' + ratioKey, 0.2, unit, 'project_default', '项目确定的默认比例，可调整');
-      finite(ratio, 'pcc.' + ratioKey, 0);
-      return {mw: ratio * finite(p[baseKey], 'pcc.' + baseKey, 0), ratio};
+    check(p.loadCapacityMW === undefined, 'pcc.loadCapacityMW 已改为 pcc.contractedCapacityMVA（报装容量，MVA）');
+    const ratioOf = (key, unit) => {
+      const ratio = p[key] ?? defaulted('pcc.' + key, 0.2, unit, 'project_default', '项目确定的默认比例，可调整');
+      return finite(ratio, 'pcc.' + key, 0);
     };
-    const exportLimit = limit('maxExportMW', 'maxExportRatio', 'renewableInstalledMW', '新能源装机容量的比例');
-    const importLimit = limit('maxImportMW', 'maxImportRatio', 'loadCapacityMW', '负荷容量的比例');
+    const exportLimit = p.maxExportMW !== undefined ? {mw: finite(p.maxExportMW, 'pcc.maxExportMW', 0), ratio: null} : (() => {
+      const ratio = ratioOf('maxExportRatio', '新能源装机容量的比例');
+      return {mw: ratio * finite(p.renewableInstalledMW, 'pcc.renewableInstalledMW', 0), ratio};
+    })();
+    const importLimit = p.maxImportMW !== undefined ? {mw: finite(p.maxImportMW, 'pcc.maxImportMW', 0), ratio: null, powerFactor: null} : (() => {
+      const ratio = ratioOf('maxImportRatio', '报装容量的比例');
+      const capacityMVA = finite(p.contractedCapacityMVA, 'pcc.contractedCapacityMVA', 0);
+      const powerFactor = p.importPowerFactor ?? defaulted('pcc.importPowerFactor', 1, 'cosφ', 'typical_assumption',
+        '报装容量为视在功率，按此功率因数折算为有功；GB/T 33589-2026 第 6.1 条要求并网点功率因数在 0.98（超前）～0.98（滞后）范围内可调，取 1 与取 0.98 相差 2%');
+      check(Number.isFinite(powerFactor) && powerFactor > 0 && powerFactor <= 1, 'pcc.importPowerFactor 须在 (0,1] 内');
+      return {mw: ratio * capacityMVA * powerFactor, ratio, powerFactor};
+    })();
     const islandPreadjustRatio = p.islandPreadjustRatio ?? defaulted('pcc.islandPreadjustRatio', 0.05, '最大交换功率的比例',
       'standard', 'GB/T 33589-2026 第 10.3.2 条');
     finite(islandPreadjustRatio, 'pcc.islandPreadjustRatio', 0);
     pccLimits = {maxExportMW: exportLimit.mw, maxImportMW: importLimit.mw, islandPreadjustRatio,
       basis: {renewableInstalledMW: p.renewableInstalledMW ?? null, maxExportRatio: exportLimit.ratio,
-        loadCapacityMW: p.loadCapacityMW ?? null, maxImportRatio: importLimit.ratio}};
+        contractedCapacityMVA: p.contractedCapacityMVA ?? null, maxImportRatio: importLimit.ratio,
+        importPowerFactor: importLimit.powerFactor}};
   }
   // V1.3 K05：T_stab 由项目参数给出，仅核对本侧合上 PCC 的情形。
   const gridStableMin = config.gridStableMin;
