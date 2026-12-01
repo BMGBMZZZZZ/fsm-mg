@@ -950,7 +950,7 @@ test('V1.7: a released reserve that runs down to minMWh ends in a derived physic
   assertCloseMWh(result.totals.physicalENSMWh, 0.05);
   assert.equal(result.final.mode, 'D');
 
-  // An online genset might take over: the replay stops at the floor instead of guessing.
+  // An online genset without a reachable output range: V1.8 cannot judge the takeover, so the replay stops.
   const parallel = releasedReserve({ gensetOnline: true });
   parallel.endMin = 40;
   const stopped = replay(parallel);
@@ -1000,6 +1000,79 @@ test('V1.7: recovery facts expire after validUntilMin and must be reported again
   const stale = replay(withValidity(10));
   assert.equal(stale.status, 'unresolved');
   assert.match(stale.stop.detail, /validUntilMin/);
+});
+
+// ---- V1.8 -----------------------------------------------------------------------------
+
+// DG9 carries 0.1 MW of the 0.6 MW load; ESS1 reaches minMWh at 30 min. Demand rises to 0.65 MW at 40 min.
+function exhaustedWithGenset(range, gensetTakeover) {
+  const input = releasedReserve({ gensetOnline: true });
+  input.endMin = 45;
+  if (range) input.unitRanges = { DG9: range };
+  if (gensetTakeover) input.config.gensetTakeover = gensetTakeover;
+  input.events.push({ id: 'demand-up', timeMin: 40, demandMW: { CRIT: 0.45 } });
+  return input;
+}
+
+test('V1.8: an online genset with enough reachable output takes over when the balancing storage is exhausted', () => {
+  const input = exhaustedWithGenset({ minMW: 0, maxMW: 1 });
+  const result = replay(input);
+  assert.equal(result.status, 'completed');
+  const f03 = committed(result).filter(row => row.rule === 'F03');
+  assert.deepEqual(f03.map(row => [round(row.timeMin), row.eventId, row.after.F]), [[30, 'storage-exhausted@30', 'IG']]);
+  assert.deepEqual(modeChanges(result), []);
+  assert.equal(result.final.reference.id, 'DG9');
+  const takeover = result.findings.find(row => row.code === 'STORAGE_EXHAUSTED_GENSET_TAKEOVER');
+  assert.deepEqual([takeover.detail.reference, takeover.detail.capacityMW, round(takeover.detail.requiredMW)], ['DG9', 1, 0.6]);
+  // The reference genset balances the later load change; ESS1 no longer discharges.
+  const last = result.intervals.at(-1);
+  assert.deepEqual([last.sourceMode, round(last.unitMW.DG9), last.storage[0].acMW], ['IG', 0.65, 0]);
+  assert.equal(result.totals.physicalENSMWh, 0);
+  assert.deepEqual(result.parameterDefaults.filter(row => row.parameter.startsWith('gensetTakeover.'))
+    .map(row => [row.parameter, row.value]), [['gensetTakeover.enabled', true], ['gensetTakeover.reserveRatio', 0]]);
+  const checkpoint = runScenario(structuredClone(input), { checkpointTimes: [40] }).checkpoints.get(40);
+  const { checkpoints, ...resumed } = runScenario(structuredClone(input), { resume: checkpoint });
+  assert.deepStrictEqual(resumed, result);
+});
+
+test('V1.8: insufficient reachable output ends in M05; a missing range or a disabled rule still stops', () => {
+  const short = replay(exhaustedWithGenset({ minMW: 0, maxMW: 0.5 }));
+  assert.deepEqual(modeChanges(short), [['M05', 30, 'I', 'D']]);
+  const blackout = short.findings.find(row => row.code === 'STORAGE_EXHAUSTED_BLACKOUT');
+  assert.deepEqual([blackout.detail.reason, blackout.detail.capacityMW], ['UNIT_CAPACITY_INSUFFICIENT', 0.5]);
+
+  // A 20% reserve margin: 0.65 MW < 1.2 × 0.6 MW.
+  const margin = replay(exhaustedWithGenset({ minMW: 0, maxMW: 0.65 }, { reserveRatio: 0.2 }));
+  assert.deepEqual(modeChanges(margin), [['M05', 30, 'I', 'D']]);
+  assert.deepEqual(margin.parameterDefaults.filter(row => row.parameter.startsWith('gensetTakeover.')).map(row => row.parameter),
+    ['gensetTakeover.enabled']);
+
+  const unknown = replay(exhaustedWithGenset(null));
+  assert.equal(unknown.stop.code, 'STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED');
+  assert.deepEqual(unknown.stop.detail.missingUnitRanges, ['DG9']);
+  assert.equal(unknown.parameterDefaults.some(row => row.parameter.startsWith('gensetTakeover.')), false);
+
+  const disabled = replay(exhaustedWithGenset({ minMW: 0, maxMW: 1 }, { enabled: false }));
+  assert.equal(disabled.stop.code, 'STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED');
+  assert.equal(disabled.stop.detail.takeoverRule, 'disabled');
+});
+
+test('V1.8: with several gensets the largest takes the reference and load changes are shared within ranges', () => {
+  const input = releasedReserve({ gensetOnline: true });
+  input.endMin = 50;
+  const dg = id => ({ ...input.config.units[0], id });
+  input.config.units = [dg('DG1'), dg('DG9')];
+  input.supply = { balanceBy: 'ESS1', unitMW: { DG1: 0.05, DG9: 0.05 } };
+  input.unitRanges = { DG1: { minMW: 0.05, maxMW: 0.4 }, DG9: { minMW: 0.05, maxMW: 0.5 } };
+  input.events.push({ id: 'up', timeMin: 40, demandMW: { CRIT: 0.45 } }, { id: 'down', timeMin: 45, demandMW: { CRIT: 0.1, S1: 0 } });
+  const result = replay(input);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.final.reference.id, 'DG9');
+  const shares = result.intervals.filter(row => row.startMin >= 30)
+    .map(row => [row.startMin, round(row.unitMW.DG1), round(row.unitMW.DG9)]);
+  // 30 min: DG9 fills to 0.5 MW, DG1 takes the rest; 40 min: DG9 is at its limit, so DG1 takes +0.05 MW;
+  // 45 min: both come down to their minimum output.
+  assert.deepEqual(shares, [[30, 0.1, 0.5], [40, 0.15, 0.5], [45, 0.05, 0.05]]);
 });
 
 test('examples and synthetic cases commit every rule enabled in phase 1', () => {

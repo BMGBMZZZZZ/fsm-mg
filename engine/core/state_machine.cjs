@@ -8,6 +8,7 @@
 // V1.5：并网态黑启动预留、并网点交换功率限值、K16 门槛计算、黑启动重试、默认值留痕。
 // V1.6：最大下网功率以报装容量（视在功率）为基数，按功率因数折算为有功。
 // V1.7：解析边界吸附相邻自然边界；平衡储能到放电下限且无在线机组时派生 M05；恢复类事实可带有效期。
+// V1.8：平衡储能到放电下限且有在线机组时，按简化 K14 自动派生 F03（由参考机组平衡）或 M05。
 // 详见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -193,6 +194,19 @@ function runScenario(input, options = {}) {
     check(Number.isInteger(retryPolicy.maxAttempts) && retryPolicy.maxAttempts >= 1, 'blackstart.retry.maxAttempts 须为正整数');
     new BlackstartSequence(bs.steps, 0, blackstartOptions()); // 进入场景前检查步骤表。
   }
+  // V1.8：平衡储能到放电下限且有在线机组时的自动接管，即简化的 K14：只核在线机组本断面可达出力之和，不核突加负荷的动态过程。
+  const takeoverConfig = config.gensetTakeover ?? {};
+  check(takeoverConfig && typeof takeoverConfig === 'object' && !Array.isArray(takeoverConfig), 'config.gensetTakeover 须为对象');
+  check(takeoverConfig.enabled === undefined || typeof takeoverConfig.enabled === 'boolean', 'gensetTakeover.enabled 须为布尔值');
+  if (takeoverConfig.reserveRatio !== undefined) finite(takeoverConfig.reserveRatio, 'gensetTakeover.reserveRatio', 0);
+  const takeoverPolicy = {enabled:takeoverConfig.enabled ?? true, reserveRatio:takeoverConfig.reserveRatio ?? 0};
+  // 默认值只在规则实际用到时列入 parameterDefaults（结果汇总时补记），以免无关算例的结果变化。
+  const recordTakeoverDefaults = () => {
+    if (takeoverConfig.enabled === undefined) defaulted('gensetTakeover.enabled', true, '布尔', 'project_default',
+      '用户确认的简化规则：平衡储能到放电下限时，在线机组本断面可达出力之和不小于所需出力即自动接管（F03），否则按物理失电（M05）；不核突加负荷的动态过程');
+    if (takeoverConfig.reserveRatio === undefined) defaulted('gensetTakeover.reserveRatio', 0, '所需出力的比例', 'project_default',
+      '接管时要求的旋转备用裕度');
+  };
   // V1.5：并网点交换有功限值（GB/T 33589-2026 第 3.4、3.5、5.1、10.1.4、10.3.2 条）。
   // V1.6：最大下网功率以报装容量为基数；报装容量为视在功率，按功率因数折算为有功。
   let pccLimits = null;
@@ -244,6 +258,8 @@ function runScenario(input, options = {}) {
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
   // V1.7：宿主恢复类事实（K11、复电优先级等）的有效期，键为 recovery 字段名，值为 validUntilMin。
   let recoveryValidUntil = {};
+  // V1.8：本次运行是否按自动接管规则作出过判定。
+  let takeoverRuleUsed = false;
   // 公网侧可用状态：初始未退出的 PCC 视为外侧已长期稳定（sinceMin=null）；unavailable 表示退出中或起算时刻未知。
   let gridAvailability = pccId !== undefined && layers.masked(pccId) ? {status:'unavailable'} : {status:'available',sinceMin:null};
   let usedDispatchPermits = [];
@@ -287,6 +303,7 @@ function runScenario(input, options = {}) {
       verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,bsAttempts,lastBsFailureMin,pccEpisodes,
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
       ...(Object.keys(recoveryValidUntil).length ? {recoveryValidUntil} : {}),
+      ...(takeoverRuleUsed ? {takeoverRuleUsed} : {}),
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
       ...(efficiencyChanges.length ? {efficiencyChanges} : {}),
@@ -307,6 +324,7 @@ function runScenario(input, options = {}) {
     loadStageChanges = s.loadStageChanges ?? loadStageChanges;
     pendingGensetStart = s.pendingGensetStart ?? null;
     recoveryValidUntil = s.recoveryValidUntil ?? {};
+    takeoverRuleUsed = s.takeoverRuleUsed ?? false;
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
@@ -463,6 +481,44 @@ function runScenario(input, options = {}) {
       floorBasis:row.dischargeFloorMWh > storageById.get(row.id).minMWh ? 'SOC_bs' : 'minMWh',
       reserveRelease:reserveRelease()};
   }
+  // V1.8：储能停止交流输出后，在线机组须承担的出力为其当前出力加该储能原放电功率。
+  // 可达出力取 unitRanges 的 maxMW；任一在线机组缺可达范围即判定未知。
+  function unitTakeover(flows, exhausted) {
+    const onlineUnits = [...layers.units.keys()].filter(id => layers.online(id)).sort((a,b) => a.localeCompare(b,'en'));
+    const outputMW = Object.fromEntries(onlineUnits.map(id => [id, flows.unitMW[id] ?? 0]));
+    const requiredMW = onlineUnits.reduce((sum,id) => sum + outputMW[id], exhausted.requiredMW);
+    const detail = {onlineUnits,requiredMW,reserveRatio:takeoverPolicy.reserveRatio};
+    if (!takeoverPolicy.enabled) return {status:'disabled',detail};
+    const missingUnitRanges = onlineUnits.filter(id => !unitRanges[id]);
+    if (missingUnitRanges.length) return {status:'unknown',detail:{...detail,missingUnitRanges}};
+    const capacityMW = onlineUnits.reduce((sum,id) => sum + unitRanges[id].maxMW, 0);
+    if (capacityMW + eps < requiredMW * (1 + takeoverPolicy.reserveRatio)) {
+      return {status:'insufficient',detail:{...detail,capacityMW}};
+    }
+    // 参考机组：已是机组参考时沿用，否则取可达出力最大者（相同时按编号）。此后由参考机组平衡。
+    const reference = layers.reference.kind === 'genset' ? layers.reference.id :
+      onlineUnits.reduce((best,id) => unitRanges[id].maxMW > unitRanges[best].maxMW ? id : best);
+    const unitMW = shareUnitChange({...flows.unitMW,...outputMW}, exhausted.requiredMW, reference);
+    return {status:'takeover',reference,unitMW,detail:{...detail,capacityMW,reference,unitMW}};
+  }
+  // V1.8：机组出力变化先由参考机组承担，再按可调余量从大到小分给其他有可达范围的在线机组，
+  // 各机组不越出本断面可达范围；仍有余量时计入参考机组，由可达范围核对报出。
+  function shareUnitChange(unitMW, deltaMW, reference) {
+    const result = {...unitMW};
+    const sign = Math.sign(deltaMW);
+    const room = id => !unitRanges[id] ? (id === reference ? Infinity : 0) :
+      Math.max(0, sign >= 0 ? unitRanges[id].maxMW - (result[id] ?? 0) : (result[id] ?? 0) - unitRanges[id].minMW);
+    const others = [...layers.units.keys()].filter(id => id !== reference && layers.online(id) && unitRanges[id])
+      .sort((a,b) => room(b) - room(a) || a.localeCompare(b,'en'));
+    let remaining = Math.abs(deltaMW);
+    for (const id of [reference, ...others]) {
+      const take = Math.min(remaining, room(id));
+      if (take > 0) result[id] = (result[id] ?? 0) + sign * take;
+      remaining -= take;
+    }
+    if (remaining > 0) result[reference] = (result[reference] ?? 0) + sign * remaining;
+    return result;
+  }
   const snap = (kind, fields = {}) => ledger.snapshot({
     timeMin:now, kind, mode:layers.mode, sourceMode:layers.F, islandId, eventId:parent,
     actual:layers.snapshot(), network, ...fields
@@ -547,21 +603,24 @@ function runScenario(input, options = {}) {
       check(stores.some(s=>s.id === id), '未知直流辅电设备 ' + id);
     const slack = ensSlackMode && state.mode==='I' ? supply.ensSlackMW : undefined;
     const loads = state.loads.map(g => loadInjection(g,demand,slack?.[g.id]));
-    const units = dead ? {} : supply.unitMW ?? {};
+    let units = dead ? {} : {...supply.unitMW};
     let dieselMW = 0;
     for (const [id, p] of Object.entries(units)) {
       finite(p,id,0);
       check(layers.units.has(id) && (!p || layers.online(id) && !layers.masked(id)), '机组无实际带载反馈 ' + id);
       dieselMW += p;
     }
-    if (!dead) for (const [id,range] of Object.entries(unitRanges)) {
-      if (!layers.online(id) || layers.masked(id)) continue;
-      const mw = units[id] ?? 0;
-      if (mw < range.minMW - eps || mw > range.maxMW + eps) {
-        throw Object.assign(Error('柴发实发超出本断面可达范围 ' + id),
-          {code:'UNIT_REACHABLE_RANGE_EXCEEDED',detail:{id,mw,...range}});
+    // 可达范围在平衡之后核对，以覆盖 V1.8 由参考机组承担平衡的情形。
+    const checkUnitRanges = () => {
+      if (!dead) for (const [id,range] of Object.entries(unitRanges)) {
+        if (!layers.online(id) || layers.masked(id)) continue;
+        const mw = units[id] ?? 0;
+        if (mw < range.minMW - eps || mw > range.maxMW + eps) {
+          throw Object.assign(Error('柴发实发超出本断面可达范围 ' + id),
+            {code:'UNIT_REACHABLE_RANGE_EXCEEDED',detail:{id,mw,...range}});
+        }
       }
-    }
+    };
     let gridMW = dead ? 0 : finite(supply.gridMW ?? 0,'公网');
     let pvMW = dead ? 0 : finite(supply.pvMW ?? 0,'光伏',0);
     let windMW = 0, hydroMW = 0;
@@ -630,12 +689,23 @@ function runScenario(input, options = {}) {
       storage.reduce((sum,s)=>sum+s.acMW,0);
     if (!dead && supply.balanceBy != null) {
       if (supply.balanceBy === 'grid') gridMW += residual;
-      else {
+      else if (layers.units.has(supply.balanceBy)) {
+        // V1.8：孤网中由参考机组承担平衡（如储能耗尽后的自动接管），出力仍受本断面可达范围约束。
+        const id = supply.balanceBy;
+        check(state.mode === 'I' && state.reference.kind === 'genset' && state.reference.id === id,
+          '平衡机组须为孤网的参考机组 ' + id);
+        units = shareUnitChange(units, residual, id);
+        for (const [unitId, mw] of Object.entries(units)) {
+          check(mw >= -eps, '平衡后机组出力为负，须削减新能源或改由储能吸收 ' + unitId);
+        }
+        dieselMW += residual;
+      } else {
         const s = storage.find(s => s.id === supply.balanceBy);
         check(s, '缺少平衡储能 ' + supply.balanceBy);
         s.acMW += residual;
       }
     }
+    checkUnitRanges();
     for (const s of storage) {
       if (s.acMW) check(layers.validEss(s.id),'储能交流出力缺有效在线反馈 ' + s.id);
       const limit = stores.find(row => row.id === s.id);
@@ -1206,17 +1276,32 @@ function runScenario(input, options = {}) {
       }
       // V1.7：平衡储能到放电下限后停止交流输出（soc_policy.enforcement）。无在线机组可接管即物理失电，
       // 同一时刻另占新帧号派生 M05 转入 D 继续核账；有在线机组时接管结论未知，停算待宿主给出 F03 或失电事实。
+      // V1.8：有在线机组时按简化 K14 自动判定：可达出力之和足够即 F03 接管并由参考机组平衡，不足即 M05；
+      // 规则关闭或缺可达范围时仍停算。
       const exhausted = exhaustedBalance(flows);
       if (exhausted) {
-        if (layers.onlineCount()) {
+        const takeover = layers.onlineCount() ? unitTakeover(flows, exhausted) : null;
+        if (takeover && ['disabled','unknown'].includes(takeover.status)) {
           throw unresolved('STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED','平衡储能已到放电下限，在线机组能否接管未知',
-            {...exhausted,onlineUnits:[...layers.units.keys()].filter(id => layers.online(id)),
-              required:['F03 实际接管','facts.physicalBlackout']});
+            {...exhausted,...takeover.detail,takeoverRule:takeover.status === 'disabled' ? 'disabled' : 'enabled',
+              required:[...(takeover.status === 'unknown' ? ['unitRanges'] : []),'F03 实际接管','facts.physicalBlackout']});
         }
+        if (takeover) takeoverRuleUsed = true;
         seq++;
         sample = null;
-        advance({id:'storage-exhausted@' + now, timeMin:now, facts:{physicalBlackout:true}});
-        finding('STORAGE_EXHAUSTED_BLACKOUT',exhausted);
+        const eventId = 'storage-exhausted@' + now;
+        if (takeover?.status === 'takeover') {
+          const f03 = layers.reference.kind === 'genset' ? [] :
+            [{rule:'F03',id:takeover.reference,token:'storage-exhausted-f03-' + seq,actual:true,approved:true}];
+          advance({id:eventId, timeMin:now, ...(f03.length ? {actions:f03} : {}),
+            supply:{...supply,storageMW:{...supply.storageMW,[exhausted.storageId]:0},unitMW:takeover.unitMW,
+              balanceBy:takeover.reference}});
+          finding('STORAGE_EXHAUSTED_GENSET_TAKEOVER',{...exhausted,...takeover.detail});
+        } else {
+          advance({id:eventId, timeMin:now, facts:{physicalBlackout:true}});
+          finding('STORAGE_EXHAUSTED_BLACKOUT',{...exhausted,
+            reason:takeover ? 'UNIT_CAPACITY_INSUFFICIENT' : 'NO_ONLINE_UNIT',...takeover?.detail});
+        }
         flows = injections();
       }
       const group = activeStores(), prev = soc(group);
@@ -1255,6 +1340,7 @@ function runScenario(input, options = {}) {
     const last = findings.at(-1);
     if (!(last?.timeMin === now && last.eventId === parent && last.code === code)) finding(code,detail);
   }
+  if (takeoverRuleUsed) recordTakeoverDefaults();
   const violations = findings.filter(row => row.code === 'NETWORK_LIMIT_VIOLATION');
   const networkCompliance = {status:violations.length ? 'violated' : verifiedPowerFlowPoints.length ? 'compliant' : 'unverified',
     scope:'verified_powerflow_points',points:verifiedPowerFlowPoints,violations};

@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV17" initial="UNINITIALIZED">
+       name="TR4IslandModeV18" initial="UNINITIALIZED">
   <!--
+    V1.8（2026-12-01）相对 V1.7 的改动：转换结构不变。以下由回放引擎执行：平衡储能到有效放电下限且有在线机组时，
+    按简化的 K14（在线机组可达出力之和不小于所需出力）在同一时刻派生 F03 并由参考机组平衡，可达出力不足时派生 M05；
+    缺可达范围或规则关闭时停算。柴发黑启动与 F04 列入扩展阶段。
+
     V1.7（2026-12-01）相对 V1.6 的改动：转换结构不变。以下由回放引擎执行：解析边界与相邻整步、
     事件或终点相差不足 1e-9 min 时取自然边界；孤网中平衡储能到有效放电下限且无在线机组时，
     在同一时刻另占新帧号派生物理失电事实并提交 M05，有在线机组时停算；宿主恢复类事实可带

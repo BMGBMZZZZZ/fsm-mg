@@ -6,9 +6,9 @@ const { createHash } = require('node:crypto');
 
 const modelDir = path.resolve(__dirname, '../model');
 const EXPECTED = {
-  'TR4_V1_7.scxml': '46d576b90963e5575a759defc6d5566911c7ba0f1df9a65dc61ad9971764e79a',
-  'transition_rules.json': 'b28527da6449e7aaea31e0e0eaccf9549943fd932fda7bb5b2de11b3e9e8b1b2',
-  'TR4_V1_7.scxml.json': '47bdda7defe85b9a328825905c90b064b5e8637a5ca375049573077dc75ac49e',
+  'TR4_V1_8.scxml': 'e59b57fd65c203379e2d6acfc03d60341e3a2bab82a5a678a743c975f3781a72',
+  'transition_rules.json': 'ca9f835c089349a19cd98a2076e3c20a94df0f1ce4f4f2ae6540fb1650366e3f',
+  'TR4_V1_8.scxml.json': '04a15f153ac7c5ba642c7c9f655521c127e6d0bc7dce4615ee15b8d8ff0a62b6',
 };
 
 let verifiedOnce;
@@ -35,10 +35,10 @@ function verifyModelIntegrity() {
       checked.push({ file: name, matched: false, error: error.message });
     }
   }
-  const astPath = path.join(modelDir, 'TR4_V1_7.scxml.json');
+  const astPath = path.join(modelDir, 'TR4_V1_8.scxml.json');
   if (!fs.existsSync(astPath)) {
-    problems.push('缺少预编译状态机 AST: TR4_V1_7.scxml.json');
-    checked.push({ file: 'TR4_V1_7.scxml.json', matched: false });
+    problems.push('缺少预编译状态机 AST: TR4_V1_8.scxml.json');
+    checked.push({ file: 'TR4_V1_8.scxml.json', matched: false });
   }
   verifiedOnce = {
     status: problems.length ? 'failed' : 'passed',
