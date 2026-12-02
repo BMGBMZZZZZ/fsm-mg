@@ -1210,6 +1210,10 @@ function runScenario(input, options = {}) {
       finding('DEGRADED_RESERVE','有效孤网参考仍在，备用容量低于要求');
     }
   }
+  // 本区间若止于某个 SOC 阈值的解析时刻，记下该阈值。时间轴很长时 now+minutes 的舍入会让区间末 SOC
+  // 与阈值差约 1e-12，取整后可能仍在阈值之上，下穿边沿要拖到下一个边界才出现。采样时把这种差值吸附到阈值。
+  let socTarget = null, carriedSoc = null;
+  const socSnapTol = 1e-9;
   function nextTime(flows) {
     let end = Math.min(endMin,events[cursor]?.timeMin ?? Infinity,selectiveClock?.(now).nextMin ?? (step()+1)*stepMin,
       approvalTimes.find(t=>t > now) ?? Infinity,pendingGensetStart?.timeMin ?? Infinity);
@@ -1220,6 +1224,7 @@ function runScenario(input, options = {}) {
     }
     // V1.7：以上为自然边界（整步、事件、终点与各计时到期），以下为能量积分得出的解析边界。
     const natural = end;
+    socTarget = null;
     if (layers.mode === 'I') for (const s of activeStores()) {
       const flow = flows.storage.find(row=>row.id === s.id);
       const {chargeEfficiency,dischargeEfficiency} = storageEfficiencies(flow,s);
@@ -1230,7 +1235,7 @@ function runScenario(input, options = {}) {
         [policy.shed+policy.delta,policy.bs === null ? null : policy.bs+policy.delta];
       for (const t of targets) if (t != null) {
         const minutes = 60*(ledger.energy(s.id)-t*s.baseMWh)/drop;
-        if (minutes > eps) end = Math.min(end,now+minutes);
+        if (minutes > eps && now+minutes < end) { end = now+minutes; socTarget = {endMin:end,soc:t}; }
       }
     }
     if (reserveEvidence.status === 'approved' && reserveEvidence.startEnergy) {
@@ -1304,7 +1309,9 @@ function runScenario(input, options = {}) {
         }
         flows = injections();
       }
-      const group = activeStores(), prev = soc(group);
+      const group = activeStores();
+      const prev = carriedSoc && carriedSoc.ids === group.map(s=>s.id).join('|') ? carriedSoc.soc : soc(group);
+      carriedSoc = null;
       const groupEnergy = () => group.reduce((sum,s)=>sum+ledger.energy(s.id),0);
       const startEnergy = groupEnergy();
       let end = nextTime(flows);
@@ -1323,7 +1330,12 @@ function runScenario(input, options = {}) {
         ledger.append({...flows,startMin:now,endMin:end}, false);
       }
       if (pccLimits && flows.mode === 'G') checkPccExchange(ledger.intervals.at(-1));
-      const current = soc(group);
+      let current = soc(group);
+      if (socTarget && socTarget.endMin === end && current !== null && current !== socTarget.soc &&
+          Math.abs(current-socTarget.soc) <= socSnapTol) {
+        current = socTarget.soc;
+        carriedSoc = {ids:group.map(s=>s.id).join('|'),soc:current};
+      }
       if (checkpoint && checkpointTimes.some(t=>t > now && t < end)) checkpoints.set(now,checkpoint);
       const netAC = flows.storage.reduce((sum,s)=> sum + (group.some(g=>g.id === s.id) ? s.acMW : 0),0);
       sample = model.state === 'I' && group.length ? {socPrev:prev,socNow:current,
