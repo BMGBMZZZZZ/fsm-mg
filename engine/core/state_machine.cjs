@@ -3,6 +3,13 @@
 // 冻结来源：EMS调度参考包_20261120/算例/运行依赖/运行单岛状态机.cjs
 // SHA-256: d2f85b79e93942ed87375fa93261f93ff1fb3aff4dee77856966c786cc2d3bb7
 // 扩展：按计划更新储能效率、负荷等级及柴发许可，校验当次经济减载许可并保留实际反馈。
+// 2026-11 修订：B 态 PCC 隔离、K11 黑启动源失效、M09/M10 同帧冲突、M07 等待原因、SOC 减载边沿留痕、
+// 未决停算码、同帧复归次序。V1.3：瞬时 SOC 样本、SOC_isl、T_stab、黑启动时限。V1.4：调度逐次许可。
+// V1.5：并网态黑启动预留、并网点交换功率限值、K16 门槛计算、黑启动重试、默认值留痕。
+// V1.6：最大下网功率以报装容量（视在功率）为基数，按功率因数折算为有功。
+// V1.7：解析边界吸附相邻自然边界；平衡储能到放电下限且无在线机组时派生 M05；恢复类事实可带有效期。
+// V1.8：平衡储能到放电下限且有在线机组时，按简化 K14 自动派生 F03（由参考机组平衡）或 M05。
+// 详见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -129,6 +136,7 @@ function runScenario(input, options = {}) {
   for (const key of ['delta','shed']) finite(policy[key], 'soc.'+key, eps);
   if (policy.bs !== null) finite(policy.bs,'soc.bs',eps);
   if (policy.start != null) finite(policy.start,'soc.start',eps);
+  if (policy.isl != null) finite(policy.isl,'soc.isl',eps);
   if (config.startUnit) check(policy.start != null && layers.units.has(config.startUnit),
     '自动启机需有效启动阈值和机组 ID');
   const refStores = policy.ids.map(id => stores.find(s => s.id === id));
@@ -146,20 +154,117 @@ function runScenario(input, options = {}) {
     check(policy.bs === null ? init.projectType === 'grid_tied' :
       policy.bs > lo && policy.bs < policy.shed, '黑启动预留阈值无效');
     if (policy.start != null) check(policy.start > policy.shed && policy.start < hi, '柴发启动阈值无效');
+    // V1.3：K15 的 SOC_isl 须高于 SOC_bs；桥接能量裕度由项目按 SOC_isl ≥ SOC_bs + E_bridge/E_base 取值。
+    if (policy.isl != null) check(policy.isl > lo && policy.isl <= hi + eps && (policy.bs === null || policy.isl > policy.bs),
+      '计划离网 SOC 阈值 soc.isl 无效');
   }
+  // V1.5：未配置时采用的默认取值逐项列入 result.parameterDefaults，区分标准值、项目默认值与典型值（工程假设）。
+  const parameterDefaults = [];
+  const defaulted = (parameter, value, unit, basis, note) => {
+    parameterDefaults.push({parameter, value, unit, basis, note});
+    return value;
+  };
   const bs = config.blackstart;
+  const blackstartOptions = () => ({maxDuration_s: bs.maxDurationMin == null ? null : bs.maxDurationMin * 60});
+  let retryPolicy = null, k16RechargeHours = null;
   if (bs) {
     check(stores.some(s => s.id === bs.storageId), '黑启动储能未配置');
+    // GB/T 47850-2026 第 4.3 条：正常运行期间黑启动电源应预留黑启动所需能量。
+    check(policy.bs !== null, '配置黑启动的项目须设置 soc.bs，以在正常运行期间预留黑启动能量（GB/T 47850-2026 第 4.3 条）');
     finite(bs.budgetMWh, '黑启动能量预算', 0);
     finite(bs.pvStableMin, '光伏窗口时长', 0);
-    finite(bs.requiredPvMW, '接续光伏门槛', eps);
-    new BlackstartSequence(bs.steps, 0); // 进入场景前检查步骤表。
+    // K16 门槛：给出 requiredPvMW 时按定值；否则按“必保负荷 + 最小充电功率”计算。
+    if (bs.requiredPvMW !== undefined) finite(bs.requiredPvMW, '接续光伏门槛', eps);
+    if (bs.minChargeMW !== undefined) finite(bs.minChargeMW, 'blackstart.minChargeMW', 0);
+    if (bs.rechargeHours !== undefined) finite(bs.rechargeHours, 'blackstart.rechargeHours', eps);
+    if (bs.requiredPvMW === undefined && bs.minChargeMW === undefined) {
+      k16RechargeHours = bs.rechargeHours ?? defaulted('blackstart.rechargeHours', 4, 'h', 'typical_assumption',
+        'K16 最小充电功率按黑启动能量预算在该时长内充回计算');
+    }
+    if (bs.maxDurationMin != null) finite(bs.maxDurationMin, '黑启动总时长上限 maxDurationMin', eps);
+    const retry = bs.retry ?? {};
+    check(retry && typeof retry === 'object' && !Array.isArray(retry), 'blackstart.retry 须为对象');
+    retryPolicy = {
+      minIntervalMin: retry.minIntervalMin ?? defaulted('blackstart.retry.minIntervalMin', 10, 'min', 'typical_assumption',
+        'M09 后再次 M07 的最小间隔'),
+      maxAttempts: retry.maxAttempts ?? defaulted('blackstart.retry.maxAttempts', 3, '次', 'typical_assumption',
+        '同一次停电内的黑启动尝试上限，超过后须人工复位'),
+    };
+    finite(retryPolicy.minIntervalMin, 'blackstart.retry.minIntervalMin', 0);
+    check(Number.isInteger(retryPolicy.maxAttempts) && retryPolicy.maxAttempts >= 1, 'blackstart.retry.maxAttempts 须为正整数');
+    new BlackstartSequence(bs.steps, 0, blackstartOptions()); // 进入场景前检查步骤表。
   }
+  // V1.8：平衡储能到放电下限且有在线机组时的自动接管，即简化的 K14：只核在线机组本断面可达出力之和，不核突加负荷的动态过程。
+  const takeoverConfig = config.gensetTakeover ?? {};
+  check(takeoverConfig && typeof takeoverConfig === 'object' && !Array.isArray(takeoverConfig), 'config.gensetTakeover 须为对象');
+  check(takeoverConfig.enabled === undefined || typeof takeoverConfig.enabled === 'boolean', 'gensetTakeover.enabled 须为布尔值');
+  if (takeoverConfig.reserveRatio !== undefined) finite(takeoverConfig.reserveRatio, 'gensetTakeover.reserveRatio', 0);
+  const takeoverPolicy = {enabled:takeoverConfig.enabled ?? true, reserveRatio:takeoverConfig.reserveRatio ?? 0};
+  // 默认值只在规则实际用到时列入 parameterDefaults（结果汇总时补记），以免无关算例的结果变化。
+  const recordTakeoverDefaults = () => {
+    if (takeoverConfig.enabled === undefined) defaulted('gensetTakeover.enabled', true, '布尔', 'project_default',
+      '用户确认的简化规则：平衡储能到放电下限时，在线机组本断面可达出力之和不小于所需出力即自动接管（F03），否则按物理失电（M05）；不核突加负荷的动态过程');
+    if (takeoverConfig.reserveRatio === undefined) defaulted('gensetTakeover.reserveRatio', 0, '所需出力的比例', 'project_default',
+      '接管时要求的旋转备用裕度');
+  };
+  // V1.5：并网点交换有功限值（GB/T 33589-2026 第 3.4、3.5、5.1、10.1.4、10.3.2 条）。
+  // V1.6：最大下网功率以报装容量为基数；报装容量为视在功率，按功率因数折算为有功。
+  let pccLimits = null;
+  if (config.pcc !== undefined) {
+    const p = config.pcc;
+    check(p && typeof p === 'object' && !Array.isArray(p), 'config.pcc 须为对象');
+    check(init.projectType === 'grid_tied', 'config.pcc 仅适用于并离网项目');
+    check(p.loadCapacityMW === undefined, 'pcc.loadCapacityMW 已改为 pcc.contractedCapacityMVA（报装容量，MVA）');
+    const ratioOf = (key, unit) => {
+      const ratio = p[key] ?? defaulted('pcc.' + key, 0.2, unit, 'project_default', '项目确定的默认比例，可调整');
+      return finite(ratio, 'pcc.' + key, 0);
+    };
+    const exportLimit = p.maxExportMW !== undefined ? {mw: finite(p.maxExportMW, 'pcc.maxExportMW', 0), ratio: null} : (() => {
+      // V1.7：新能源装机容量按供电协议或接入批复中的交流侧额定功率（MW）计，不用光伏直流侧峰值功率（MWp）。
+      const ratio = ratioOf('maxExportRatio', '新能源装机容量（交流侧额定功率）的比例');
+      return {mw: ratio * finite(p.renewableInstalledMW, 'pcc.renewableInstalledMW（交流侧额定功率，MW）', 0), ratio};
+    })();
+    const importLimit = p.maxImportMW !== undefined ? {mw: finite(p.maxImportMW, 'pcc.maxImportMW', 0), ratio: null, powerFactor: null} : (() => {
+      const ratio = ratioOf('maxImportRatio', '报装容量的比例');
+      const capacityMVA = finite(p.contractedCapacityMVA, 'pcc.contractedCapacityMVA', 0);
+      const powerFactor = p.importPowerFactor ?? defaulted('pcc.importPowerFactor', 1, 'cosφ', 'typical_assumption',
+        '报装容量为视在功率，按此功率因数折算为有功；GB/T 33589-2026 第 6.1 条要求并网点功率因数在 0.98（超前）～0.98（滞后）范围内可调，取 1 与取 0.98 相差 2%');
+      check(Number.isFinite(powerFactor) && powerFactor > 0 && powerFactor <= 1, 'pcc.importPowerFactor 须在 (0,1] 内');
+      return {mw: ratio * capacityMVA * powerFactor, ratio, powerFactor};
+    })();
+    const islandPreadjustRatio = p.islandPreadjustRatio ?? defaulted('pcc.islandPreadjustRatio', 0.05, '最大交换功率的比例',
+      'standard', 'GB/T 33589-2026 第 10.3.2 条');
+    finite(islandPreadjustRatio, 'pcc.islandPreadjustRatio', 0);
+    pccLimits = {maxExportMW: exportLimit.mw, maxImportMW: importLimit.mw, islandPreadjustRatio,
+      basis: {renewableInstalledMW: p.renewableInstalledMW ?? null, maxExportRatio: exportLimit.ratio,
+        contractedCapacityMVA: p.contractedCapacityMVA ?? null, maxImportRatio: importLimit.ratio,
+        importPowerFactor: importLimit.powerFactor}};
+  }
+  // V1.3 K05：T_stab 由项目参数给出，仅核对本侧合上 PCC 的情形。
+  const gridStableMin = config.gridStableMin;
+  if (gridStableMin !== undefined) {
+    finite(gridStableMin, 'gridStableMin', 0);
+    check(init.projectType === 'grid_tied' && pccId !== undefined, 'gridStableMin 仅适用于可识别 PCC 的并离网项目');
+  }
+  // V1.4：10(6)kV～35kV 微电网的计划离网与转并网须经调度逐次许可（GB/T 33589-2026 第 10.1.1、10.2.1、10.3.1 条）。
+  const dispatchPermitRequired = config.dispatchPermitRequired === true;
+  check(config.dispatchPermitRequired === undefined || typeof config.dispatchPermitRequired === 'boolean',
+    'dispatchPermitRequired 须为布尔值');
+  if (dispatchPermitRequired) check(init.projectType === 'grid_tied', 'dispatchPermitRequired 仅适用于并离网项目');
   let transitions = [], findings = [], steps = [], transferChecks = [];
   let supply = structuredClone(input.supply);
   let demand = { ...input.demandMW };
   let network = input.network ?? null;
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
+  // V1.7：宿主恢复类事实（K11、复电优先级等）的有效期，键为 recovery 字段名，值为 validUntilMin。
+  let recoveryValidUntil = {};
+  // V1.8：本次运行是否按自动接管规则作出过判定。
+  let takeoverRuleUsed = false;
+  // 公网侧可用状态：初始未退出的 PCC 视为外侧已长期稳定（sinceMin=null）；unavailable 表示退出中或起算时刻未知。
+  let gridAvailability = pccId !== undefined && layers.masked(pccId) ? {status:'unavailable'} : {status:'available',sinceMin:null};
+  let usedDispatchPermits = [];
+  // V1.5：同一次停电内的黑启动尝试次数、最近一次失败时刻，以及并网点交换功率越限时段。
+  let bsAttempts = 0, lastBsFailureMin = null, pccEpisodes = [];
   const initialReserveEvidence = () => config.allowReserveRelease === true ?
     {status:'unknown',reason:'K11_NOT_PROVIDED'} : {status:'disabled',reason:'RESERVE_RELEASE_DISABLED'};
   let reserveEvidence = initialReserveEvidence(), lastReserveEvidence = null;
@@ -195,8 +300,10 @@ function runScenario(input, options = {}) {
     const context = Object.fromEntries(Object.entries(model.context).filter(([,v]) => typeof v !== 'function'));
     const snapshot = {mode:model.state,context,layers,ledger,sequence,
       now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints,
+      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,bsAttempts,lastBsFailureMin,pccEpisodes,
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
+      ...(Object.keys(recoveryValidUntil).length ? {recoveryValidUntil} : {}),
+      ...(takeoverRuleUsed ? {takeoverRuleUsed} : {}),
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
       ...(efficiencyChanges.length ? {efficiencyChanges} : {}),
@@ -216,10 +323,12 @@ function runScenario(input, options = {}) {
     efficiencyChanges = s.efficiencyChanges ?? efficiencyChanges;
     loadStageChanges = s.loadStageChanges ?? loadStageChanges;
     pendingGensetStart = s.pendingGensetStart ?? null;
+    recoveryValidUntil = s.recoveryValidUntil ?? {};
+    takeoverRuleUsed = s.takeoverRuleUsed ?? false;
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
-      verifiedPowerFlowPoints} = s);
+      verifiedPowerFlowPoints,gridAvailability,usedDispatchPermits,bsAttempts,lastBsFailureMin,pccEpisodes} = s);
     ({transitions,findings,steps,transferChecks} = s);
   }
   const activeStores = () => refStores.filter(s => layers.validEss(s.id));
@@ -235,13 +344,14 @@ function runScenario(input, options = {}) {
     return pccId === undefined ? null : layers.switches.get(pccId).closed &&
       pccIsolationIds.every(id => layers.switches.get(id).closed);
   }
-  function checkIslandPcc(planned = false) {
+  // B 与 I 一样只能由本地源建压：PCC 合位时黑启动会向公网侧反送电。
+  function checkIslandPcc(planned = false, mode = 'I') {
     const actual = pccClosed();
     if (actual === true || (planned && actual === null)) {
-      const detail = {mode:'I',pccId:pccId ?? null,pccClosed:actual,expectedClosed:false,
+      const detail = {mode,pccId:pccId ?? null,pccClosed:actual,expectedClosed:false,
         isolationSwitches:pccIsolationIds.map(id => ({id,closed:layers.switches.get(id).closed}))};
       throw unresolved(actual === null ? 'PCC_POSITION_REQUIRED' : 'PCC_MODE_MISMATCH',
-        '缺少与孤网模式一致的 PCC 实际隔离断面',detail);
+        mode === 'B' ? '黑启动缺少与公网隔离的 PCC 实际分闸断面' : '缺少与孤网模式一致的 PCC 实际隔离断面',detail);
     }
   }
   function checkGrid(ref) {
@@ -252,6 +362,162 @@ function runScenario(input, options = {}) {
     }
     check(ref?.kind === 'grid' && (!sw || sw.closed) && !layers.masked(ref.id),
       '公网参考与实际开关位置或退出记录不符');
+  }
+  // V1.3 K05：本帧由本侧合上 PCC 并转 G 时，公网侧须已连续可用 T_stab。公网经已合 PCC 直接复电不核对。
+  function checkGridStable(pccClosedAtStart) {
+    if (gridStableMin === undefined || pccClosedAtStart !== false || pccClosed() !== true) return;
+    if (gridAvailability.status !== 'available') {
+      throw unresolved('GRID_STABLE_TIME_UNKNOWN','合上 PCC 前缺少公网侧恢复可用的起算时刻',
+        {gridStableMin,required:'X04 解除 PCC 全部退出原因，或 facts.gridAvailable=true'});
+    }
+    const since = gridAvailability.sinceMin;
+    if (since !== null && now - since + eps < gridStableMin) {
+      throw unresolved('GRID_STABLE_TIME_NOT_MET','公网侧连续可用时长未达 T_stab',
+        {availableSinceMin:since,gridStableMin,earliestMin:since + gridStableMin});
+    }
+  }
+  // V1.7：recovery.validUntilMin 适用于同帧上报的各项事实；不带时为长期有效，直至被新值覆盖或进入 D 时清空。
+  function applyRecovery(incoming, replace = false) {
+    const {validUntilMin, ...facts} = incoming ?? {};
+    if (validUntilMin !== undefined) {
+      check(Number.isFinite(validUntilMin) && validUntilMin + eps >= now, 'recovery.validUntilMin 须为不早于本帧时刻的分钟数');
+    }
+    if (facts.pvAvailableMW !== undefined) finite(facts.pvAvailableMW,'可用光伏功率',0);
+    if (replace) { recovery = {}; recoveryValidUntil = {}; }
+    Object.assign(recovery,facts);
+    for (const key of Object.keys(facts)) {
+      if (validUntilMin === undefined) delete recoveryValidUntil[key];
+      else recoveryValidUntil[key] = validUntilMin;
+    }
+  }
+  // 引擎改写某项事实（如 K11 作废）时，该项不再沿用宿主给出的有效期。
+  function overrideRecovery(key, value) {
+    recovery[key] = value;
+    delete recoveryValidUntil[key];
+  }
+  function expireRecovery() {
+    const expired = Object.entries(recoveryValidUntil).filter(([,until]) => until + eps < now)
+      .sort(([left],[right]) => left.localeCompare(right,'en'));
+    if (!expired.length) return;
+    for (const [key] of expired) { delete recovery[key]; delete recoveryValidUntil[key]; }
+    finding('RECOVERY_FACT_EXPIRED',{expired:expired.map(([key,validUntilMin]) => ({key,validUntilMin}))});
+  }
+  // V1.4 调度逐次许可：许可须适用于本次提交的转换、已经下达且未过期，同一许可只能使用一次。
+  function checkDispatchPermit(rule, f) {
+    if (!dispatchPermitRequired) return null;
+    const permit = f.dispatchPermit;
+    if (permit === undefined || permit === null) {
+      throw unresolved('DISPATCH_PERMIT_REQUIRED','10(6)kV～35kV 微电网的该项转换须经电力调度机构许可',
+        {rule,required:'facts.dispatchPermit = {id, rule, grantedAtMin, validUntilMin?}'});
+    }
+    check(typeof permit === 'object' && !Array.isArray(permit) && typeof permit.id === 'string' && permit.id.trim() &&
+      ['M02','M04','M06','M10'].includes(permit.rule) && Number.isFinite(permit.grantedAtMin) && permit.grantedAtMin >= 0 &&
+      (permit.validUntilMin === undefined || Number.isFinite(permit.validUntilMin) && permit.validUntilMin >= permit.grantedAtMin),
+      '调度许可记录无效');
+    const detail = {rule,permit};
+    if (permit.rule !== rule) throw unresolved('DISPATCH_PERMIT_SCOPE_MISMATCH','调度许可不适用于本次转换',detail);
+    if (permit.grantedAtMin > now + eps) throw unresolved('DISPATCH_PERMIT_NOT_YET_GRANTED','操作时调度许可尚未下达',detail);
+    if (permit.validUntilMin !== undefined && permit.validUntilMin + eps < now) {
+      throw unresolved('DISPATCH_PERMIT_EXPIRED','调度许可已过期',detail);
+    }
+    if (usedDispatchPermits.includes(permit.id)) throw unresolved('DISPATCH_PERMIT_REUSED','逐次许可不能重复使用',detail);
+    return structuredClone(permit);
+  }
+  // 本次进入 D 以来（含初始 D）的留痕，用于按停电过程去重。
+  const enteredDMin = () => transitions.findLast(t => t.status === 'committed' && /^M\d\d$/.test(t.rule) &&
+    t.after.mode === 'D')?.timeMin ?? -Infinity;
+  const findingsSinceD = code => findings.filter(x => x.code === code && x.timeMin >= enteredDMin());
+  // V1.5 K16：光伏可用功率连续 T_pv_stable 不低于“必保负荷 + 最小充电功率”。必保负荷取 stage 为 never 的组的当前需求。
+  function k16Threshold() {
+    const essentialMW = [...layers.loads.values()].filter(g => g.stage === 0).reduce((sum, g) => sum + (demand[g.id] ?? 0), 0);
+    if (bs.requiredPvMW !== undefined) return {mw:bs.requiredPvMW, basis:'configured', essentialMW};
+    const store = storageById.get(bs.storageId);
+    const chargeEfficiency = activeEfficiencies.get(store.id)?.chargeEfficiency ?? store.chargeEfficiency;
+    const minChargeMW = bs.minChargeMW ?? bs.budgetMWh / (chargeEfficiency * k16RechargeHours);
+    return {mw:essentialMW + minChargeMW, basis:'computed', essentialMW, minChargeMW};
+  }
+  // V1.5：并网态逐区间核对交换有功；相邻同向越限区间合并为一个时段，只在时段开始时留痕。
+  function checkPccExchange(interval) {
+    const tolerance = config.balanceToleranceMW ?? 1e-8;
+    for (const [direction, mw, limitMW] of [['import', Math.max(0, interval.gridMW), pccLimits.maxImportMW],
+      ['export', Math.max(0, -interval.gridMW), pccLimits.maxExportMW]]) {
+      if (mw <= limitMW + tolerance) continue;
+      const excessMW = mw - limitMW, last = pccEpisodes.at(-1);
+      if (last?.direction === direction && Math.abs(last.endMin - interval.startMin) < eps) {
+        last.endMin = interval.endMin;
+        last.maxExcessMW = Math.max(last.maxExcessMW, excessMW);
+        last.excessMWh += excessMW * interval.durationHours;
+      } else {
+        pccEpisodes.push({direction, startMin:interval.startMin, endMin:interval.endMin, limitMW,
+          maxExcessMW:excessMW, excessMWh:excessMW * interval.durationHours});
+        finding(direction === 'import' ? 'PCC_IMPORT_LIMIT_EXCEEDED' : 'PCC_EXPORT_LIMIT_EXCEEDED',
+          {gridMW:interval.gridMW, limitMW, excessMW});
+      }
+    }
+  }
+  // V1.3 瞬时样本：已武装门闩在阈值处或以下，且 SOC 最低的参考储能须交流放电时，同刻另判一次。
+  // 入孤网时已低于阈值、参考组成员变化等情形不存在“从上方穿越”，只能在区间开始前判定。
+  function instantSocSample(flows) {
+    if (model.state !== 'I') return null;
+    const group = activeStores(), level = soc(group);
+    if (level === null) return null;
+    const {bsArmed, shedArmed} = model.context;
+    if (!((policy.bs !== null && bsArmed && level <= policy.bs) || (shedArmed && level <= policy.shed))) return null;
+    const ac = id => flows.storage.find(row => row.id === id)?.acMW ?? 0;
+    const lowest = group.filter(s => roundSoc(ledger.energy(s.id) / s.baseMWh) === level);
+    const netAC = group.reduce((sum, s) => sum + ac(s.id), 0);
+    return netAC > 0 && lowest.some(s => ac(s.id) > 0) ? {socPrev:level, socNow:level, netDischarge:true, instant:true} : null;
+  }
+  // V1.7：孤网中平衡储能已在有效放电下限（获准放宽后为 minMWh，否则为 SOC_bs 或 minMWh），本区间仍须放电。
+  function exhaustedBalance(flows) {
+    if (flows.mode !== 'I' || supply.balanceBy == null || supply.balanceBy === 'grid') return null;
+    const row = flows.storage.find(s => s.id === supply.balanceBy);
+    if (!row || !(row.acMW > 0)) return null;
+    // 与账本一致：按当前放电速率到下限不足 eps 分钟，即视为已到下限（账本会在本时刻报 ENERGY_BOUNDARY）。
+    const {dischargeEfficiency} = storageEfficiencies(row,storageById.get(row.id));
+    const drop = row.acMW/dischargeEfficiency + row.dcAuxMW;
+    if (60*(ledger.energy(row.id)-row.dischargeFloorMWh)/drop > eps) return null;
+    return {storageId:row.id,energyMWh:ledger.energy(row.id),floorMWh:row.dischargeFloorMWh,requiredMW:row.acMW,
+      floorBasis:row.dischargeFloorMWh > storageById.get(row.id).minMWh ? 'SOC_bs' : 'minMWh',
+      reserveRelease:reserveRelease()};
+  }
+  // V1.8：储能停止交流输出后，在线机组须承担的出力为其当前出力加该储能原放电功率。
+  // 可达出力取 unitRanges 的 maxMW；任一在线机组缺可达范围即判定未知。
+  function unitTakeover(flows, exhausted) {
+    const onlineUnits = [...layers.units.keys()].filter(id => layers.online(id)).sort((a,b) => a.localeCompare(b,'en'));
+    const outputMW = Object.fromEntries(onlineUnits.map(id => [id, flows.unitMW[id] ?? 0]));
+    const requiredMW = onlineUnits.reduce((sum,id) => sum + outputMW[id], exhausted.requiredMW);
+    const detail = {onlineUnits,requiredMW,reserveRatio:takeoverPolicy.reserveRatio};
+    if (!takeoverPolicy.enabled) return {status:'disabled',detail};
+    const missingUnitRanges = onlineUnits.filter(id => !unitRanges[id]);
+    if (missingUnitRanges.length) return {status:'unknown',detail:{...detail,missingUnitRanges}};
+    const capacityMW = onlineUnits.reduce((sum,id) => sum + unitRanges[id].maxMW, 0);
+    if (capacityMW + eps < requiredMW * (1 + takeoverPolicy.reserveRatio)) {
+      return {status:'insufficient',detail:{...detail,capacityMW}};
+    }
+    // 参考机组：已是机组参考时沿用，否则取可达出力最大者（相同时按编号）。此后由参考机组平衡。
+    const reference = layers.reference.kind === 'genset' ? layers.reference.id :
+      onlineUnits.reduce((best,id) => unitRanges[id].maxMW > unitRanges[best].maxMW ? id : best);
+    const unitMW = shareUnitChange({...flows.unitMW,...outputMW}, exhausted.requiredMW, reference);
+    return {status:'takeover',reference,unitMW,detail:{...detail,capacityMW,reference,unitMW}};
+  }
+  // V1.8：机组出力变化先由参考机组承担，再按可调余量从大到小分给其他有可达范围的在线机组，
+  // 各机组不越出本断面可达范围；仍有余量时计入参考机组，由可达范围核对报出。
+  function shareUnitChange(unitMW, deltaMW, reference) {
+    const result = {...unitMW};
+    const sign = Math.sign(deltaMW);
+    const room = id => !unitRanges[id] ? (id === reference ? Infinity : 0) :
+      Math.max(0, sign >= 0 ? unitRanges[id].maxMW - (result[id] ?? 0) : (result[id] ?? 0) - unitRanges[id].minMW);
+    const others = [...layers.units.keys()].filter(id => id !== reference && layers.online(id) && unitRanges[id])
+      .sort((a,b) => room(b) - room(a) || a.localeCompare(b,'en'));
+    let remaining = Math.abs(deltaMW);
+    for (const id of [reference, ...others]) {
+      const take = Math.min(remaining, room(id));
+      if (take > 0) result[id] = (result[id] ?? 0) + sign * take;
+      remaining -= take;
+    }
+    if (remaining > 0) result[reference] = (result[reference] ?? 0) + sign * remaining;
+    return result;
   }
   const snap = (kind, fields = {}) => ledger.snapshot({
     timeMin:now, kind, mode:layers.mode, sourceMode:layers.F, islandId, eventId:parent,
@@ -337,21 +603,24 @@ function runScenario(input, options = {}) {
       check(stores.some(s=>s.id === id), '未知直流辅电设备 ' + id);
     const slack = ensSlackMode && state.mode==='I' ? supply.ensSlackMW : undefined;
     const loads = state.loads.map(g => loadInjection(g,demand,slack?.[g.id]));
-    const units = dead ? {} : supply.unitMW ?? {};
+    let units = dead ? {} : {...supply.unitMW};
     let dieselMW = 0;
     for (const [id, p] of Object.entries(units)) {
       finite(p,id,0);
       check(layers.units.has(id) && (!p || layers.online(id) && !layers.masked(id)), '机组无实际带载反馈 ' + id);
       dieselMW += p;
     }
-    if (!dead) for (const [id,range] of Object.entries(unitRanges)) {
-      if (!layers.online(id) || layers.masked(id)) continue;
-      const mw = units[id] ?? 0;
-      if (mw < range.minMW - eps || mw > range.maxMW + eps) {
-        throw Object.assign(Error('柴发实发超出本断面可达范围 ' + id),
-          {code:'UNIT_REACHABLE_RANGE_EXCEEDED',detail:{id,mw,...range}});
+    // 可达范围在平衡之后核对，以覆盖 V1.8 由参考机组承担平衡的情形。
+    const checkUnitRanges = () => {
+      if (!dead) for (const [id,range] of Object.entries(unitRanges)) {
+        if (!layers.online(id) || layers.masked(id)) continue;
+        const mw = units[id] ?? 0;
+        if (mw < range.minMW - eps || mw > range.maxMW + eps) {
+          throw Object.assign(Error('柴发实发超出本断面可达范围 ' + id),
+            {code:'UNIT_REACHABLE_RANGE_EXCEEDED',detail:{id,mw,...range}});
+        }
       }
-    }
+    };
     let gridMW = dead ? 0 : finite(supply.gridMW ?? 0,'公网');
     let pvMW = dead ? 0 : finite(supply.pvMW ?? 0,'光伏',0);
     let windMW = 0, hydroMW = 0;
@@ -397,20 +666,46 @@ function runScenario(input, options = {}) {
       }
       return {id:s.id, acMW:dead ? 0 : finite(supply.storageMW?.[s.id] ?? 0,s.id),
         dcAuxRequestedMW:requested,dcAuxMW:cutoffReached ? 0 : requested,
-        dischargeFloorMWh: state.mode === 'I' && reserveRelease() !== true && policy.bs !== null && policy.ids.includes(s.id)
-          ? policy.bs * s.baseMWh : s.minMWh,
+        // V1.5：并网态同样保留黑启动预留（GB/T 47850-2026 第 4.3 条）；孤网态已获储备放宽时按 minMWh。
+        dischargeFloorMWh: policy.bs !== null && policy.ids.includes(s.id) &&
+          (state.mode === 'G' || state.mode === 'I' && reserveRelease() !== true) ? policy.bs * s.baseMWh : s.minMWh,
         ...activeEfficiencies.get(s.id)};
     });
+    // 并网态到预留下限后停止计划放电，差额按 balanceBy 由公网平衡；不由公网平衡时在账本处停算。
+    if (state.mode === 'G') for (const row of storage) {
+      const device = storageById.get(row.id);
+      if (row.acMW > 0 && row.dischargeFloorMWh > device.minMWh &&
+          ledger.energy(row.id) <= row.dischargeFloorMWh * (1 + 1e-12)) {
+        const previous = ledger.intervals.at(-1)?.storage.find(flow => flow.id === row.id);
+        if (!(previous?.reserveHeldMW > 0)) {
+          finding('BLACKSTART_RESERVE_HELD',{storageId:row.id,heldMW:row.acMW,floorMWh:row.dischargeFloorMWh,
+            balancedBy:supply.balanceBy ?? null});
+        }
+        row.reserveHeldMW = row.acMW;
+        row.acMW = 0;
+      }
+    }
     const residual = loads.reduce((sum,g)=>sum+g.servedMW,acAuxMW+lossMW) - gridMW - pvMW - windMW - hydroMW - dieselMW -
       storage.reduce((sum,s)=>sum+s.acMW,0);
     if (!dead && supply.balanceBy != null) {
       if (supply.balanceBy === 'grid') gridMW += residual;
-      else {
+      else if (layers.units.has(supply.balanceBy)) {
+        // V1.8：孤网中由参考机组承担平衡（如储能耗尽后的自动接管），出力仍受本断面可达范围约束。
+        const id = supply.balanceBy;
+        check(state.mode === 'I' && state.reference.kind === 'genset' && state.reference.id === id,
+          '平衡机组须为孤网的参考机组 ' + id);
+        units = shareUnitChange(units, residual, id);
+        for (const [unitId, mw] of Object.entries(units)) {
+          check(mw >= -eps, '平衡后机组出力为负，须削减新能源或改由储能吸收 ' + unitId);
+        }
+        dieselMW += residual;
+      } else {
         const s = storage.find(s => s.id === supply.balanceBy);
         check(s, '缺少平衡储能 ' + supply.balanceBy);
         s.acMW += residual;
       }
     }
+    checkUnitRanges();
     for (const s of storage) {
       if (s.acMW) check(layers.validEss(s.id),'储能交流出力缺有效在线反馈 ' + s.id);
       const limit = stores.find(row => row.id === s.id);
@@ -430,7 +725,7 @@ function runScenario(input, options = {}) {
     const eligiblePV = renewableAvailableMW === undefined ? recovery.pvAvailableMW :
       pvResourceMW({renewableAvailableMW},renewableKinds,id =>
         layers.masked(id) || layers.sources.get(id)?.needsOnlineFeedback);
-    if (!bs || layers.mode !== 'D' || !(eligiblePV >= bs.requiredPvMW)) pvSince = null;
+    if (!bs || layers.mode !== 'D' || !(eligiblePV >= k16Threshold().mw)) pvSince = null;
     else if (pvSince === null) pvSince = now;
   }
   function updateReserveEvidence(f, lostCandidates) {
@@ -514,6 +809,9 @@ function runScenario(input, options = {}) {
     const f = frame?.facts ?? {};
     const before = summary();
     const hadNetwork = network != null;
+    // K05 T_stab：记录帧前 PCC 位置与退出状态，用于识别本帧本侧合闸和外侧恢复可用的起算时刻。
+    const pccClosedAtStart = pccClosed(), pccMaskedAtStart = pccId !== undefined && layers.masked(pccId);
+    if (f.gridAvailable !== undefined) check(typeof f.gridAvailable === 'boolean', 'facts.gridAvailable 须为布尔值');
     if (frame) snap('S_PRE');
     if (frame?.network !== undefined) network = frame.network;
     if (frame?.powerFlowResult !== undefined) {
@@ -545,10 +843,9 @@ function runScenario(input, options = {}) {
         frame = {...frame,bsFeedback:{...frame.bsFeedback,powerflow}};
       }
     }
-    if (frame?.recovery) {
-      if (frame.recovery.pvAvailableMW !== undefined) finite(frame.recovery.pvAvailableMW,'可用光伏功率',0);
-      Object.assign(recovery,frame.recovery);
-    }
+    if (frame?.recovery) applyRecovery(frame.recovery);
+    // 恢复类事实只在 D 中使用，进入 D 时整体替换，因此只在 D 中核对时效。
+    if (model.state === 'D') expireRecovery();
     // The incoming interval already closed at this time. Record S_PRE first,
     // then apply settings before the same-time load action guards run.
     if (hasScheduledChange(frame)) applyScheduledSettings(frame);
@@ -557,7 +854,8 @@ function runScenario(input, options = {}) {
       check(model.context.socSampleValid, model.context.socIssue);
     }
     const actions = frame?.actions ?? [];
-    const rank = id => id === 'X04' ? 0 : ['X01','U10','U08'].includes(id) ? 1 :
+    // P1：同刻修复／复归先于新故障处理，使新故障保留。U09 排在 X04 之后，以便同帧先解除掩码再复归。
+    const rank = id => id === 'X04' ? 0 : id === 'U09' ? 0.5 : ['X01','U10','U08'].includes(id) ? 1 :
       id.startsWith('X') || (id.startsWith('U') && !['U01','U05'].includes(id)) || id === 'F08' ? 2 : 3;
     const sorted = [...actions].sort((a,b)=>rank(a.rule)-rank(b.rule) ||
       (rank(a.rule) !== 3 ? (a.id ?? '').localeCompare(b.id ?? '') || a.rule.localeCompare(b.rule) : 0));
@@ -589,6 +887,16 @@ function runScenario(input, options = {}) {
     for (const a of sorted.filter(a => rank(a.rule) === 2)) {
       const res = applyLayer(a);
       if (a.rule === 'U06' && res.status === 'committed') lostReserveCandidates.add(a.id);
+    }
+    if (pccId !== undefined) {
+      if (layers.masked(pccId) || f.gridLost === true) gridAvailability = {status:'unavailable'};
+      else if (gridAvailability.status !== 'available' && (pccMaskedAtStart || f.gridAvailable === true))
+        gridAvailability = {status:'available',sinceMin:now};
+    }
+    // K11 含“合格黑启动源”。黑启动储能处于故障／检修退出时，先前或同帧上报的许可均无效，修复后须重新上报。
+    if (bs && model.state === 'D' && layers.masked(bs.storageId) && recovery.k11Other === true) {
+      overrideRecovery('k11Other',false);
+      finding('BLACKSTART_PERMIT_INVALIDATED',{storageId:bs.storageId,outages:[...layers.masks.get(bs.storageId)].sort()});
     }
     if (pvAvailability) {
       const present = onlinePv();
@@ -637,6 +945,19 @@ function runScenario(input, options = {}) {
     }
     const islandMode = model.state;
     const ready = {};
+    if (islandMode === 'G' && f.plannedIslandComplete === true && f.gridLost !== true && f.plannedIslandDenied !== true) {
+      // V1.3 方案 A：K15 含 SOC≥SOC_isl；启用黑启动预留时 SOC_isl 须高于 SOC_bs 加桥接能量。
+      const islandSoc = soc(activeStores());
+      if (policy.isl == null) {
+        if (policy.bs !== null) throw unresolved('SOC_ISL_REQUIRED','启用黑启动预留的项目须配置 soc.isl 才能核对计划离网',
+          {socBs:policy.bs});
+      } else if (islandSoc === null) {
+        throw unresolved('PLAN_ISLAND_SOC_UNKNOWN','计划离网时参考储能组 SOC 不可得',{socIsl:policy.isl});
+      } else if (islandSoc < policy.isl) {
+        throw unresolved('PLAN_ISLAND_SOC_INSUFFICIENT','计划离网时参考储能组最小 SOC 低于 SOC_isl',
+          {soc:islandSoc,socIsl:policy.isl,socBs:policy.bs});
+      }
+    }
     if (islandMode === 'G' && f.plannedIslandDenied === true) {
       if (f.plannedIslandComplete === true && f.gridLost !== true) {
         throw Object.assign(Error('同帧计划离网既被拒绝又已完成'), {code:'PLAN_EVIDENCE_CONFLICT'});
@@ -667,7 +988,10 @@ function runScenario(input, options = {}) {
         }
         transfer = result.feasible;
       }
-      check(typeof transfer === 'boolean','GRID_LOSS_TRANSFER_UNRESOLVED');
+      if (typeof transfer !== 'boolean') {
+        throw unresolved('GRID_LOSS_TRANSFER_UNRESOLVED','失网后能否即时保供未知，缺 fastTransfer 或 transferEvidence',
+          {fastTransfer:f.fastTransfer ?? null,transferEvidence:frame.transferEvidence !== undefined});
+      }
       ready.M01 = transfer;
       ready.M03 = !transfer;
     }
@@ -677,10 +1001,28 @@ function runScenario(input, options = {}) {
     ready.M06 = f.deadBusGridComplete ?? recovery.deadBusGridComplete;
     ready.M10 = f.abortAndGridComplete;
     if (bs && islandMode === 'D') {
+      // V1.5：运行人员复位后，清除本次停电内的黑启动尝试计数与重试间隔。
+      if (recovery.blackstartRetryReset === true) {
+        finding('BLACKSTART_RETRY_RESET',{attempts:bsAttempts,lastFailureMin:lastBsFailureMin});
+        bsAttempts = 0;
+        lastBsFailureMin = null;
+        overrideRecovery('blackstartRetryReset',false);
+      }
       pvWindow();
       const s = stores.find(row=>row.id === bs.storageId);
       const energyOK = ledger.energy(s.id)-s.minMWh + eps >= bs.budgetMWh;
-      ready.M07 = recovery.k11Other === true && energyOK;
+      // V1.5：M09 的“经有时间间隔的重试许可”——失败后须满足最小间隔，且同一次停电内尝试次数不超过上限。
+      const retryDueMin = lastBsFailureMin === null ? null : lastBsFailureMin + retryPolicy.minIntervalMin;
+      const retryOK = (retryDueMin === null || now + eps >= retryDueMin) && bsAttempts < retryPolicy.maxAttempts;
+      // 故障或检修退出中的储能不是合格黑启动源，即使先前上报的 K11 仍为 true。
+      ready.M07 = recovery.k11Other === true && energyOK && !layers.masked(s.id) && retryOK;
+      if (model.context.controlledShutdown) {
+        const threshold = k16Threshold();
+        if (threshold.basis === 'configured' && threshold.mw + eps < threshold.essentialMW &&
+            !findingsSinceD('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD').length) {
+          finding('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD',{requiredPvMW:threshold.mw,essentialMW:threshold.essentialMW});
+        }
+      }
       if (recovery.k11Other && !energyOK && !findings.some(x => x.code === 'BLACKSTART_RESERVE_INSUFFICIENT'))
         finding('BLACKSTART_RESERVE_INSUFFICIENT',{availableMWh:ledger.energy(s.id)-s.minMWh,budgetMWh:bs.budgetMWh});
     }
@@ -692,6 +1034,7 @@ function runScenario(input, options = {}) {
       steps.push({timeMin:now,...bsStatus});
       Object.assign(ready, bsStatus.ready);
       if (bsStatus.bsStepQuality === 'unresolved') finding(bsStatus.reason,bsStatus.stepId);
+      if (bsStatus.notice) finding(bsStatus.notice,{stepId:bsStatus.stepId,feedbackStepId:frame?.bsFeedback?.stepId ?? null});
       if (frame?.service?.length) {
         check(previous.stepId === frame.bsFeedback?.stepId && ['WAIT','EXECUTE'].includes(previous.phase) &&
           frame.bsFeedback.actionComplete === true && (bsStatus.completedStepId === previous.stepId ||
@@ -711,25 +1054,44 @@ function runScenario(input, options = {}) {
       throw unresolved('RESERVE_RELEASE_UNRESOLVED','独立柴发 K11 储备放宽资格待核',
         {...reserveEvidence,required:['reserveRelease','independentDieselK11']});
     }
-    if (bsEdge && !m05 && ready.M04 !== true && released === false) {
-      check(f03Ready === false || canTransfer || layers.F === 'IG','GENSET_TRANSFER_UNRESOLVED');
+    if (bsEdge && !m05 && ready.M04 !== true && released === false &&
+        !(f03Ready === false || canTransfer || layers.F === 'IG')) {
+      throw unresolved('GENSET_TRANSFER_UNRESOLVED','储备边沿处在线柴发能否按 F03 连续接管未知',
+        {f03Ready:f03Ready ?? null,onlineGensets:[...layers.units.keys()].filter(id => layers.online(id))});
     }
     ready.M11 = Boolean(bsEdge);
     const guard = {ready, socSeq:seq, f03Ready, reserveRelease:released, k16,
       gridRestorePriority:f.gridRestorePriority ?? recovery.gridRestorePriority,
       abortBlackstartAllowed:config.allowAbortBlackstart === true,bsStepQuality:bsStatus?.bsStepQuality};
+    if (islandMode === 'B' && ready.M09 === true && ready.M10 === true &&
+        !(model.context.projectType === 'grid_tied' && config.allowAbortBlackstart === true)) {
+      // V1.3 中可提交的 M10 优先于 M09。项目不允许中止时 M10 不能提交，转入 D 会把带电母线记为失电。
+      throw unresolved('BLACKSTART_EXIT_CONFLICT','同一帧既确认黑启动失败又确认已由公网复电，请按实际先后拆分事件',
+        {stepId:bsStatus?.stepId ?? null,reason:bsStatus?.reason ?? null});
+    }
+    let dispatchPermit = null;
     model.send('fsm.evaluate',guard,target => {
-      if (target === 'G') checkGrid(frame?.reference);
+      if (target === 'G') {
+        checkGrid(frame?.reference);
+        checkGridStable(pccClosedAtStart);
+      }
       if (target === 'I') checkIslandPcc(islandMode === 'G' && f.gridLost !== true && ready.M02 === true);
+      if (target === 'B') checkIslandPcc(false,'B');
+      // G→I 中 M01 在 SCXML 中先于 M02；只有计划离网（M02）与各条转并网路径需要调度许可。
+      const permitRule = target === 'G' ? {I:'M04',D:'M06',B:'M10'}[islandMode] :
+        target === 'I' && islandMode === 'G' && ready.M01 !== true ? 'M02' : null;
+      if (permitRule) dispatchPermit = checkDispatchPermit(permitRule, f);
       layers.setMode(target,frame?.reference);
     });
     const modeChanged = islandMode !== model.state;
     if (modeChanged) {
       const transition = model.context.lastTransition;
+      if (dispatchPermit) usedDispatchPermits.push(dispatchPermit.id);
       record(transition,before,summary(),{status:'committed',guards:guard,
+        ...(dispatchPermit ? {dispatchPermit} : {}),
         ...(transition === 'M11' ? {reasonCodes:['CONTROLLED_SHUTDOWN']} : {})});
       if (model.state === 'B') {
-        sequence = new BlackstartSequence(bs.steps,now*60);
+        sequence = new BlackstartSequence(bs.steps,now*60,blackstartOptions());
         bsStatus = sequence.result();
       } else { sequence = null; bsStatus = null; }
       if (model.state !== 'I') {
@@ -737,11 +1099,50 @@ function runScenario(input, options = {}) {
         reserveEvidence = initialReserveEvidence();
       }
       if (model.state === 'D') {
-        recovery = {...frame?.recovery};
+        applyRecovery(frame?.recovery,true);
         // 每次黑启动失败后都需重报重试许可。
-        if (islandMode === 'B') recovery = {...recovery,k11Other:false};
+        if (islandMode === 'B') overrideRecovery('k11Other',false);
+      }
+      // V1.5：黑启动尝试计数按“同一次停电”统计；由 G/I 新失电或恢复带电时清零。
+      if (model.state === 'B') bsAttempts++;
+      if (model.state === 'D' && islandMode === 'B') lastBsFailureMin = now;
+      if (model.state === 'D' && ['G','I'].includes(islandMode) || ['G','I'].includes(model.state) && ['D','B'].includes(islandMode)) {
+        bsAttempts = 0;
+        lastBsFailureMin = null;
+      }
+      // V1.5：GB/T 33589-2026 第 10.3.2 条，转离网前宜先将交换有功降至最大交换功率的 5% 以内（“宜”，只留痕）。
+      const lastInterval = ledger.intervals.at(-1);
+      if (transition === 'M02' && pccLimits && lastInterval?.mode === 'G') {
+        const limitMW = pccLimits.islandPreadjustRatio * Math.max(pccLimits.maxExportMW, pccLimits.maxImportMW);
+        if (Math.abs(lastInterval.gridMW) > limitMW + (config.balanceToleranceMW ?? 1e-8)) {
+          finding('PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED',{gridMW:lastInterval.gridMW,limitMW,
+            ratio:pccLimits.islandPreadjustRatio});
+        }
       }
       pvWindow();
+    }
+    // M07 on_fail：保持 D 时记录原因。仅在宿主已上报 K11、本次仍未进入 B 且原因变化时留痕。
+    if (bs && islandMode === 'D' && model.state === 'D' && recovery.k11Other === true) {
+      const s = storageById.get(bs.storageId);
+      const gridRestorePriority = f.gridRestorePriority ?? recovery.gridRestorePriority;
+      const retryDueMin = lastBsFailureMin === null ? null : lastBsFailureMin + retryPolicy.minIntervalMin;
+      const reason = ledger.energy(s.id)-s.minMWh + eps < bs.budgetMWh ? 'BLACKSTART_RESERVE_INSUFFICIENT' :
+        bsAttempts >= retryPolicy.maxAttempts ? 'RETRY_LIMIT_REACHED' :
+        retryDueMin !== null && now + eps < retryDueMin ? 'RETRY_INTERVAL_PENDING' :
+        model.context.projectType === 'grid_tied' && !(ready.M06 === false && gridRestorePriority === false) ? 'GRID_RESTORE_PRIORITY' :
+        model.context.controlledShutdown && !k16 ? 'K16_WINDOW_PENDING' : null;
+      const last = findingsSinceD('BLACKSTART_WAITING').at(-1);
+      if (reason && last?.detail.reason !== reason) {
+        const threshold = reason === 'K16_WINDOW_PENDING' ? k16Threshold() : null;
+        finding('BLACKSTART_WAITING',{reason,
+          ...(reason === 'RETRY_LIMIT_REACHED' ? {attempts:bsAttempts,maxAttempts:retryPolicy.maxAttempts,
+            required:'recovery.blackstartRetryReset'} : {}),
+          ...(reason === 'RETRY_INTERVAL_PENDING' ? {retryDueMin} : {}),
+          ...(reason === 'GRID_RESTORE_PRIORITY' ? {M06:ready.M06 ?? null,gridRestorePriority:gridRestorePriority ?? null} : {}),
+          ...(threshold ? {pvSinceMin:pvSince,windowDueMin:pvSince === null ? null : pvSince+bs.pvStableMin,
+            dieselContinuation:recovery.dieselContinuation ?? null,k16ThresholdMW:threshold.mw,k16Basis:threshold.basis,
+            essentialMW:threshold.essentialMW} : {})});
+      }
     }
     if (!sorted.some(a=>a.rule === 'L04')) applyCapacityCuts();
     for (const a of sorted.filter(a => rank(a.rule) === 3 && a.rule !== 'L04' && !capacityActions.includes(a))) {
@@ -752,10 +1153,15 @@ function runScenario(input, options = {}) {
           applyUnitRanges(unitRanges,[a],null,id=>layers.units.has(id));
       }
     }
-    if (config.autoShedPermitted === true && sample && model.state === 'I' && model.context.shedEdge &&
-        !layers.onlineCount() && !actions.some(a => a.rule === 'L01') &&
-        [...layers.loads.values()].some(g=>g.stage > 0 && g.served)) {
+    const socShedDue = sample && model.state === 'I' && model.context.shedEdge &&
+      !layers.onlineCount() && !actions.some(a => a.rule === 'L01') &&
+      [...layers.loads.values()].some(g=>g.stage > 0 && g.served);
+    if (socShedDue && config.autoShedPermitted === true) {
       applyLayer({rule:'L01',actual:true,approved:true,cause:'soc',token:'soc-shed-'+seq,socSeq:seq});
+    } else if (socShedDue && layers.shedStep !== step()) {
+      // 下穿时刻由能量积分得出，宿主通常无法预先在该时刻放置 L01；未处置的边沿不再复用，须留痕。
+      finding('SOC_SHED_EDGE_UNACTED',{socSeq:seq,soc:sample.socNow,threshold:policy.shed,
+        required:'config.autoShedPermitted 或该时刻的 L01(cause=soc)'});
     }
     let triedPendingStart = false;
     if (pendingGensetStart) {
@@ -769,7 +1175,13 @@ function runScenario(input, options = {}) {
         requestSocStart('soc-start-guard-retry-'+seq);
       }
     }
-    if (!options.suppressSocStart && !triedPendingStart && config.startUnit && sample && sample.socPrev > policy.start && sample.socNow <= policy.start &&
+    // V1.3：由 G 入孤网时 SOC 已在 SOC_start 处或以下，同样按 K13 申请启机，不等待不存在的下穿。
+    const enteredBelowStart = modeChanged && islandMode === 'G' && model.state === 'I' && policy.start != null &&
+      (soc(activeStores()) ?? Infinity) <= policy.start;
+    if (!options.suppressSocStart && !triedPendingStart && config.startUnit && enteredBelowStart &&
+        layers.onlineCount() === 0) {
+      requestSocStart('soc-start-entry-'+seq);
+    } else if (!options.suppressSocStart && !triedPendingStart && config.startUnit && sample && sample.socPrev > policy.start && sample.socNow <= policy.start &&
         layers.mode === 'I' && layers.onlineCount() === 0) {
       requestSocStart('soc-start-'+seq);
     }
@@ -781,7 +1193,13 @@ function runScenario(input, options = {}) {
     if (frame?.supply) supply = structuredClone(frame.supply);
     if (frame?.demandMW) Object.assign(demand,frame.demandMW);
     if (layers.mode === 'I') checkIslandPcc();
+    if (layers.mode === 'B') checkIslandPcc(false,'B');
     if (layers.mode === 'G') checkGrid(layers.reference);
+    // 孤网参考源跳闸或退出后，若本帧既无 F03/F05 接管也无 M05 失电事实，稳态断面无法成立。
+    if (layers.mode === 'I' && !layers.F) {
+      throw unresolved('REFERENCE_SOURCE_LOST','孤网参考源已失效，缺少接管或物理失电结论',
+        {reference:{...layers.reference},required:['F03/F05 实际接管','facts.physicalBlackout']});
+    }
     if (frame || modeChanged) {
       const fields = hasLoadPF ? {loadInjections:[...layers.loads.values()].map(g => loadInjection(g))} : {};
       snap(islandMode === 'B' || model.state === 'B' ? 'S_BS' : 'S_STEADY',fields);
@@ -796,9 +1214,12 @@ function runScenario(input, options = {}) {
     let end = Math.min(endMin,events[cursor]?.timeMin ?? Infinity,selectiveClock?.(now).nextMin ?? (step()+1)*stepMin,
       approvalTimes.find(t=>t > now) ?? Infinity,pendingGensetStart?.timeMin ?? Infinity);
     const windowDue = pvSince === null ? null : pvSince + bs.pvStableMin;
-    for (const due of [windowDue,bsStatus?.nextDue_s == null ? null : bsStatus.nextDue_s/60]) {
+    const retryDue = layers.mode === 'D' && lastBsFailureMin !== null ? lastBsFailureMin + retryPolicy.minIntervalMin : null;
+    for (const due of [windowDue,retryDue,bsStatus?.nextDue_s == null ? null : bsStatus.nextDue_s/60]) {
       if (due != null && due > now+eps) end = Math.min(end,due);
     }
+    // V1.7：以上为自然边界（整步、事件、终点与各计时到期），以下为能量积分得出的解析边界。
+    const natural = end;
     if (layers.mode === 'I') for (const s of activeStores()) {
       const flow = flows.storage.find(row=>row.id === s.id);
       const {chargeEfficiency,dischargeEfficiency} = storageEfficiencies(flow,s);
@@ -822,6 +1243,9 @@ function runScenario(input, options = {}) {
       const minutes = 60*(ledger.energy(storageId)-minMWh)/drop;
       if (drop > 0 && minutes > eps) end = Math.min(end,now+minutes);
     }
+    // V1.7：解析边界与相邻自然边界只差浮点舍入（不足 eps）时取自然边界，
+    // 避免 7.9999999999999964 一类的转换时刻、退化区间和缺供量的数值残差。
+    if (natural - end < eps) end = natural;
     const external = events[cursor]?.timeMin;
     return external !== undefined && Math.abs(end-external) < eps ? external : end;
   }
@@ -840,17 +1264,65 @@ function runScenario(input, options = {}) {
       const frame = events[cursor]?.timeMin === now ? events[cursor++] : null;
       advance(frame);
       if (now >= endMin) break;
-      const flows = injections(), group = activeStores(), prev = soc(group);
+      let flows = injections();
+      const instant = instantSocSample(flows);
+      if (instant) {
+        // V1.3：同一时刻另占新帧号送瞬时样本，使入孤网后的 M11、F03 判定或 SOC 减载在区间积分前完成。
+        seq++;
+        sample = instant;
+        const f03Ready = frame?.facts?.f03Ready;
+        advance({id:'soc-instant@' + now, timeMin:now, ...(f03Ready === undefined ? {} : {facts:{f03Ready}})});
+        flows = injections();
+      }
+      // V1.7：平衡储能到放电下限后停止交流输出（soc_policy.enforcement）。无在线机组可接管即物理失电，
+      // 同一时刻另占新帧号派生 M05 转入 D 继续核账；有在线机组时接管结论未知，停算待宿主给出 F03 或失电事实。
+      // V1.8：有在线机组时按简化 K14 自动判定：可达出力之和足够即 F03 接管并由参考机组平衡，不足即 M05；
+      // 规则关闭或缺可达范围时仍停算。
+      const exhausted = exhaustedBalance(flows);
+      if (exhausted) {
+        const takeover = layers.onlineCount() ? unitTakeover(flows, exhausted) : null;
+        if (takeover && ['disabled','unknown'].includes(takeover.status)) {
+          throw unresolved('STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED','平衡储能已到放电下限，在线机组能否接管未知',
+            {...exhausted,...takeover.detail,takeoverRule:takeover.status === 'disabled' ? 'disabled' : 'enabled',
+              required:[...(takeover.status === 'unknown' ? ['unitRanges'] : []),'F03 实际接管','facts.physicalBlackout']});
+        }
+        if (takeover) takeoverRuleUsed = true;
+        seq++;
+        sample = null;
+        const eventId = 'storage-exhausted@' + now;
+        if (takeover?.status === 'takeover') {
+          const f03 = layers.reference.kind === 'genset' ? [] :
+            [{rule:'F03',id:takeover.reference,token:'storage-exhausted-f03-' + seq,actual:true,approved:true}];
+          advance({id:eventId, timeMin:now, ...(f03.length ? {actions:f03} : {}),
+            supply:{...supply,storageMW:{...supply.storageMW,[exhausted.storageId]:0},unitMW:takeover.unitMW,
+              balanceBy:takeover.reference}});
+          finding('STORAGE_EXHAUSTED_GENSET_TAKEOVER',{...exhausted,...takeover.detail});
+        } else {
+          advance({id:eventId, timeMin:now, facts:{physicalBlackout:true}});
+          finding('STORAGE_EXHAUSTED_BLACKOUT',{...exhausted,
+            reason:takeover ? 'UNIT_CAPACITY_INSUFFICIENT' : 'NO_ONLINE_UNIT',...takeover?.detail});
+        }
+        flows = injections();
+      }
+      const group = activeStores(), prev = soc(group);
       const groupEnergy = () => group.reduce((sum,s)=>sum+ledger.energy(s.id),0);
       const startEnergy = groupEnergy();
       let end = nextTime(flows);
       check(end > now,'同刻事件未收敛');
       try { ledger.append({...flows,startMin:now,endMin:end}, false); }
       catch (err) {
+        // V1.5：并网态预留已到下限、而平衡源仍是该储能时，不能由公网补足，按预留下限停算。
+        if (err.code === 'ENERGY_BOUNDARY' && err.timeMin <= now+eps && flows.mode === 'G' &&
+            flows.storage.find(row => row.id === err.id)?.dischargeFloorMWh === err.limitMWh &&
+            err.limitMWh > storageById.get(err.id).minMWh) {
+          throw unresolved('BLACKSTART_RESERVE_FLOOR','并网态黑启动预留已到下限，平衡源仍为该储能',
+            {storageId:err.id,floorMWh:err.limitMWh,balanceBy:supply.balanceBy ?? null});
+        }
         if (err.code !== 'ENERGY_BOUNDARY' || err.timeMin <= now+eps || err.timeMin >= end) throw err;
         end = err.timeMin;
         ledger.append({...flows,startMin:now,endMin:end}, false);
       }
+      if (pccLimits && flows.mode === 'G') checkPccExchange(ledger.intervals.at(-1));
       const current = soc(group);
       if (checkpoint && checkpointTimes.some(t=>t > now && t < end)) checkpoints.set(now,checkpoint);
       const netAC = flows.storage.reduce((sum,s)=> sum + (group.some(g=>g.id === s.id) ? s.acMW : 0),0);
@@ -868,6 +1340,7 @@ function runScenario(input, options = {}) {
     const last = findings.at(-1);
     if (!(last?.timeMin === now && last.eventId === parent && last.code === code)) finding(code,detail);
   }
+  if (takeoverRuleUsed) recordTakeoverDefaults();
   const violations = findings.filter(row => row.code === 'NETWORK_LIMIT_VIOLATION');
   const networkCompliance = {status:violations.length ? 'violated' : verifiedPowerFlowPoints.length ? 'compliant' : 'unverified',
     scope:'verified_powerflow_points',points:verifiedPowerFlowPoints,violations};
@@ -875,6 +1348,14 @@ function runScenario(input, options = {}) {
     reserveRelease:layers.mode === 'I' ? reserveRelease() : false,
     reserveEvidence:layers.mode === 'I' ? reserveEvidence : lastReserveEvidence ?? reserveEvidence,stop,networkCompliance,unitRanges:{...unitRanges},
     socArmed:{bs:model.context.bsArmed,shed:model.context.shedArmed},transitions,steps,transferChecks,findings,
+    ...(pccLimits ? {pccExchange:{status:pccEpisodes.length ? 'violated' : 'compliant',
+      limits:{maxExportMW:pccLimits.maxExportMW,maxImportMW:pccLimits.maxImportMW,islandPreadjustRatio:pccLimits.islandPreadjustRatio,
+        basis:pccLimits.basis},
+      episodes:pccEpisodes,
+      totals:{violationHours:pccEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0),
+        importExcessMWh:pccEpisodes.filter(e=>e.direction === 'import').reduce((sum,e)=>sum+e.excessMWh,0),
+        exportExcessMWh:pccEpisodes.filter(e=>e.direction === 'export').reduce((sum,e)=>sum+e.excessMWh,0)}}} : {}),
+    ...(parameterDefaults.length ? {parameterDefaults} : {}),
     ...(activeEfficiencies.size ? {storageEfficiencies:Object.fromEntries(activeEfficiencies)} : {}),
     ...(efficiencyChanges.length ? {storageEfficiencyChanges:efficiencyChanges} : {}),
     ...(loadStageChanges.length ? {loadStageChanges} : {}),...ledger.result(!!planning)};

@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.2
+# 单岛状态机模型 V1.8
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -6,16 +6,49 @@
 
 | 主状态 | 物理含义 | 可提交的转换 |
 | --- | --- | --- |
-| G | 并网带电，由有效公网路径提供参考 | M01 失网后即时保供 → I。M02 计划离网且实际分闸 → I。M03 失网且已确认不能即时保供 → D |
-| I | 孤网带电，由本地构网源提供参考 | M04 实际同期合闸并恢复公网参考 → G。M05 已证实物理失电 → D。M11 触及黑启动储备保护并受控停机 → D |
+| G | 并网带电，由有效公网路径提供参考 | M01 失网后即时保供 → I。M02 计划离网且实际分闸 → I，要求 SOC≥SOC_isl。M03 失网且已确认不能即时保供 → D |
+| I | 孤网带电，由本地构网源提供参考 | M04 实际同期合闸并恢复公网参考 → G。M05 已证实物理失电 → D，含平衡储能到放电下限、且无在线机组（V1.7）或在线机组可达出力不足（V1.8）的情形。M11 触及黑启动储备保护并受控停机 → D，含入孤网时已低于 SOC_bs 的同刻停机 |
 | D | 全岛交流失电 | M06 公网已向死母线实际送电 → G。M07 黑启动前提满足并进入步序 → B |
-| B | 正在执行黑启动步序 | M08 末步实际完成且逐步校核通过 → I。M09 明确物理失败 → D。M10 项目允许中止黑启动且已受控恢复公网供电 → G |
+| B | 正在执行黑启动步序 | 出口按 M10 > M09 > M08 仲裁。M10 项目允许中止黑启动且已受控恢复公网供电 → G。M09 明确物理失败或超时 → D。M08 末步实际完成且逐步校核通过 → I |
 
 新建实例从 `UNINITIALIZED` 装载，经 `fsm.init` 接受 G、I 或 D。纯离网项目只接受 I 或 D。初始化需要 `approved: true`，初态或许可有误时进入 `INIT_REJECTED` 并给出 `initError`。两个诊断节点的物理驻留时间均为零。
 
 进入同一目标模式可以有不同原因。M05 与 M11 均到 D，只有 M11 将 `controlledShutdown` 置为真，后续 M07 因此增加 K16 接续电源窗口检查。回放器合并同刻实际反馈后，在 I 中依次判断 M05、M04、M11，每帧至多提交一条主模式转换。并离网项目在 D 中优先核对 M06，排除可执行或在途的公网复电后才可考虑 M07。
 
-[岛级模型原文](../engine/model/TR4_V1_2.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**引擎修订（2026-11）。** B 与 I 一样只能由本地源建压：M07 提交前及 B 驻留期间均核对 PCC 实际分闸，合位即以 `PCC_MODE_MISMATCH`（`detail.mode = "B"`）停算，防止黑启动向公网侧反送电。黑启动储能处于故障或检修退出时，已上报的 K11（`recovery.k11Other`）失效并记 `BLACKSTART_PERMIT_INVALIDATED`，修复后须重新上报。宿主已上报 K11 而 M07 仍未提交时，按原因变化记 `BLACKSTART_WAITING`，原因为 `GRID_RESTORE_PRIORITY`、`K16_WINDOW_PENDING` 或 `BLACKSTART_RESERVE_INSUFFICIENT`。项目不允许中止黑启动，而同一帧既确认黑启动失败（M09）又确认公网已复电（M10）时，以 `BLACKSTART_EXIT_CONFLICT` 停算，须按实际先后拆帧；允许中止时按 V1.3 的出口次序由 M10 提交。孤网参考源跳闸或退出后，本帧既无 F03／F05 接管也无 M05 失电事实时，以 `REFERENCE_SOURCE_LOST` 停算。黑启动步骤校核须在保持到期后回传：到期时尚无校核帧则为 `WAIT_CHECK` 等待；指向本步的校核帧缺项才记未知并停算；指向其他步骤的回传不作本步证据，记 `FEEDBACK_FOR_OTHER_STEP`。修订记录与复现见[引擎修订记录](engine-review.md)。
+
+**V1.3 模型修订（2026-11-30）。** 以下四项改动了 SCXML 或规则表，V1.2 原件保存在 [EMS 历史参考包](../history/ems/算例/运行依赖/)。
+
+- **入孤网即低于预留阈值。** M01、M02 由 G 进入 I 时，两个 SOC 门闩重新武装。若此时参考储能组的 SOC 已在某个阈值处或以下，且 SOC 最低的储能须交流放电，回放器在同一时刻以新帧号发送瞬时样本（`fsm.soc` 带 `instant: true`），SCXML 按一次下穿处理。到 SOC_bs 时，有在线机组则先执行 F03，否则同刻提交 M11；到 SOC_shed 时走 L01 的 SOC 分支。入孤网时 SOC 已低于 SOC_start，则按 K13 同刻申请启机。M08 后两个门闩仍解除武装，按回差复位。
+- **计划离网要求 SOC_isl。** 启用 SOC_bs 的项目须配置 `soc.isl`，且其值高于 SOC_bs，取值宜按 SOC_bs 加桥接能量对应的 SOC 确定。参考组最小 SOC 低于 SOC_isl 时报计划离网完成，以 `PLAN_ISLAND_SOC_INSUFFICIENT` 停算；未配置 `soc.isl` 时以 `SOC_ISL_REQUIRED` 停算。
+- **B 态出口按物理事实优先。** 出口仲裁次序为 M10 > M09 > M08：公网已实际复电时，即使同一帧报告黑启动失败或末步完成，也按 G 记录。项目不允许中止黑启动时，同帧失败与复电仍按冲突停算。
+- **黑启动时限与公网稳定时间。** 每个步骤可选配置 `entry_timeout_s` 和 `check_timeout_s`，黑启动整体可选配置 `maxDurationMin`。入口超时或总时长超限走 M09；校核超时属于证据缺失，以 `UNKNOWN_CHECK_TIMEOUT` 停算。配置 `gridStableMin`（K05 的 T_stab，分钟）后，本侧在本帧合上 PCC 并转 G（M04、M06、M10）时，公网侧须已连续可用满该时长，否则以 `GRID_STABLE_TIME_NOT_MET` 停算；起算时刻未知时以 `GRID_STABLE_TIME_UNKNOWN` 停算。起算时刻取 PCC 退出原因全部解除的时刻，或 `facts.gridAvailable: true` 所在帧的时刻。取值依据见[引擎修订记录](engine-review.md)第 5 节：380 V 接入故障后重启须连续 1 min 合格（GB/T 33589-2026 第 10.1.2 条 b），与 IEC 61727 共同满足的区间为 1～5 min；10(6)～35 kV 接入以调度许可为准，T_stab 只是本地必要条件。
+
+**V1.4 调度逐次许可（2026-11-30）。** 依据 GB/T 33589-2026 第 10.1.1、10.2.1、10.3.1 条，10(6)～35 kV 微电网的计划离网（M02）、离网转并网（M04）、依托外部电网复电（M06）和中止黑启动转并网（M10）须经电力调度机构许可；非计划离网（M01，第 10.3.3 条）不需要。项目配置 `dispatchPermitRequired: true` 后，上述转换的提交帧须给出 `facts.dispatchPermit`，格式为 `{id, rule, grantedAtMin, validUntilMin?}`。引擎核对四项：`rule` 与本次转换一致；许可已在操作时刻前下达；许可未过期；同一 `id` 未被使用过。任一不满足即分别以 `DISPATCH_PERMIT_REQUIRED`、`DISPATCH_PERMIT_SCOPE_MISMATCH`、`DISPATCH_PERMIT_NOT_YET_GRANTED`、`DISPATCH_PERMIT_EXPIRED` 或 `DISPATCH_PERMIT_REUSED` 停算。许可记录写入该次转换的 `dispatchPermit` 字段，并随检查点保存。转换结构不变，规则表的 K05、K15 及各条 refs 已注明标准条款。
+
+**V1.5（2026-11-30）。** 转换结构不变，以下由回放引擎执行。
+
+- **并网态也保留黑启动预留**（GB/T 47850-2026 第 4.3 条）。配置了黑启动的项目必须设置 `soc.bs`。并网态参考组储能的交流放电下限同样为 SOC_bs，到下限后停止计划放电，差额由公网平衡并记 `BLACKSTART_RESERVE_HELD`；平衡源为该储能时以 `BLACKSTART_RESERVE_FLOOR` 停算。
+- **并网点交换功率限值**（GB/T 33589-2026 第 5.1、10.1.4、10.3.2 条）。配置 `config.pcc` 后，最大上网功率默认取新能源装机容量（`renewableInstalledMW`，按交流侧额定功率计，V1.7）的 20%，最大下网功率默认取报装容量（`contractedCapacityMVA`）的 20%。报装容量为视在功率，按 `importPowerFactor`（默认 1.0）折算为有功（V1.6）；两个比例可通过 `maxExportRatio`、`maxImportRatio` 调整，也可直接给出 `maxExportMW`、`maxImportMW`。并网态逐区间核对，越限按同向连续时段汇总到 `result.pccExchange`，只记录、不停算。计划离网前一区间的交换有功超过最大交换功率的 5% 时，记 `PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED`。
+- **K16 门槛。** 给出 `blackstart.requiredPvMW` 时按定值；否则按“必保负荷当前需求 + 最小充电功率”计算。最小充电功率可用 `minChargeMW` 直接给出，未给出时按黑启动能量预算在 `rechargeHours`（典型值 4 h）内充回计算。定值低于必保负荷时记 `K16_THRESHOLD_BELOW_ESSENTIAL_LOAD`。
+- **黑启动重试。** `blackstart.retry` 的典型值为最小间隔 10 min、同一次停电内最多 3 次。间隔未到或次数已满时保持 D，并以 `BLACKSTART_WAITING` 记 `RETRY_INTERVAL_PENDING` 或 `RETRY_LIMIT_REACHED`；`recovery.blackstartRetryReset: true` 表示运行人员复位。
+- **默认值留痕。** 未配置而采用的默认值逐项列入 `result.parameterDefaults`，`basis` 区分 `standard`（标准规定）、`project_default`（项目默认值）和 `typical_assumption`（典型值，属工程假设）。
+- **不支持与预留。** 不支持黑启动后向并网联络线充电（本项目无此需求）；IG 态参考机组跳闸后由储能构网接管预留至扩展阶段，目前以 `REFERENCE_SOURCE_LOST` 停算。
+
+**V1.7（2026-12-01）。** 转换结构不变，以下由回放引擎执行。
+
+- **解析边界吸附。** SOC 下穿等由能量积分得出的时刻，与相邻的整步、事件、终点或计时到期只差浮点舍入（不足 1e-9 min）时，取自然边界。这样不再产生约 1e-15 min 的退化区间和缺供量数值残差。其余解析时刻保留浮点原值（如 24.999999999999993），展示时宜舍入。
+- **储能到放电下限后的出口。** 孤网中平衡储能（`supply.balanceBy`）已到有效放电下限、仍须放电时，储能停止交流输出。无在线机组即物理失电：回放器在同一时刻以新帧号（`storage-exhausted@<分钟>`）派生 `physicalBlackout` 并提交 M05，记 `STORAGE_EXHAUSTED_BLACKOUT`，随后在 D 中继续核账。有在线机组时接管结论未知，以 `STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED` 停算。储备放宽后降到 `minMWh`，以及未启用预留保护的并离网项目降到 `minMWh`，都按此处理；此前两者都以 `ENERGY_BOUNDARY` 停算。
+- **恢复类事实的有效期。** `frame.recovery` 可带 `validUntilMin`，适用于同帧上报的各项，如 `k11Other`、`gridRestorePriority`、`deadBusGridComplete`、`dieselContinuation`、`pvAvailableMW`。在 D 中超过该时刻后，这些事实视为未上报并记 `RECOVERY_FACT_EXPIRED`，须重新上报；`validUntilMin` 时刻本身仍有效。不带时沿用原规则：长期有效，直至被新值覆盖或再次进入 D。
+- **新能源装机容量口径。** `pcc.renewableInstalledMW` 按供电协议或接入批复中的交流侧额定功率（MW）计，不用光伏直流侧峰值功率（MWp）。
+
+**V1.8（2026-12-01）。** 转换结构不变，以下由回放引擎执行。
+
+- **储能耗尽时的机组接管。** 孤网中平衡储能到有效放电下限、仍须放电且有在线机组时，按简化的 K14 判定。所需出力为在线机组当前出力加该储能原放电功率，可达出力为在线机组本断面可达范围（`unitRanges` 的 `maxMW`）之和。可达出力不小于所需出力乘以 `1 + gensetTakeover.reserveRatio`（默认 0）时，在同一时刻派生 F03：参考机组取可达出力最大者，储能交流出力置 0，记 `STORAGE_EXHAUSTED_GENSET_TAKEOVER`。可达出力不足时派生 M05。任一在线机组缺可达范围，或 `gensetTakeover.enabled` 为 `false` 时，仍以 `STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED` 停算。该判定只核稳态容量，不核突加负荷时的频率、电压瞬态。
+- **机组平衡。** 孤网中 `supply.balanceBy` 可为参考机组。功率变化先由参考机组承担，再按可调余量从大到小分给其他有可达范围的在线机组，各机组均不越出可达范围。
+- **扩展阶段。** 柴发黑启动（D 态由柴发自启动建压、逐步带载后进入 I）与 F04 一并列入扩展阶段，计划见[引擎修订记录](engine-review.md)第 8.1 节。
+
+[岛级模型原文](../engine/model/TR4_V1_8.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -27,7 +60,7 @@
 | F 在线源组合及参考源 | F01～F08 | G0、GG 分别为并网无／有在线柴发。IE 为储能参考、无在线柴发，IEG 为储能参考且有在线柴发，IG 为柴发参考。BS、NONE 分别对应 B、D |
 | U 单台机组 | U01～U10 | 启动依次经过 OFF、STARTING、WARMING、READY、ONLINE。卸载、冷却、闭锁由后续规则处理 |
 | X 元件与开关 | X01～X06 | 记录故障隔离、转供、倒闸和修复。按实际位置及仍生效的退出原因重建拓扑 |
-| L 负荷组与减载级别 | L01～L04 | 按容量或 SOC 条件触发减载，恢复需满足分组许可及保持时间。当前减载级别为 L0～L3 |
+| L 负荷组与减载级别 | L01～L04 | 按容量或 SOC 条件触发减载，恢复需满足分组许可及保持时间。当前减载级别为 L0～L3。L04 在无剩余在供可切组时受理，不要求项目配满三级 |
 
 例如，储能正在给孤网提供参考时，柴发收到启动许可仅触发 U01。待其实际合闸且具备带载能力，U04 才将机组置为 ONLINE，F01 随后把 IE 更新为 IEG。此时主模式仍为 I，因而仅统计 M 转换会漏掉这次接管过程中的设备动作。
 
@@ -44,10 +77,11 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.3～V1.8 可选参数 | `config.soc.isl`（0～1）、`config.gridStableMin`（分钟）、`config.blackstart.maxDurationMin`（分钟）、`steps[].entry_timeout_s` 与 `steps[].check_timeout_s`（秒）、`facts.gridAvailable`（布尔）、`config.dispatchPermitRequired`（布尔）与 `facts.dispatchPermit`、`config.pcc`、`blackstart.retry`、`blackstart.minChargeMW` 与 `rechargeHours`、`recovery.blackstartRetryReset`、`recovery.validUntilMin`（分钟）、`config.gensetTakeover`（`enabled`、`reserveRatio`） | 依次对应计划离网 SOC 门槛、K05 的 T_stab、黑启动总时长上限、步骤入口与校核时限、无 PCC 退出记录时的公网恢复可用时刻，调度逐次许可、并网点交换功率限值、黑启动重试与 K16 门槛，以及恢复类事实的有效期、储能耗尽时的机组自动接管。未配置时采用的默认值列入 `result.parameterDefaults`。配置黑启动的项目必须设置 `soc.bs`，启用 SOC_bs 的项目做计划离网时必须配置 `soc.isl`，10(6)～35 kV 并网的项目应开启 `dispatchPermitRequired` |
 
 同一时刻的反馈放入一帧，时刻取自起点后的相对分钟。相同事件 ID 和内容可重传，同一 ID 有冲突或同刻拆成多帧会被拒绝。回放器完成区间积分、设备反馈和守卫判定后，向 SCXML 提交 `fsm.soc` 与 `fsm.evaluate` 等内部事件。规则表的 `dispatch_phases` 记录 P0～P6 的同刻执行顺序。
 
-**SOC 门槛。** 孤网净放电且同一受控储能集合的 SOC 从阈值上方降到阈值或以下时，模型记录一次下穿。减载阈值为 `config.soc.shed`，黑启动储备阈值为 `config.soc.bs`。达到对应阈值加 `delta` 后可再次触发。M11 要求本帧序号一致、储备下穿有效，并已确认在线柴发无法连续接管且储备放宽不成立。纯离网须启用储备保护，并离网项目可将 `bs` 配置为 `null`。
+**SOC 门槛。** 孤网净放电且同一受控储能集合的 SOC 从阈值上方降到阈值或以下时，模型记录一次下穿。减载阈值为 `config.soc.shed`，黑启动储备阈值为 `config.soc.bs`。达到对应阈值加 `delta` 后可再次触发。M11 要求本帧序号一致、储备下穿有效，并已确认在线柴发无法连续接管且储备放宽不成立。纯离网须启用储备保护，并离网项目可将 `bs` 配置为 `null`。下穿时刻由能量积分得出，宿主通常无法预先在该时刻放置 L01：未设 `config.autoShedPermitted` 时，尚有在供可切组却未处置的 SOC_shed 边沿记 `SOC_SHED_EDGE_UNACTED`。储备边沿处在线柴发能否接管未知时以 `GENSET_TRANSFER_UNRESOLVED` 停算。
 
 [可运行的合成场景](../examples/) · [场景回放与能量边界处理](../engine/core/state_machine.cjs)
 
@@ -55,7 +89,7 @@
 
 | 字段 | 核对内容 |
 | --- | --- |
-| `status`、`throughMin`、`stop` | 已完成时为 `completed`。推演中途留下未决条件时，`unresolved` 配合 `throughMin` 给出已核截止时间，`stop.code` 与 `stop.detail` 给出原因。非法初始化可直接抛错 |
+| `status`、`throughMin`、`stop` | 已完成时为 `completed`。推演中途留下未决条件时，`unresolved` 配合 `throughMin` 给出已核截止时间，`stop.code` 与 `stop.detail` 给出原因。例如失网后能否即时保供未知时为 `GRID_LOSS_TRANSFER_UNRESOLVED`。非法初始化可直接抛错 |
 | `final`、`transitions[]` | 终态含 `mode`、`F`、`L`、参考源及设备实况。每条转换可由 `timeMin`、`eventId`、`rule`、`before`、`after` 定位 |
 | `intervals[]`、`snapshots[]` | 已核区间用于积分能量。快照保留事件前、故障瞬间、快速接管后或黑启动步骤等零时长断面 |
 | `totals`、`loadTotals`、`energyMWh`、`modeHours` | 分别用于总量核账、分负荷组核账、期末储能能量和主模式驻留小时数 |

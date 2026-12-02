@@ -51,7 +51,7 @@
     }
   ],
   "scripts": [
-    "\n    function initProblem(d) {\n      if (!d || typeof d !== 'object') return 'INIT_DATA_REQUIRED';\n      if (d.projectType !== 'grid_tied' && d.projectType !== 'off_grid')\n        return 'PROJECT_TYPE_INVALID';\n      if (d.initialMode !== 'G' && d.initialMode !== 'I' && d.initialMode !== 'D')\n        return 'INITIAL_MODE_INVALID';\n      if (d.projectType === 'off_grid' && d.initialMode === 'G') return 'OFF_GRID_G_FORBIDDEN';\n      if ('controlledShutdown' in d && typeof d.controlledShutdown !== 'boolean')\n        return 'CONTROLLED_SHUTDOWN_TYPE';\n      if (d.controlledShutdown === true && d.initialMode !== 'D') return 'CONTROLLED_SHUTDOWN_MODE';\n      return d.approved === true ? '' : 'INIT_NOT_APPROVED';\n    }\n\n    function validSeq(n) {\n      return typeof n === 'number' && n >= 0 && n <= 9007199254740991 && Math.floor(n) === n;\n    }\n    function fraction(n) {\n      return typeof n === 'number' && n >= 0 && n <= 1;\n    }\n    function validThreshold(threshold, gap) {\n      return fraction(threshold) && threshold > 0 &&\n             threshold + gap > threshold && threshold + gap <= 1;\n    }\n    function sampleProblem(d, type) {\n      if (!d || !validSeq(d.socSeq)) return 'SOC_SEQUENCE_INVALID';\n      if (!fraction(d.socPrev) || !fraction(d.socNow)) return 'SOC_VALUE_INVALID';\n      if (!fraction(d.deltaSoc) || d.deltaSoc <= 0) return 'SOC_HYSTERESIS_INVALID';\n      if (!validThreshold(d.socShed, d.deltaSoc)) return 'SOC_SHED_THRESHOLD_INVALID';\n      if (d.socBs !== null || type !== 'grid_tied') {\n        if (!validThreshold(d.socBs, d.deltaSoc) || d.socBs >= d.socShed)\n          return 'SOC_BS_THRESHOLD_INVALID';\n      }\n      if (typeof d.netDischarge !== 'boolean' || (d.netDischarge && d.socNow >= d.socPrev))\n        return 'SOC_DISCHARGE_INVALID';\n      return '';\n    }\n    function snapshot(d) {\n      return {socPrev:d.socPrev, socNow:d.socNow, socBs:d.socBs, socShed:d.socShed,\n              deltaSoc:d.deltaSoc, netDischarge:d.netDischarge};\n    }\n    function sameSample(a, b) {\n      return a && b && a.socPrev === b.socPrev && a.socNow === b.socNow &&\n             a.socBs === b.socBs && a.socShed === b.socShed &&\n             a.deltaSoc === b.deltaSoc && a.netDischarge === b.netDischarge;\n    }\n    function atReset(value, threshold, gap) {\n      if (threshold === null || value <= threshold) return false;\n      var reset = threshold + gap;\n      // Include equality when adding the gap introduces one binary rounding unit.\n      return value >= reset || reset - value <= 2.220446049250313e-16 * Math.max(value, reset);\n    }\n    function downward(d, threshold, armed) {\n      return threshold !== null && d.netDischarge && d.socPrev > threshold &&\n             d.socNow <= threshold && (armed || atReset(d.socPrev, threshold, d.deltaSoc));\n    }\n    function nextArmed(d, threshold, armed, edge) {\n      return threshold !== null && !edge &&\n             (armed || atReset(d.socPrev, threshold, d.deltaSoc) || atReset(d.socNow, threshold, d.deltaSoc));\n    }\n  "
+    "\n    function initProblem(d) {\n      if (!d || typeof d !== 'object') return 'INIT_DATA_REQUIRED';\n      if (d.projectType !== 'grid_tied' && d.projectType !== 'off_grid')\n        return 'PROJECT_TYPE_INVALID';\n      if (d.initialMode !== 'G' && d.initialMode !== 'I' && d.initialMode !== 'D')\n        return 'INITIAL_MODE_INVALID';\n      if (d.projectType === 'off_grid' && d.initialMode === 'G') return 'OFF_GRID_G_FORBIDDEN';\n      if ('controlledShutdown' in d && typeof d.controlledShutdown !== 'boolean')\n        return 'CONTROLLED_SHUTDOWN_TYPE';\n      if (d.controlledShutdown === true && d.initialMode !== 'D') return 'CONTROLLED_SHUTDOWN_MODE';\n      return d.approved === true ? '' : 'INIT_NOT_APPROVED';\n    }\n\n    function validSeq(n) {\n      return typeof n === 'number' && n >= 0 && n <= 9007199254740991 && Math.floor(n) === n;\n    }\n    function fraction(n) {\n      return typeof n === 'number' && n >= 0 && n <= 1;\n    }\n    function validThreshold(threshold, gap) {\n      return fraction(threshold) && threshold > 0 &&\n             threshold + gap > threshold && threshold + gap <= 1;\n    }\n    function sampleProblem(d, type) {\n      if (!d || !validSeq(d.socSeq)) return 'SOC_SEQUENCE_INVALID';\n      if (!fraction(d.socPrev) || !fraction(d.socNow)) return 'SOC_VALUE_INVALID';\n      if (!fraction(d.deltaSoc) || d.deltaSoc <= 0) return 'SOC_HYSTERESIS_INVALID';\n      if (!validThreshold(d.socShed, d.deltaSoc)) return 'SOC_SHED_THRESHOLD_INVALID';\n      if (d.socBs !== null || type !== 'grid_tied') {\n        if (!validThreshold(d.socBs, d.deltaSoc) || d.socBs >= d.socShed)\n          return 'SOC_BS_THRESHOLD_INVALID';\n      }\n      if ('instant' in d && d.instant !== true) return 'SOC_INSTANT_INVALID';\n      if (typeof d.netDischarge !== 'boolean') return 'SOC_DISCHARGE_INVALID';\n      if (d.instant === true) {\n        if (d.socNow !== d.socPrev) return 'SOC_INSTANT_INVALID';\n      } else if (d.netDischarge && d.socNow >= d.socPrev) {\n        return 'SOC_DISCHARGE_INVALID';\n      }\n      return '';\n    }\n    function snapshot(d) {\n      return {socPrev:d.socPrev, socNow:d.socNow, socBs:d.socBs, socShed:d.socShed,\n              deltaSoc:d.deltaSoc, netDischarge:d.netDischarge, instant:d.instant === true};\n    }\n    function sameSample(a, b) {\n      return a && b && a.socPrev === b.socPrev && a.socNow === b.socNow &&\n             a.socBs === b.socBs && a.socShed === b.socShed &&\n             a.deltaSoc === b.deltaSoc && a.netDischarge === b.netDischarge &&\n             a.instant === (b.instant === true);\n    }\n    function atReset(value, threshold, gap) {\n      if (threshold === null || value <= threshold) return false;\n      var reset = threshold + gap;\n      // Include equality when adding the gap introduces one binary rounding unit.\n      return value >= reset || reset - value <= 2.220446049250313e-16 * Math.max(value, reset);\n    }\n    function downward(d, threshold, armed) {\n      if (threshold === null || !d.netDischarge || d.socNow > threshold) return false;\n      // 瞬时样本：已武装且仍须在阈值处或以下放电，按一次下穿处理。\n      if (d.instant === true) return armed;\n      return d.socPrev > threshold && (armed || atReset(d.socPrev, threshold, d.deltaSoc));\n    }\n    function nextArmed(d, threshold, armed, edge) {\n      return threshold !== null && !edge &&\n             (armed || atReset(d.socPrev, threshold, d.deltaSoc) || atReset(d.socNow, threshold, d.deltaSoc));\n    }\n  "
   ],
   "states": [
     {
@@ -141,6 +141,14 @@
           "cond": "_event.data && _event.data.ready && _event.data.ready.M01 === true",
           "actions": [
             {
+              "location": "bsArmed",
+              "expr": "true"
+            },
+            {
+              "location": "shedArmed",
+              "expr": "true"
+            },
+            {
               "location": "lastTransition",
               "expr": "'M01'"
             }
@@ -166,6 +174,14 @@
           "target": "I",
           "cond": "_event.data && _event.data.ready && _event.data.ready.M02 === true",
           "actions": [
+            {
+              "location": "bsArmed",
+              "expr": "true"
+            },
+            {
+              "location": "shedArmed",
+              "expr": "true"
+            },
             {
               "location": "lastTransition",
               "expr": "'M02'"
@@ -382,6 +398,21 @@
       "rules": [
         {
           "event": "fsm.evaluate",
+          "target": "G",
+          "cond": "projectType === 'grid_tied' && _event.data && _event.data.ready && _event.data.ready.M10 === true && _event.data.abortBlackstartAllowed === true",
+          "actions": [
+            {
+              "location": "controlledShutdown",
+              "expr": "false"
+            },
+            {
+              "location": "lastTransition",
+              "expr": "'M10'"
+            }
+          ]
+        },
+        {
+          "event": "fsm.evaluate",
           "target": "D",
           "cond": "_event.data && _event.data.ready && _event.data.ready.M09 === true",
           "actions": [
@@ -413,21 +444,6 @@
               "expr": "'M08'"
             }
           ]
-        },
-        {
-          "event": "fsm.evaluate",
-          "target": "G",
-          "cond": "projectType === 'grid_tied' && _event.data && _event.data.ready && _event.data.ready.M10 === true && _event.data.abortBlackstartAllowed === true",
-          "actions": [
-            {
-              "location": "controlledShutdown",
-              "expr": "false"
-            },
-            {
-              "location": "lastTransition",
-              "expr": "'M10'"
-            }
-          ]
         }
       ]
     }
@@ -437,7 +453,7 @@
     "attrs": {
       "version": "1.0",
       "datamodel": "ecmascript",
-      "name": "TR4IslandModeV12",
+      "name": "TR4IslandModeV18",
       "initial": "UNINITIALIZED"
     },
     "text": "\n  \n  ",
@@ -560,7 +576,7 @@
       {
         "tag": "script",
         "attrs": {},
-        "text": "\n    function initProblem(d) {\n      if (!d || typeof d !== 'object') return 'INIT_DATA_REQUIRED';\n      if (d.projectType !== 'grid_tied' && d.projectType !== 'off_grid')\n        return 'PROJECT_TYPE_INVALID';\n      if (d.initialMode !== 'G' && d.initialMode !== 'I' && d.initialMode !== 'D')\n        return 'INITIAL_MODE_INVALID';\n      if (d.projectType === 'off_grid' && d.initialMode === 'G') return 'OFF_GRID_G_FORBIDDEN';\n      if ('controlledShutdown' in d && typeof d.controlledShutdown !== 'boolean')\n        return 'CONTROLLED_SHUTDOWN_TYPE';\n      if (d.controlledShutdown === true && d.initialMode !== 'D') return 'CONTROLLED_SHUTDOWN_MODE';\n      return d.approved === true ? '' : 'INIT_NOT_APPROVED';\n    }\n\n    function validSeq(n) {\n      return typeof n === 'number' && n >= 0 && n <= 9007199254740991 && Math.floor(n) === n;\n    }\n    function fraction(n) {\n      return typeof n === 'number' && n >= 0 && n <= 1;\n    }\n    function validThreshold(threshold, gap) {\n      return fraction(threshold) && threshold > 0 &&\n             threshold + gap > threshold && threshold + gap <= 1;\n    }\n    function sampleProblem(d, type) {\n      if (!d || !validSeq(d.socSeq)) return 'SOC_SEQUENCE_INVALID';\n      if (!fraction(d.socPrev) || !fraction(d.socNow)) return 'SOC_VALUE_INVALID';\n      if (!fraction(d.deltaSoc) || d.deltaSoc <= 0) return 'SOC_HYSTERESIS_INVALID';\n      if (!validThreshold(d.socShed, d.deltaSoc)) return 'SOC_SHED_THRESHOLD_INVALID';\n      if (d.socBs !== null || type !== 'grid_tied') {\n        if (!validThreshold(d.socBs, d.deltaSoc) || d.socBs >= d.socShed)\n          return 'SOC_BS_THRESHOLD_INVALID';\n      }\n      if (typeof d.netDischarge !== 'boolean' || (d.netDischarge && d.socNow >= d.socPrev))\n        return 'SOC_DISCHARGE_INVALID';\n      return '';\n    }\n    function snapshot(d) {\n      return {socPrev:d.socPrev, socNow:d.socNow, socBs:d.socBs, socShed:d.socShed,\n              deltaSoc:d.deltaSoc, netDischarge:d.netDischarge};\n    }\n    function sameSample(a, b) {\n      return a && b && a.socPrev === b.socPrev && a.socNow === b.socNow &&\n             a.socBs === b.socBs && a.socShed === b.socShed &&\n             a.deltaSoc === b.deltaSoc && a.netDischarge === b.netDischarge;\n    }\n    function atReset(value, threshold, gap) {\n      if (threshold === null || value <= threshold) return false;\n      var reset = threshold + gap;\n      // Include equality when adding the gap introduces one binary rounding unit.\n      return value >= reset || reset - value <= 2.220446049250313e-16 * Math.max(value, reset);\n    }\n    function downward(d, threshold, armed) {\n      return threshold !== null && d.netDischarge && d.socPrev > threshold &&\n             d.socNow <= threshold && (armed || atReset(d.socPrev, threshold, d.deltaSoc));\n    }\n    function nextArmed(d, threshold, armed, edge) {\n      return threshold !== null && !edge &&\n             (armed || atReset(d.socPrev, threshold, d.deltaSoc) || atReset(d.socNow, threshold, d.deltaSoc));\n    }\n  ",
+        "text": "\n    function initProblem(d) {\n      if (!d || typeof d !== 'object') return 'INIT_DATA_REQUIRED';\n      if (d.projectType !== 'grid_tied' && d.projectType !== 'off_grid')\n        return 'PROJECT_TYPE_INVALID';\n      if (d.initialMode !== 'G' && d.initialMode !== 'I' && d.initialMode !== 'D')\n        return 'INITIAL_MODE_INVALID';\n      if (d.projectType === 'off_grid' && d.initialMode === 'G') return 'OFF_GRID_G_FORBIDDEN';\n      if ('controlledShutdown' in d && typeof d.controlledShutdown !== 'boolean')\n        return 'CONTROLLED_SHUTDOWN_TYPE';\n      if (d.controlledShutdown === true && d.initialMode !== 'D') return 'CONTROLLED_SHUTDOWN_MODE';\n      return d.approved === true ? '' : 'INIT_NOT_APPROVED';\n    }\n\n    function validSeq(n) {\n      return typeof n === 'number' && n >= 0 && n <= 9007199254740991 && Math.floor(n) === n;\n    }\n    function fraction(n) {\n      return typeof n === 'number' && n >= 0 && n <= 1;\n    }\n    function validThreshold(threshold, gap) {\n      return fraction(threshold) && threshold > 0 &&\n             threshold + gap > threshold && threshold + gap <= 1;\n    }\n    function sampleProblem(d, type) {\n      if (!d || !validSeq(d.socSeq)) return 'SOC_SEQUENCE_INVALID';\n      if (!fraction(d.socPrev) || !fraction(d.socNow)) return 'SOC_VALUE_INVALID';\n      if (!fraction(d.deltaSoc) || d.deltaSoc <= 0) return 'SOC_HYSTERESIS_INVALID';\n      if (!validThreshold(d.socShed, d.deltaSoc)) return 'SOC_SHED_THRESHOLD_INVALID';\n      if (d.socBs !== null || type !== 'grid_tied') {\n        if (!validThreshold(d.socBs, d.deltaSoc) || d.socBs >= d.socShed)\n          return 'SOC_BS_THRESHOLD_INVALID';\n      }\n      if ('instant' in d && d.instant !== true) return 'SOC_INSTANT_INVALID';\n      if (typeof d.netDischarge !== 'boolean') return 'SOC_DISCHARGE_INVALID';\n      if (d.instant === true) {\n        if (d.socNow !== d.socPrev) return 'SOC_INSTANT_INVALID';\n      } else if (d.netDischarge && d.socNow >= d.socPrev) {\n        return 'SOC_DISCHARGE_INVALID';\n      }\n      return '';\n    }\n    function snapshot(d) {\n      return {socPrev:d.socPrev, socNow:d.socNow, socBs:d.socBs, socShed:d.socShed,\n              deltaSoc:d.deltaSoc, netDischarge:d.netDischarge, instant:d.instant === true};\n    }\n    function sameSample(a, b) {\n      return a && b && a.socPrev === b.socPrev && a.socNow === b.socNow &&\n             a.socBs === b.socBs && a.socShed === b.socShed &&\n             a.deltaSoc === b.deltaSoc && a.netDischarge === b.netDischarge &&\n             a.instant === (b.instant === true);\n    }\n    function atReset(value, threshold, gap) {\n      if (threshold === null || value <= threshold) return false;\n      var reset = threshold + gap;\n      // Include equality when adding the gap introduces one binary rounding unit.\n      return value >= reset || reset - value <= 2.220446049250313e-16 * Math.max(value, reset);\n    }\n    function downward(d, threshold, armed) {\n      if (threshold === null || !d.netDischarge || d.socNow > threshold) return false;\n      // 瞬时样本：已武装且仍须在阈值处或以下放电，按一次下穿处理。\n      if (d.instant === true) return armed;\n      return d.socPrev > threshold && (armed || atReset(d.socPrev, threshold, d.deltaSoc));\n    }\n    function nextArmed(d, threshold, armed, edge) {\n      return threshold !== null && !edge &&\n             (armed || atReset(d.socPrev, threshold, d.deltaSoc) || atReset(d.socNow, threshold, d.deltaSoc));\n    }\n  ",
         "children": []
       },
       {
@@ -723,6 +739,24 @@
               {
                 "tag": "assign",
                 "attrs": {
+                  "location": "bsArmed",
+                  "expr": "true"
+                },
+                "text": "",
+                "children": []
+              },
+              {
+                "tag": "assign",
+                "attrs": {
+                  "location": "shedArmed",
+                  "expr": "true"
+                },
+                "text": "",
+                "children": []
+              },
+              {
+                "tag": "assign",
+                "attrs": {
                   "location": "lastTransition",
                   "expr": "'M01'"
                 },
@@ -769,6 +803,24 @@
             },
             "text": "\n      ",
             "children": [
+              {
+                "tag": "assign",
+                "attrs": {
+                  "location": "bsArmed",
+                  "expr": "true"
+                },
+                "text": "",
+                "children": []
+              },
+              {
+                "tag": "assign",
+                "attrs": {
+                  "location": "shedArmed",
+                  "expr": "true"
+                },
+                "text": "",
+                "children": []
+              },
               {
                 "tag": "assign",
                 "attrs": {
@@ -1199,6 +1251,35 @@
             "tag": "transition",
             "attrs": {
               "event": "fsm.evaluate",
+              "target": "G",
+              "cond": "projectType === 'grid_tied' && _event.data && _event.data.ready && _event.data.ready.M10 === true && _event.data.abortBlackstartAllowed === true"
+            },
+            "text": "\n      ",
+            "children": [
+              {
+                "tag": "assign",
+                "attrs": {
+                  "location": "controlledShutdown",
+                  "expr": "false"
+                },
+                "text": "",
+                "children": []
+              },
+              {
+                "tag": "assign",
+                "attrs": {
+                  "location": "lastTransition",
+                  "expr": "'M10'"
+                },
+                "text": "",
+                "children": []
+              }
+            ]
+          },
+          {
+            "tag": "transition",
+            "attrs": {
+              "event": "fsm.evaluate",
               "target": "D",
               "cond": "_event.data && _event.data.ready && _event.data.ready.M09 === true"
             },
@@ -1256,35 +1337,6 @@
                 "attrs": {
                   "location": "lastTransition",
                   "expr": "'M08'"
-                },
-                "text": "",
-                "children": []
-              }
-            ]
-          },
-          {
-            "tag": "transition",
-            "attrs": {
-              "event": "fsm.evaluate",
-              "target": "G",
-              "cond": "projectType === 'grid_tied' && _event.data && _event.data.ready && _event.data.ready.M10 === true && _event.data.abortBlackstartAllowed === true"
-            },
-            "text": "\n      ",
-            "children": [
-              {
-                "tag": "assign",
-                "attrs": {
-                  "location": "controlledShutdown",
-                  "expr": "false"
-                },
-                "text": "",
-                "children": []
-              },
-              {
-                "tag": "assign",
-                "attrs": {
-                  "location": "lastTransition",
-                  "expr": "'M10'"
                 },
                 "text": "",
                 "children": []

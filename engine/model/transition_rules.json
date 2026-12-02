@@ -1,7 +1,7 @@
 {
   "name": "矿山微电网状态机转换规则表",
-  "version": "1.2",
-  "date": "2026-11-18",
+  "version": "1.8",
+  "date": "2026-12-01",
   "sources": [
     {
       "id": "详设 V1.1",
@@ -26,6 +26,35 @@
       "file": "矿山微电网状态机_转换规则表_TR4.json",
       "sections": [
         "公共守卫、转换、同刻执行阶段"
+      ]
+    },
+    {
+      "id": "V1.3 决策",
+      "file": "docs/engine-review.md",
+      "sections": [
+        "第 2 节引擎修订",
+        "第 4 节 Q1、Q2、Q3、Q7"
+      ]
+    },
+    {
+      "id": "GB/T 33589-2026",
+      "file": "微电网接入电力系统技术规定（2026-11-01 实施，代替 GB/T 33589-2017）",
+      "sections": [
+        "5",
+        "7",
+        "8.2",
+        "10",
+        "11.5"
+      ]
+    },
+    {
+      "id": "GB/T 47850-2026",
+      "file": "微电网黑启动技术规范（2027-08-01 实施）",
+      "sections": [
+        "4",
+        "5",
+        "6",
+        "7"
       ]
     }
   ],
@@ -54,9 +83,9 @@
       "X06"
     ],
     "topology_scope": "X01/X04 跟踪单岛内设备掩码、故障、修复与重识别；X02/X03 仅限单岛内转供与倒闸。拟分裂、合并、跨岛供电、出现多个需分别推演的供电岛时，保留动作事实与时间，标记超出首期，停止向后发布该范围的单岛结果并交多岛扩展。普通负荷／馈线退出按实际隔离、失供计量。",
-    "source_scope": "F04 特殊直接接替保留给扩展。M01/M02 的获准机组参考、IEG→IG 的 F03 与 B→I 的合法 IG 仍按实际状态处理。",
+    "source_scope": "F04 特殊直接接替保留给扩展。M01/M02 的获准机组参考、IEG→IG 的 F03 与 B→I 的合法 IG 仍按实际状态处理。IG 态参考机组失去后由储能构网接管（IG→IE）预留至扩展阶段。V1.8：柴发黑启动（D 态由柴发自启动建压、逐步带载后进入 I）与 F04 一并列入扩展阶段（用户确认）。",
     "blackstart_scope": "逐步校核后正式推进。待验证或纯数值不收敛停在当前检查点，已发生的能耗和供电区间照录；关键步骤明确物理失败按 M09 或已配置安全回退。AT45 的 provisional 分支归后续。",
-    "project_scope": "纯离网禁止通往 G，并强制启用黑启动能量保护；并离网型 I 态按 Q13 配置。",
+    "project_scope": "纯离网禁止通往 G，并强制启用黑启动能量保护；并离网型 I 态按 Q13 配置。不支持黑启动后向并网联络线充电（GB/T 47850-2026 第 4.1、7.4.2 条），本项目确认无此需求，I 态 PCC 合位仍按 PCC_MODE_MISMATCH 停算。",
     "project_options": "M10 为可配置路径，默认关闭；并网柴发及再并网退出和临时并网许可按 Q02。"
   },
   "runtime": {
@@ -87,15 +116,29 @@
       "CHECK",
       "DONE"
     ],
-    "bs_failure": "FAILED 后按路径处理；默认中止，重试或退步须有明确路径、间隔和次数。",
+    "bs_failure": "FAILED 后按路径处理；默认中止，重试或退步须有明确路径、间隔和次数。入口 entry_timeout_s、动作 timeout_s、总时长 maxDurationMin 到期按 FAILED 走 M09；校核 check_timeout_s 到期为未决停算。尚未收到校核帧时 CHECK 等待（WAIT_CHECK），指向其他步骤的回传不作本步证据。",
     "snapshot_policy": "快照时长为零，能量与缺供仅在正时长区间积分。M03/M05 的失电原因、M11 的受控停机原因、M09 的失败步骤与 S_BS 关联；M06 首批送电后按后续各批实际恢复留痕。M07 的 S_BS 在首步执行时记录，M08 的 S_BS 对应已验证末步。",
     "p2_island_order": [
       "M05",
       "M04",
       "M11"
     ],
-    "m07_ready": "ready.M07 由宿主提供普通黑启动路径合取；k16 独立上报，SCXML 按 controlledShutdown 条件检查。M06 已具备或仍在途时优先，纯离网排除公网路径。",
-    "m11_ready": "SCXML 使用同一 socSeq 的 bsEdge；f03Ready、reserveRelease 均须明确 false 才能提交 M11。无接管候选机时 f03Ready=false，未知值不能视为失败。"
+    "m07_ready": "ready.M07 由宿主提供普通黑启动路径合取；k16 独立上报，SCXML 按 controlledShutdown 条件检查。M06 已具备或仍在途时优先，纯离网排除公网路径。黑启动储能处于退出掩码时 ready.M07 为 false。",
+    "m11_ready": "SCXML 使用同一 socSeq 的 bsEdge；f03Ready、reserveRelease 均须明确 false 才能提交 M11。无接管候选机时 f03Ready=false，未知值不能视为失败。瞬时样本与区间样本同样须与 fsm.evaluate 的 socSeq 一致。",
+    "b_exit_order": [
+      "M10",
+      "M09",
+      "M08"
+    ],
+    "grid_stable": "K05 的 T_stab 由项目参数 gridStableMin（分钟）给出，自 PCC 外侧退出原因全部解除或 facts.gridAvailable=true 时起算，facts.gridLost=true 或 PCC 新增退出时清零。本帧合上 PCC 并转 G 时未满足按 GRID_STABLE_TIME_NOT_MET 停算，起算时刻未知按 GRID_STABLE_TIME_UNKNOWN 停算。初始未退出的 PCC 视为外侧已长期稳定；公网经已合 PCC 直接复电时不属本侧合闸，不核对 T_stab。10(6)kV～35kV 并网以调度许可为准，GB/T 33589-2026 未规定固定延时；380V 故障后重启要求并网点电压、频率至少连续 1 min 合格（第 10.1.2 条 b）。",
+    "plan_island_soc": "启用 SOC_bs 的项目须配置 soc.isl，且 SOC_isl>SOC_bs。计划离网已完成而参考组最小 SOC 低于 SOC_isl 时按 PLAN_ISLAND_SOC_INSUFFICIENT 停算，SOC 不可得时按 PLAN_ISLAND_SOC_UNKNOWN 停算，启用 SOC_bs 而未配置时按 SOC_ISL_REQUIRED 停算。",
+    "dispatch_permit": "配置 dispatchPermitRequired=true 时（10(6)kV～35kV 并网，GB/T 33589-2026 第 10.1.1、10.2.1、10.3.1 条），M02、M04、M06、M10 的提交帧须给出 facts.dispatchPermit={id, rule, grantedAtMin, validUntilMin?}：rule 与提交的转换一致，grantedAtMin 不晚于当前时刻，validUntilMin 未过期，id 未被使用过（逐次许可）。缺失按 DISPATCH_PERMIT_REQUIRED 停算，适用转换不符按 DISPATCH_PERMIT_SCOPE_MISMATCH，尚未许可按 DISPATCH_PERMIT_NOT_YET_GRANTED，过期按 DISPATCH_PERMIT_EXPIRED，重复使用按 DISPATCH_PERMIT_REUSED。许可记录随转换留痕。M01、M03、M05、M07、M08、M09、M11 不需要调度许可。",
+    "grid_reserve": "V1.5：并网态同样保留黑启动预留（GB/T 47850-2026 第 4.3 条）。配置黑启动的项目须设置 soc.bs；并网态参考组储能的交流放电下限为 SOC_bs，到下限后停止计划放电，差额由公网平衡并记 BLACKSTART_RESERVE_HELD；平衡源为该储能时按 BLACKSTART_RESERVE_FLOOR 停算。直流辅电仍按本机截止值单列。",
+    "pcc_exchange": "V1.5：配置 config.pcc 时核对并网点交换有功（GB/T 33589-2026 第 5.1、10.1.4 条）。最大上网功率默认取新能源装机容量的 20%，最大下网功率默认取报装容量的 20%（V1.6：报装容量为视在功率，按 importPowerFactor 折算为有功，默认 1.0），比例可配置，也可直接给出 maxExportMW、maxImportMW。并网态逐区间核对，越限按同向连续时段汇总于 result.pccExchange，并在时段开始时记 PCC_IMPORT_LIMIT_EXCEEDED 或 PCC_EXPORT_LIMIT_EXCEEDED；M02 提交前一区间的交换有功超过最大交换功率的 5%（第 10.3.2 条，可配置）时记 PLAN_ISLAND_EXCHANGE_NOT_PREADJUSTED。越限只记录、不停算（用户确认）：交换功率是持续运行约束，推演不因越限中断。V1.7：新能源装机容量按供电协议或接入批复中的交流侧额定功率（MW）计，不用光伏直流侧峰值功率（MWp）（用户确认）。",
+    "parameter_defaults": "V1.5：未配置而采用的默认值逐项列入 result.parameterDefaults，basis 区分 standard（标准规定）、project_default（项目默认值）与 typical_assumption（典型值，工程假设）。",
+    "time_boundary": "V1.7：能量积分得出的解析边界（SOC 阈值下穿、K11 启动能量）与相邻的自然边界（整步、事件、终点与各计时到期）相差不足 1e-9 min 时取自然边界，避免浮点舍入产生的退化区间和缺供量残差。其余解析边界保留浮点原值，展示时宜舍入；宿主在舍入后的时刻放置事件时，按原有规则在 1e-9 min 内与解析边界合并。",
+    "recovery_validity": "V1.7：frame.recovery 可带 validUntilMin（min），适用于同帧上报的各项事实，如 k11Other、gridRestorePriority、deadBusGridComplete、dieselContinuation、pvAvailableMW。只在 D 中核对：当前时刻超过 validUntilMin 后，该项视为未上报，记 RECOVERY_FACT_EXPIRED，须重新上报；与调度许可相同，validUntilMin 时刻本身仍有效。不带 validUntilMin 时沿用原规则：长期有效，直至被新值覆盖或再次进入 D 时整体替换。引擎改写的事实（K11 作废、复位已执行）不再沿用原有效期。validUntilMin 早于本帧时刻为输入错误。",
+    "genset_takeover": "V1.8（用户确认的简化规则）：孤网中平衡储能到有效放电下限、仍须放电且有在线机组时，按简化的 K14 自动判定。所需出力 = 在线机组当前出力之和 + 该储能原放电功率；可达出力 = 在线机组本断面可达范围 unitRanges.maxMW 之和。可达出力 ≥ 所需出力 ×（1 + gensetTakeover.reserveRatio，默认 0）时接管：储能为参考时派生 F03，参考机组取可达出力最大者（相同时按编号），已是机组参考时沿用；储能交流出力置 0，新增出力先给参考机组，再按可调余量从大到小分给其他在线机组，此后 supply.balanceBy 为参考机组，后续功率变化按同一次序在各机组可达范围内分摊，记 STORAGE_EXHAUSTED_GENSET_TAKEOVER。可达出力不足时派生 M05（reason = UNIT_CAPACITY_INSUFFICIENT）。任一在线机组缺可达范围，或 gensetTakeover.enabled = false 时，仍以 STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED 停算。只核稳态容量，不核突加负荷时的频率、电压瞬态与机组带载能力，这部分须由动态校核确认。规则用到时，未配置的 enabled 与 reserveRatio 列入 parameterDefaults。"
   },
   "soc_policy": {
     "event": "fsm.soc",
@@ -106,7 +149,8 @@
       "socBs",
       "socShed",
       "deltaSoc",
-      "netDischarge"
+      "netDischarge",
+      "instant"
     ],
     "outputs": [
       "bsEdge",
@@ -115,12 +159,12 @@
       "shedArmed",
       "socSampleValid"
     ],
-    "sequence": "每岛 socSeq 递增。fsm.evaluate 引用最新有效 fsm.soc 的相同 socSeq。重复、过期或无效样本不触发低 SOC 转换。",
-    "basis": "按参与供电／接管储能的最小 SOC 等项目批准口径输入；netDischarge 为本段净放电事实，须与边界积分一致，不能由 SOC 处于低位替代。",
+    "sequence": "每岛 socSeq 递增。fsm.evaluate 引用最新有效 fsm.soc 的相同 socSeq。重复、过期或无效样本不触发低 SOC 转换。瞬时样本在同一时刻另占一个新的 socSeq。",
+    "basis": "按参与供电／接管储能的最小 SOC 等项目批准口径输入；netDischarge 为本段净放电事实，须与边界积分一致，不能由 SOC 处于低位替代。瞬时样本的 netDischarge 指维持本岛须由参考组中 SOC 最低的储能交流放电，即下一区间的调度需求；socPrev 与 socNow 均取当前值。",
     "thresholds": "socBs、socShed、deltaSoc 均采用 SOC 的原始 0～1 比例。δ=deltaSoc 由项目配置，需满足阈值加回差可达。grid_tied 的 I 态未启用预留保护时显式传 socBs=null，仅计算 shedEdge；off_grid 必须给有效 socBs。",
-    "edges": "对每个有效阈值 T 独立维护 armed。仅 armed、netDischarge===true、socPrev>T 且 socNow≤T 时产生本次有效下穿边沿，消费后不复用。连续保持低于阈值、中间增加子步或主步换页都不产生新边沿。",
-    "rearm": "M08 后两门闩分别解除武装。各门闩仅在其阈值 T+deltaSoc 处或以上重新武装；首有效样本若 socPrev 已达相应复位点，可在同一帧识别随后真实下穿。低位充电期间抑制 M11 和 L01 的 SOC 单独分支。",
-    "enforcement": "回差只限制重复的 SOC 转换。L01 容量不足分支仍即时评估。到／低于有效保留边界时切断未获豁免的储能交流放电，必要时按实际供给能力减载、接管或明确物理无解后执行 M05。直流辅电按本机边界单列，不因清除边沿而释放储备。"
+    "edges": "对每个有效阈值 T 独立维护 armed。仅 armed、netDischarge===true、socPrev>T 且 socNow≤T 时产生本次有效下穿边沿，消费后不复用。连续保持低于阈值、中间增加子步或主步换页都不产生新边沿。V1.3：瞬时样本在 armed、netDischarge===true 且 socNow≤T 时产生边沿，用于入孤网时已低于阈值、参考组成员变化等不存在从上方穿越的情形。",
+    "rearm": "M08 后两门闩分别解除武装。各门闩仅在其阈值 T+deltaSoc 处或以上重新武装；首有效样本若 socPrev 已达相应复位点，可在同一帧识别随后真实下穿。低位充电期间抑制 M11 和 L01 的 SOC 单独分支。V1.3：M01、M02 由 G 进入 I 时两门闩重新武装。",
+    "enforcement": "回差只限制重复的 SOC 转换。L01 容量不足分支仍即时评估。到／低于有效保留边界时切断未获豁免的储能交流放电，必要时按实际供给能力减载、接管或明确物理无解后执行 M05。直流辅电按本机边界单列，不因清除边沿而释放储备。V1.5：并网态同样执行 SOC_bs 放电下限。V1.7：孤网中平衡储能到有效放电下限（获准放宽后为 minMWh）且仍须放电时，无在线机组即按物理无解派生 M05，不再以 ENERGY_BOUNDARY 停算；有在线机组时以 STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED 停算。V1.8：有在线机组时按 runtime.genset_takeover 自动判定 F03 或 M05，缺可达范围或规则关闭时停算。"
   },
   "revision_notes": [
     {
@@ -147,6 +191,101 @@
       "source": "详设 V1.1 §5、§10.2；原岛级模型 I 态规则顺序",
       "previous": "旧 SCXML 在 I 中先检查 M05，再检查 M11、M04。",
       "current": "按 P2 已反馈的物理事实与边沿裁定 I 的同时刻优先级 M05 > M04 > M11。M07 的普通 ready 与 SCXML 核定是否适用 K16 分开。"
+    },
+    {
+      "source": "V1.3 决策 Q1（docs/engine-review.md 第 4 节）",
+      "previous": "边沿只承认净放电时从阈值上方穿越。入孤网时 SOC 已低于 SOC_bs，M11 永不触发，首个区间即因预留下限按能量边界停算；门闩跨 G 时段沿用旧状态。",
+      "current": "增加瞬时样本：已武装门闩在阈值处或以下且须放电时产生边沿。M01、M02 入孤网时重新武装两门闩，M08 后仍解除武装。M02 的 K15 要求 SOC_isl 高于 SOC_bs 加桥接能量，由引擎核对。"
+    },
+    {
+      "source": "V1.3 决策 Q2",
+      "previous": "B 态按文档顺序 M09、M08、M10；同帧失败与公网复电时取 M09，带电母线被记为失电。",
+      "current": "B 出口按物理事实优先 M10 > M09 > M08。不允许中止的项目同帧报失败与复电时按冲突停算。"
+    },
+    {
+      "source": "V1.3 决策 Q3",
+      "previous": "只有 EXECUTE 有动作时限，WAIT 与 CHECK 无超时，B 可无限驻留；保持到期即要求校核帧同刻到达。",
+      "current": "步骤可选 entry_timeout_s（到期 M09）与 check_timeout_s（到期未决停算），黑启动可选 maxDurationMin（到期 M09）。尚未收到校核帧时等待。"
+    },
+    {
+      "source": "V1.3 决策 Q7；GB/T 与 IEC 恢复并网要求",
+      "previous": "K05 的 T_stab 由宿主自行核定，引擎不核对。",
+      "current": "项目参数 gridStableMin 给出 T_stab，本帧合上 PCC 并转 G 时由引擎核对外侧连续可用时长。"
+    },
+    {
+      "source": "2026-11 引擎修订（docs/engine-review.md 第 2 节）",
+      "previous": "L04 字面要求 L3；B 态不核对 PCC 分闸；黑启动储能退出后 K11 仍有效。",
+      "current": "L04 按无剩余在供可切组判定；M07 前及 B 驻留期间核对 PCC 实际分闸；黑启动储能退出期间 K11 作废。"
+    },
+    {
+      "source": "V1.4；GB/T 33589-2026 第 10.1.1、10.2.1、10.3.1 条",
+      "previous": "调度许可隐含在宿主上报的 ready 与 X03 的 operation 许可中，无法核对逐次许可。",
+      "current": "配置 dispatchPermitRequired 时，计划离网、离网转并网、依托外部电网复电和中止黑启动转并网须在提交帧给出调度许可记录，由引擎核对适用转换、时效与一次性使用。"
+    },
+    {
+      "source": "GB/T 47850-2026 第 4.3、4.4、7.1 条",
+      "previous": "B 态须 PCC 分闸、M11 的黑启动能量预留、M09 的异常中止没有直接的国标条文依据。",
+      "current": "黑启动前确认并网点开关已分闸（第 7.1 条 b）、正常运行期间预留黑启动能量（第 4.3 条）、异常时立即中止（第 4.4 条）分别记入 M07、M11、M09 的 refs。"
+    },
+    {
+      "source": "V1.5；GB/T 47850-2026 第 4.3 条",
+      "previous": "只在孤网态按 SOC_bs 限制放电，并网态可放到 minMWh；配置黑启动的并离网项目允许 soc.bs=null。",
+      "current": "并网态同样执行 SOC_bs 放电下限，到下限后停止计划放电并由公网平衡；配置黑启动的项目必须设置 soc.bs。原样算例 blackstart.json 补 soc.bs=0.2。"
+    },
+    {
+      "source": "V1.5；GB/T 33589-2026 第 3.4、3.5、5.1、10.1.4、10.3.2 条",
+      "previous": "不核对并网点交换功率。",
+      "current": "按最大上网功率（默认新能源装机容量的 20%）与最大下网功率（默认负荷容量的 20%）逐区间核对，转离网前核对 5% 预调。"
+    },
+    {
+      "source": "V1.5；K16 定义与 M09 的重试要求",
+      "previous": "K16 用固定的 requiredPvMW；M09 后只要求重新上报 K11，无重试间隔与次数限制。",
+      "current": "K16 未给定值时按必保负荷加最小充电功率计算（典型值：4 h 充回预算）；重试按最小间隔 10 min、上限 3 次（典型值）执行，可配置并列入 parameterDefaults。"
+    },
+    {
+      "source": "V1.5；用户确认",
+      "previous": "联络线充电与 IG 态储能接管未作说明。",
+      "current": "联络线充电不支持；IG 态参考机组跳闸后的储能接管预留至扩展阶段。"
+    },
+    {
+      "source": "V1.6；用户确认",
+      "previous": "最大下网功率以“负荷容量”为基数，口径未定；交换功率越限的处理方式待确认。",
+      "current": "最大下网功率以报装容量（MVA）为基数，按功率因数折算为有功，默认 1.0；交换功率越限只记录、不停算。"
+    },
+    {
+      "source": "V1.7；用户确认",
+      "previous": "新能源装机容量的口径未写明，可能取交流侧额定功率或光伏直流侧峰值功率。",
+      "current": "按供电协议或接入批复中的交流侧额定功率（MW）计。"
+    },
+    {
+      "source": "V1.7；浮点时刻",
+      "previous": "解析边界与整步、终点等自然边界只差浮点舍入时仍在解析时刻切段，产生约 1e-15 min 的退化区间和缺供量数值残差。",
+      "current": "相差不足 1e-9 min 时取自然边界（runtime.time_boundary）。"
+    },
+    {
+      "source": "V1.7；储备耗尽出口",
+      "previous": "储备放宽后 SOC 降到 minMWh，只能以 ENERGY_BOUNDARY 停算，没有对应的状态转换。",
+      "current": "平衡储能到有效放电下限且无在线机组时派生 M05 转入 D 继续核账；有在线机组时以 STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED 停算。"
+    },
+    {
+      "source": "V1.7；宿主许可时效",
+      "previous": "recovery 中的 K11、复电优先级等事实上报后一直有效，直至被新值覆盖。",
+      "current": "可带 validUntilMin，过期后视为未上报并记 RECOVERY_FACT_EXPIRED；不带时沿用原规则（runtime.recovery_validity）。"
+    },
+    {
+      "source": "V1.8；用户确认",
+      "previous": "平衡储能到放电下限而有在线机组时，接管结论未知，以 STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED 停算。",
+      "current": "按简化 K14 自动判定：在线机组可达出力之和足够即派生 F03 并由参考机组平衡，不足即派生 M05；缺可达范围或规则关闭时仍停算（runtime.genset_takeover）。"
+    },
+    {
+      "source": "V1.8；机组平衡",
+      "previous": "supply.balanceBy 只能是公网或储能，孤网机组参考时须由宿主逐帧给出机组出力。",
+      "current": "孤网中 balanceBy 可为参考机组；功率变化先由参考机组承担，再按可调余量分给其他在线机组，均不越出可达范围。"
+    },
+    {
+      "source": "V1.8；用户确认",
+      "previous": "纯离网项目储能耗尽转入 D 后没有柴发黑启动路径。",
+      "current": "柴发黑启动（D→I）与 F04 一并列入扩展阶段，首期不实现。"
     }
   ],
   "dispatch_phases": [
@@ -158,7 +297,7 @@
     {
       "id": "P1",
       "operation": "合并同刻外部事件、硬故障和能量边界；计算最终可用性",
-      "constraint": "同刻修复不能覆盖新故障；故障优先于计划合闸和普通恢复"
+      "constraint": "同刻修复不能覆盖新故障；故障优先于计划合闸和普通恢复；同帧机组复归 U09 先于新跳闸 U08、U10 处理，使新闭锁保留"
     },
     {
       "id": "P2",
@@ -210,7 +349,7 @@
     {
       "id": "K05",
       "name": "GRID_READY",
-      "definition": "grid_tied 项目；目标 PCC 外侧可用且连续稳定时间≥T_stab；该端口无闭锁；K01 成立"
+      "definition": "grid_tied 项目；目标 PCC 外侧可用且连续稳定时间≥T_stab；该端口无闭锁；K01 成立。T_stab 自 PCC 外侧退出原因全部解除或宿主确认外侧恢复可用时起算；配置 gridStableMin 时，回放引擎在本帧合上 PCC 并转 G（M04、M06、M10）前核对。10(6)kV～35kV 微电网的并网启动与离网转并网须经电力调度机构许可（GB/T 33589-2026 第 10.1.1、10.2.1 条）；配置 dispatchPermitRequired 时由回放引擎核对逐次许可"
     },
     {
       "id": "K06",
@@ -240,7 +379,7 @@
     {
       "id": "K11",
       "name": "BLACKSTART_OK",
-      "definition": "合格黑启动源、K01、步骤表和必要判据齐全；准备时间满足；预计可覆盖等待与步骤耗能；重试许可成立"
+      "definition": "合格黑启动源、K01、步骤表和必要判据齐全；准备时间满足；预计可覆盖等待与步骤耗能；重试许可成立。黑启动储能处于故障或检修退出时 K11 不成立，退出期间已上报的许可作废，修复后须重新上报。V1.5：M09 后须满足最小重试间隔 retry.minIntervalMin（典型值 10 min），同一次停电内黑启动尝试不超过 retry.maxAttempts（典型值 3 次），达到上限后须由运行人员复位（recovery.blackstartRetryReset）。V1.7：宿主上报的 K11（recovery.k11Other）可带有效期 recovery.validUntilMin，过期后视为未上报，须重新上报。"
     },
     {
       "id": "K12",
@@ -255,17 +394,17 @@
     {
       "id": "K14",
       "name": "REF_TRANSFER_OK",
-      "definition": "候选参考源满足 K02，转移操作许可有效，前后快速与稳态能力可行；不能用未来可启动源代替当前可接管源"
+      "definition": "候选参考源满足 K02，转移操作许可有效，前后快速与稳态能力可行；不能用未来可启动源代替当前可接管源。V1.8：平衡储能到放电下限时的自动接管只核稳态容量（在线机组可达出力之和不小于所需出力乘以 1 + reserveRatio），不核快速能力，见 runtime.genset_takeover。"
     },
     {
       "id": "K15",
       "name": "PLAN_ISLAND_OK",
-      "definition": "计划预处理已完成，SOC≥SOC_isl，K01～K04 成立，PCC 预调至项目容差内且操作许可成立"
+      "definition": "计划预处理已完成，SOC≥SOC_isl，K01～K04 成立，PCC 预调至项目容差内且操作许可成立。启用黑启动预留（SOC_bs 非空）时 SOC_isl 须高于 SOC_bs 加桥接能量对应的 SOC，回放引擎按参考组最小 SOC 核对。10(6)kV～35kV 微电网的计划离网须经电力调度机构许可（GB/T 33589-2026 第 10.3.1 条）；转离网前宜先将并网点交换有功降至最大交换功率的 5% 以内（第 10.3.2 条）"
     },
     {
       "id": "K16",
       "name": "RESTORE_WINDOW_OK",
-      "definition": "仅用于受控停机（M11）后的再次黑启动。存在可用柴发作为后续电源时直接成立；否则要求当前光伏可用功率连续 T_pv_stable 不低于“必保负荷 + 最小充电功率”。只用当前和已发生的数据，不使用未来曲线，避免前瞻泄露。不成立时保持 D，防止黑启动后再次耗尽"
+      "definition": "仅用于受控停机（M11）后的再次黑启动。存在可用柴发作为后续电源时直接成立；否则要求当前光伏可用功率连续 T_pv_stable 不低于“必保负荷 + 最小充电功率”。只用当前和已发生的数据，不使用未来曲线，避免前瞻泄露。不成立时保持 D，防止黑启动后再次耗尽。V1.5：给出 blackstart.requiredPvMW 时按定值；否则按当前必保负荷需求加最小充电功率计算，最小充电功率可配置，未配置时按黑启动能量预算在 rechargeHours（典型值 4 h）内充回计算；定值低于必保负荷时记 K16_THRESHOLD_BELOW_ESSENTIAL_LOAD"
     }
   ],
   "mode_to_source": [
@@ -537,7 +676,7 @@
       "to": [
         "I"
       ],
-      "trigger": "公网路径失去；K01、K02、K03；后续可达 K04(R_min)",
+      "trigger": "公网路径失去；K01、K02、K03；后续可达 K04(R_min)。含并网点电压、频率或电能质量越限引起的非计划离网，检测到孤岛即断开并网点开关，不需调度许可",
       "guards": [
         "K01",
         "K02",
@@ -548,8 +687,8 @@
         "冻结事件前设定，按实际分闸更新拓扑和在线源。",
         "执行获准快切、快限发及连续参考转移，校核本岛后续稳态及桥接条件。"
       ],
-      "commit": "PCC 已分闸，事件后本岛的连续接管或获准快速动作满足相应时序。",
-      "on_fail": "即时物理保供失败进 M03；仅桥接能量不足先评估允许减载；仅审批／配置不合格而实际仍带电时记录配置违规。若故障产生多个需独立推演的供电岛，记录实际拓扑并结束本条首期推演，转多岛扩展。",
+      "commit": "PCC 已分闸，事件后本岛的连续接管或获准快速动作满足相应时序。入孤网即重新武装两个 SOC 门闩。",
+      "on_fail": "即时物理保供失败进 M03；仅桥接能量不足先评估允许减载；仅审批／配置不合格而实际仍带电时记录配置违规。若故障产生多个需独立推演的供电岛，记录实际拓扑并结束本条首期推演，转多岛扩展。入孤网时参考组 SOC 已处于 SOC_bs 处或以下且须放电，同一时刻以新帧号的瞬时样本处理：有在线机组时先 F03，否则 M11。",
       "snapshots": [
         "S_PRE",
         "S_RAW",
@@ -558,7 +697,9 @@
       ],
       "refs": [
         "详设 V1.1 §5",
-        "M03"
+        "M03",
+        "M11：入孤网即低于 SOC_bs 的同刻受控停机（V1.3 方案 B）",
+        "GB/T 33589-2026 §10.3.3、§11.5"
       ],
       "phase1_enabled": true
     },
@@ -578,8 +719,8 @@
       "actions": [
         "完成预调后发分闸命令，至动作生效才切参考；按实际在线源确定 F"
       ],
-      "commit": "PCC 实际分闸并完成参考转换。",
-      "on_fail": "保持 G，输出 PLAN_BLOCKED；若公网实际失去则转 M01/M03",
+      "commit": "PCC 实际分闸并完成参考转换。入孤网即重新武装两个 SOC 门闩。",
+      "on_fail": "保持 G，输出 PLAN_BLOCKED；若公网实际失去则转 M01/M03。计划离网已完成而参考组 SOC 低于 SOC_isl，或启用 SOC_bs 而未配置 SOC_isl 时，与 K15 矛盾，按未决停算（V1.3 方案 A）。配置 dispatchPermitRequired 时，提交帧缺少或不匹配的调度许可按未决停算（V1.4）",
       "snapshots": [
         "S_PRE",
         "S_FAST",
@@ -588,7 +729,8 @@
       "refs": [
         "详设 V1.1 §5",
         "M01",
-        "M03"
+        "M03",
+        "GB/T 33589-2026 §10.3：计划离网须经调度许可，宜先将交换功率降至 5% 以内"
       ],
       "phase1_enabled": true
     },
@@ -637,7 +779,7 @@
         "保留减载与负荷恢复记忆。按实际连接和带载状态确定 GG 或 G0，并按 Q02 处理后续退出请求。"
       ],
       "commit": "P2 已确认合闸生效、外部参考可达，并排除独立物理失电 M05。",
-      "on_fail": "公网仅可用、同期许可失效或合闸仍在途时保持 I。缺少 Q02 过渡许可时阻塞依赖该许可的计划合闸；若已经实际接入则如实记录并网机组及违规／待确认事实。",
+      "on_fail": "公网仅可用、同期许可失效或合闸仍在途时保持 I。缺少 Q02 过渡许可时阻塞依赖该许可的计划合闸；若已经实际接入则如实记录并网机组及违规／待确认事实。配置 dispatchPermitRequired 时，提交帧缺少或不匹配的调度许可按未决停算（V1.4）。",
       "snapshots": [
         "S_PRE",
         "S_STEADY"
@@ -646,7 +788,8 @@
         "详设 V1.1 §5、§6.1、Q02",
         "F07",
         "U05",
-        "U06"
+        "U06",
+        "GB/T 33589-2026 §10.2：离网转并网须经调度许可，自动同期"
       ],
       "phase1_enabled": true
     },
@@ -659,7 +802,7 @@
       "to": [
         "D"
       ],
-      "trigger": "存在独立证实的物理失电事实：当前参考已经丧失且 K14 已知不成立；或 L3 后连必保负荷仍不能取得实际平衡且无获准转供。单纯到达 SOC_bs 归 M11 专项判断。",
+      "trigger": "存在独立证实的物理失电事实：当前参考已经丧失且 K14 已知不成立；或 L3 后连必保负荷仍不能取得实际平衡且无获准转供。单纯到达 SOC_bs 归 M11 专项判断。V1.7：平衡储能已在有效放电下限、仍须放电且无在线机组时，储能停止交流输出后本岛无源，属物理失电；引擎在同一时刻另占新帧号派生 physicalBlackout（eventId 为 storage-exhausted@<分钟>）并提交 M05，记 STORAGE_EXHAUSTED_BLACKOUT。V1.8：有在线机组但可达出力之和不足时，同样派生 M05（reason = UNIT_CAPACITY_INSUFFICIENT）。",
       "guards": [
         "K14"
       ],
@@ -667,13 +810,14 @@
         "记录失电时刻、受影响负荷与原因；保留已发启动动作，重评安全性"
       ],
       "commit": "P1 故障及 P2 反馈生效后确认供电事实，优先于 M04、M11。",
-      "on_fail": "只是未满足完整备用但仍能供电：不自动 D，记 DEGRADED_RESERVE；数值未知：unresolved",
+      "on_fail": "只是未满足完整备用但仍能供电：不自动 D，记 DEGRADED_RESERVE；数值未知：unresolved。V1.7：储能到下限而有在线机组时，接管结论未知，以 STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED 停算，须宿主在该时刻给出 F03 实际接管或 physicalBlackout。V1.8：有在线机组时先按 runtime.genset_takeover 判定，只有缺可达范围或规则关闭时才停算。",
       "snapshots": [
         "S_PRE",
         "S_RAW"
       ],
       "refs": [
-        "详设 V1.1 §5"
+        "详设 V1.1 §5",
+        "soc_policy.enforcement：到有效保留边界后切断储能交流放电，明确物理无解后执行 M05（V1.7 由引擎派生）"
       ],
       "phase1_enabled": true
     },
@@ -695,7 +839,7 @@
         "先送空母线／首批许可负荷，G 态保留恢复队列，按分组冷负荷恢复"
       ],
       "commit": "获准路径已送电，转 G 后逐批恢复负荷。",
-      "on_fail": "保持 D；路径或容量不满足则阻塞，不将全部负荷当作已恢复",
+      "on_fail": "保持 D；路径或容量不满足则阻塞，不将全部负荷当作已恢复。配置 dispatchPermitRequired 时，提交帧缺少或不匹配的调度许可按未决停算（V1.4）。",
       "snapshots": [
         "S_PRE",
         "S_STEADY"
@@ -703,7 +847,8 @@
       "refs": [
         "详设 V1.1 §5、§8.3",
         "K06：单侧无压分支",
-        "M07：同刻后备路径"
+        "M07：同刻后备路径",
+        "GB/T 33589-2026 §10.1.1、§10.1.3：依托外部电网启动须经调度许可"
       ],
       "phase1_enabled": true
     },
@@ -716,7 +861,7 @@
       "to": [
         "B"
       ],
-      "trigger": "ready.M07 仅包含 K11、准备定时到期、启动步骤和重试资格等本路径前提。并离网型另须已排除可执行或在途的 M06；由 SCXML 按 controlledShutdown 决定是否额外要求 k16===true。",
+      "trigger": "ready.M07 仅包含 K11、准备定时到期、启动步骤和重试资格等本路径前提。并离网型另须已排除可执行或在途的 M06；由 SCXML 按 controlledShutdown 决定是否额外要求 k16===true。进入 B 前核对 PCC（含串联隔离开关）实际分闸，合位时按 PCC_MODE_MISMATCH 停算，防止黑启动向公网侧反送电。",
       "guards": [
         "K11"
       ],
@@ -725,7 +870,7 @@
         "进入首步 WAIT，预约动作和超时。"
       ],
       "commit": "选定序列并进入首步 WAIT；服务范围随各步实际操作更新。",
-      "on_fail": "保持 D，记录原因及 retry_due。有效或在途的 M06 优先；受控停机后的 K16 未满足或未知时等待。普通失电和普通失电恢复失败的重试无 K16 要求。",
+      "on_fail": "保持 D，记录原因及 retry_due。有效或在途的 M06 优先；受控停机后的 K16 未满足或未知时等待。普通失电和普通失电恢复失败的重试无 K16 要求。黑启动储能处于退出掩码时不进入 B，已上报的 K11 作废。V1.5：重试间隔未到或尝试次数已达上限时保持 D，并以 BLACKSTART_WAITING 记 RETRY_INTERVAL_PENDING 或 RETRY_LIMIT_REACHED。",
       "snapshots": [
         "S_BS"
       ],
@@ -733,7 +878,8 @@
         "详设 V1.1 §5、§9、§10.2",
         "M06：直接送电优先",
         "K16：SCXML 依据 controlledShutdown 条件单独判断，不计入 ready.M07",
-        "M09：重试期间继承同一受控停机标志"
+        "M09：重试期间继承同一受控停机标志",
+        "GB/T 47850-2026 §4.2、§5、§7.1：黑启动方案、黑启动电源条件，黑启动前确认并网点开关已分闸"
       ],
       "phase1_enabled": true
     },
@@ -767,7 +913,8 @@
         "方法 V1.0 §10：暂定历史门控列入后续",
         "M09",
         "L01",
-        "M11"
+        "M11",
+        "GB/T 47850-2026 §6、§7.2～7.4：黑启动电源、分布式电源与负荷依次恢复"
       ],
       "phase1_enabled": true
     },
@@ -780,20 +927,21 @@
       "to": [
         "D"
       ],
-      "trigger": "源故障、辅电失效、步超时或明确的关键步骤校核失败",
+      "trigger": "源故障、辅电失效、步超时（入口 entry_timeout_s、动作 timeout_s）、黑启动总时长超过 maxDurationMin，或明确的关键步骤校核失败。校核超时 check_timeout_s 属证据缺失，按未决停算，不作 M09",
       "guards": [],
       "actions": [
         "按路径表退出／隔离，取消失效操作，累计实际耗能与失供，增加失败次数。",
         "保留本轮进入 B 时的 controlledShutdown 标志，使受控停机后的重试仍检查 K16。"
       ],
       "commit": "失败事实确认，执行已配置的安全退出；已耗能量及真实供电保留。",
-      "on_fail": "经有时间间隔的重试许可后才能再 M07；纯数值不收敛记 unresolved 并暂停正式推进",
+      "on_fail": "经有时间间隔的重试许可后才能再 M07（V1.5 由引擎按 blackstart.retry 执行）；纯数值不收敛记 unresolved 并暂停正式推进。同帧 M10 已实际复电时由 M10 优先",
       "snapshots": [
         "S_BS"
       ],
       "refs": [
         "详设 V1.1 §5",
-        "M07"
+        "M07",
+        "GB/T 47850-2026 §4.4：危及人身和设备安全的异常时立即中止黑启动"
       ],
       "phase1_enabled": true
     },
@@ -815,14 +963,15 @@
         "取消未执行 B 操作，保持实际已带电范围，完成电网送电后进入 G 恢复队列"
       ],
       "commit": "获准中止并完成电网送电。",
-      "on_fail": "项目默认不允许中止 B。若条件不满足保持 B，按既定步骤进入 I 后再按 M04 同期；若有在线机组，还须按 Q02 核定并网或过渡许可。",
+      "on_fail": "项目默认不允许中止 B。若条件不满足保持 B，按既定步骤进入 I 后再按 M04 同期；若有在线机组，还须按 Q02 核定并网或过渡许可。同帧 M09 成立时 M10 优先（V1.3）。项目不允许中止而同帧又报失败与公网复电时，按 BLACKSTART_EXIT_CONFLICT 停算。配置 dispatchPermitRequired 时，提交帧缺少或不匹配的调度许可按未决停算（V1.4）。",
       "snapshots": [
         "S_PRE",
         "S_STEADY"
       ],
       "refs": [
         "详设 V1.1 §5、Q02、Q09",
-        "M04"
+        "M04",
+        "GB/T 33589-2026 §10.2.1：转并网须经调度许可"
       ],
       "phase1_enabled": true
     },
@@ -835,7 +984,7 @@
       "to": [
         "D"
       ],
-      "trigger": "仅在 I 且黑启动预留保护启用。在参考储能有效 SOC_bs 向下穿越（bsEdge）且净放电时评估。无已带载接管机组或连续接管 K14 已知不成立，且储备放宽明确不成立。首次恢复低 SOC 充电及未重武装时不视为新穿越。 bsEdge 必须来自与当前 fsm.evaluate 的 socSeq 一致的最新有效 fsm.soc。",
+      "trigger": "仅在 I 且黑启动预留保护启用。在参考储能有效 SOC_bs 向下穿越（bsEdge）且净放电时评估。无已带载接管机组或连续接管 K14 已知不成立，且储备放宽明确不成立。首次恢复低 SOC 充电及未重武装时不视为新穿越。 bsEdge 必须来自与当前 fsm.evaluate 的 socSeq 一致的最新有效 fsm.soc。 V1.3：入孤网（M01、M02）重新武装后，或参考组成员变化后，SOC 已处于 SOC_bs 处或以下且须放电时，以同一时刻新帧号的瞬时样本（instant=true）产生 bsEdge。",
       "guards": [
         "K14"
       ],
@@ -853,7 +1002,8 @@
         "F03：是否能连续接替由 K14 核定",
         "K11：仅在 release_if_genset_blackstart 已启用时，验证具有独立启动电源的合格柴发，作为放宽条件",
         "M07：停机后的恢复另行判断 K11、K16；两者不属于本次停机的直接守卫",
-        "M05、M04：P2 反馈后 I 态仲裁"
+        "M05、M04：P2 反馈后 I 态仲裁",
+        "GB/T 47850-2026 §4.3：正常运行期间黑启动电源应预留黑启动所需能量"
       ],
       "phase1_enabled": true
     },
@@ -914,7 +1064,7 @@
       "to": [
         "IG"
       ],
-      "trigger": "IEG 中储能失去参考资格或到达受保护 SOC_bs，已在线机组满足 K14 且可连续接替。",
+      "trigger": "IEG 中储能失去参考资格或到达受保护 SOC_bs，已在线机组满足 K14 且可连续接替。V1.8：平衡储能到有效放电下限且在线机组可达出力足够时，引擎在同一时刻另占新帧号派生 F03（eventId 为 storage-exhausted@<分钟>），此后由参考机组平衡，见 runtime.genset_takeover。",
       "guards": [
         "K14"
       ],
@@ -922,12 +1072,13 @@
         "完成参考转移到机组，维持 I；遇 SOC_bs 时停止储能放电以保留预留能量。"
       ],
       "commit": "已带载机组完成获准连续接管。",
-      "on_fail": "一般参考故障无法连续接管时按 M05；因受保护 SOC_bs 到界、接管失败且放宽条件不成立时走 M11；未知标记 unresolved。",
+      "on_fail": "一般参考故障无法连续接管时按 M05；因受保护 SOC_bs 到界、接管失败且放宽条件不成立时走 M11；未知标记 unresolved。V1.8：储能耗尽时可达出力不足按 M05；缺可达范围或规则关闭时停算。",
       "snapshots": [],
       "refs": [
         "详设 V1.1 §6.1",
         "M05",
-        "M11"
+        "M11",
+        "runtime.genset_takeover：储能耗尽时的简化 K14 判定（V1.8，用户确认）"
       ],
       "phase1_enabled": true
     },
@@ -1284,7 +1435,7 @@
         "强制分闸、移除可供容量并闭锁，不受 T_on_min 限制。"
       ],
       "commit": "实际故障、跳闸或燃料边界发生。",
-      "on_fail": "无强制退出事实时沿当前阶段；故障原因未清除时保持闭锁。",
+      "on_fail": "无强制退出事实时沿当前阶段；故障原因未清除时保持闭锁。IG 态参考机组跳闸后由储能自跟网切换为构网接管（IG→IE）属预留扩展，首期不调度：缺少接管或失电事实时按 REFERENCE_SOURCE_LOST 停算。",
       "snapshots": [],
       "refs": [
         "详设 V1.1 §6.2"
@@ -1445,7 +1596,7 @@
       "to": [
         "$shed_stage"
       ],
-      "trigger": "K09 且满足至少一个分支：① K04(R_min) 不成立、无在线源即时增供；② 无带载机组、SOC_shed 已武装，参考储能在净放电时发生有效向下穿越 shedEdge，且无恢复后回差抑制。两分支分别记录。 SOC 分支仅在 I 使用与当前 socSeq 一致的最新有效 shedEdge。",
+      "trigger": "K09 且满足至少一个分支：① K04(R_min) 不成立、无在线源即时增供；② 无带载机组、SOC_shed 已武装，参考储能在净放电时发生有效向下穿越 shedEdge，且无恢复后回差抑制。两分支分别记录。 SOC 分支仅在 I 使用与当前 socSeq 一致的最新有效 shedEdge。 V1.3：SOC 分支同样接受瞬时样本产生的 shedEdge。",
       "guards": [
         "K04",
         "K09"
@@ -1523,12 +1674,15 @@
       "id": "L04",
       "layer": "L",
       "from": [
+        "L0",
+        "L1",
+        "L2",
         "L3"
       ],
       "to": [
         "$same"
       ],
-      "trigger": "连现有必保负荷实际功率平衡也不成立，且无已获准的保供转移",
+      "trigger": "连现有必保负荷实际功率平衡也不成立，且无已获准的保供转移。“L3”指已用尽允许切除的组：项目不足三级可切负荷或深级组已不在供时，按无剩余在供可切组判定",
       "guards": [],
       "actions": [
         "已确认物理不可供时触发 M05；仅缺备用时记 DEGRADED_RESERVE。"

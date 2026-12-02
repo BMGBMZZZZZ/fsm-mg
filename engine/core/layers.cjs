@@ -3,6 +3,7 @@
 // 冻结来源：EMS调度参考包_20261120/算例/运行依赖/island-layers.cjs
 // SHA-256: ea0e0cfeb302f21d5d898996a83bcfb76369e592e74535f45ed36324a0b4bb9f
 // 扩展：F4 动态负荷分级、复载资格和经济减载守卫。保留实际供电事实和缺供原因。
+// 2026-11 修订：L04 以“无剩余在供可切组”判定，不限 L3，见 docs/engine-review.md。
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -349,7 +350,9 @@ class IslandLayers {
     if (!['G','I'].includes(this.mode)) return stop('ORDINARY_LOAD_ACTION_UNAVAILABLE');
     const candidates = [...this.loads.values()].filter(row => row.stage > 0 && row.served);
     if (e.rule === 'L04') {
-      if (this.mode !== 'I' || this.L !== 'L3' || candidates.length) return stop('L04_SOURCE_STATE_MISMATCH');
+      // 规则表 from=L3 指“已用尽允许切除的组”。项目只配一、二级可切负荷，或深级组因故障／待复电
+      // 已不在供时，最深可达级低于 L3；以无剩余在供可切组判定，避免物理缺额被静默忽略。
+      if (this.mode !== 'I' || candidates.length) return stop('L04_SOURCE_STATE_MISMATCH');
       const gate = proof(e.actual,'PHYSICAL_DEFICIT_UNCONFIRMED') || proof(e.approved,'NO_FEASIBLE_TRANSFER_UNCONFIRMED');
       return gate || ok({changed:false,request:'M05'});
     }
