@@ -1,0 +1,113 @@
+{
+ "schema": "balance-output.v1",
+ "scenario_id": "WEEK__reserve_first__load_following__isl114",
+ "passed": true,
+ "items": [
+  {
+   "id": "C01",
+   "name": "每个区间 |residual_MW| ≤ 1e-6（并按定义式由各列重算核对）",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C02",
+   "name": "duration_h 合计 = horizon_min / 60（并核对区间首尾相接）",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C03",
+   "name": "SOC 在 [soc_min, soc_max] 内",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C04",
+   "name": "on__X = 0 时 P__X__MW = 0；|P__X__MW| ≤ rated_MW",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C05",
+   "name": "P__L + Pshed__L = Pdem__L；P__X + Pcurt__X = Pavail__X（且各项非负）",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C06",
+   "name": "grid_connected = false 时 P__GRID__MW = 0，且 reference_source 不为 GRID",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C07",
+   "name": "reference_source 对应电源在该区间 on = 1（D 态豁免）",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C08",
+   "name": "所有 event_id 都能在 events.csv 中找到",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": []
+  },
+  {
+   "id": "C09",
+   "name": "窗口级：窗口和恢复段以外的区间与基准场景逐行一致（容差 1e-6）",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": [],
+   "detail": "年级场景不适用",
+   "not_applicable": true
+  },
+  {
+   "id": "C10",
+   "name": "窗口级：recovery_end_min ≥ end_min，各窗口不重叠",
+   "passed": true,
+   "n_fail": 0,
+   "first_fail": [],
+   "detail": "年级场景：核对 windows 为空、window_id 全空",
+   "not_applicable": true
+  }
+ ],
+ "extras": [
+  {
+   "id": "X1",
+   "name": "A 曲线落在可行域 B 内（feasibility.csv 无越界）",
+   "passed": true,
+   "value": 0
+  },
+  {
+   "id": "X2",
+   "name": "储能能量账残差（逐区间 max |ΔE − 充放电折算|，MWh）",
+   "passed": true,
+   "value": 7.993605777301127e-15
+  },
+  {
+   "id": "X3",
+   "name": "state / state_before / state_after 均在 states.json 中，grid_connected 与状态码一致",
+   "passed": true,
+   "value": 0,
+   "first_fail": []
+  },
+  {
+   "id": "X4",
+   "name": "每个事件恰有 PRE / POST 两个快照",
+   "passed": true,
+   "first_fail": []
+  }
+ ],
+ "interpretations": [
+  "C07: D 态豁免——全岛失电时没有参考源，reference_source 留空",
+  "C03: 用全站 SOC（含降额冻结电量）判定；降额期间可用部分的 SOC 由引擎保证在窗口内",
+  "C09: 逐行比较时不比 interval_id 与 window_id（窗口内区间数可能不同，导致其后行号整体平移）"
+ ]
+}

@@ -1,0 +1,4 @@
+event_id,type,t_min,affected,state_before,state_after,ext__rule,ext__t_nominal_min
+EV01,UNPLANNED_ISLANDING,6840.0,GRID,G,I,M01,6840.0
+EV02,DG_UNIT_FAIL,6960.0,DG,I,I_DG_N1,,6960.0
+TR_M04_7565,RECONNECT,7565.0,GRID,I,G,M04,7565.0

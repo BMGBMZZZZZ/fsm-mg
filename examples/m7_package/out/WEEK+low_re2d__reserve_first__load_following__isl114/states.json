@@ -1,0 +1,142 @@
+[
+ {
+  "code": "G",
+  "name": "并网运行",
+  "layer": 1,
+  "grid_connected": true,
+  "description": "并网运行，无设备事件生效"
+ },
+ {
+  "code": "I",
+  "name": "孤网运行",
+  "layer": 1,
+  "grid_connected": false,
+  "description": "孤网运行，无设备事件生效"
+ },
+ {
+  "code": "D",
+  "name": "全岛失电",
+  "layer": 1,
+  "grid_connected": false,
+  "description": "全岛失电，无设备事件生效"
+ },
+ {
+  "code": "B",
+  "name": "黑启动",
+  "layer": 1,
+  "grid_connected": false,
+  "description": "黑启动，无设备事件生效"
+ },
+ {
+  "code": "G_N1",
+  "name": "并网运行 + 并网点 N-1 / 限值降低",
+  "layer": 2,
+  "grid_connected": true,
+  "description": "并网运行，并网点 N-1 / 限值降低（grid_derate）生效"
+ },
+ {
+  "code": "G_DG_N1",
+  "name": "并网运行 + 柴发机组故障",
+  "layer": 2,
+  "grid_connected": true,
+  "description": "并网运行，柴发机组故障（gen_unit_failure）生效"
+ },
+ {
+  "code": "G_ESS_DR",
+  "name": "并网运行 + 储能降额",
+  "layer": 2,
+  "grid_connected": true,
+  "description": "并网运行，储能降额（bess_derate）生效"
+ },
+ {
+  "code": "G_RE_DROP",
+  "name": "并网运行 + 新能源出力骤降",
+  "layer": 2,
+  "grid_connected": true,
+  "description": "并网运行，新能源出力骤降（re_drop）生效"
+ },
+ {
+  "code": "I_N1",
+  "name": "孤网运行 + 并网点 N-1 / 限值降低",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "孤网运行，并网点 N-1 / 限值降低（grid_derate）生效"
+ },
+ {
+  "code": "I_DG_N1",
+  "name": "孤网运行 + 柴发机组故障",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "孤网运行，柴发机组故障（gen_unit_failure）生效"
+ },
+ {
+  "code": "I_ESS_DR",
+  "name": "孤网运行 + 储能降额",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "孤网运行，储能降额（bess_derate）生效"
+ },
+ {
+  "code": "I_RE_DROP",
+  "name": "孤网运行 + 新能源出力骤降",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "孤网运行，新能源出力骤降（re_drop）生效"
+ },
+ {
+  "code": "D_N1",
+  "name": "全岛失电 + 并网点 N-1 / 限值降低",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "全岛失电，并网点 N-1 / 限值降低（grid_derate）生效"
+ },
+ {
+  "code": "D_DG_N1",
+  "name": "全岛失电 + 柴发机组故障",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "全岛失电，柴发机组故障（gen_unit_failure）生效"
+ },
+ {
+  "code": "D_ESS_DR",
+  "name": "全岛失电 + 储能降额",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "全岛失电，储能降额（bess_derate）生效"
+ },
+ {
+  "code": "D_RE_DROP",
+  "name": "全岛失电 + 新能源出力骤降",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "全岛失电，新能源出力骤降（re_drop）生效"
+ },
+ {
+  "code": "B_N1",
+  "name": "黑启动 + 并网点 N-1 / 限值降低",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "黑启动，并网点 N-1 / 限值降低（grid_derate）生效"
+ },
+ {
+  "code": "B_DG_N1",
+  "name": "黑启动 + 柴发机组故障",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "黑启动，柴发机组故障（gen_unit_failure）生效"
+ },
+ {
+  "code": "B_ESS_DR",
+  "name": "黑启动 + 储能降额",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "黑启动，储能降额（bess_derate）生效"
+ },
+ {
+  "code": "B_RE_DROP",
+  "name": "黑启动 + 新能源出力骤降",
+  "layer": 2,
+  "grid_connected": false,
+  "description": "黑启动，新能源出力骤降（re_drop）生效"
+ }
+]
