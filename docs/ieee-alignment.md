@@ -1,4 +1,4 @@
-# 对照 IEEE 微电网标准的差距分析与 V1.9 修订
+# 对照 IEEE 微电网标准的差距分析与 V1.9、V1.10 修订
 
 V1.9 把四份 IEEE 标准中状态机能够承担的要求落到了回放引擎和报告里，转换结构（G、I、D、B 与 M01～M11）没有改动。新增的校核全部按配置开启，三份原样算例的输出与 V1.8 逐字节相同。电压、频率和功率的暂态指标仍不在模型范围内，需要由电磁暂态或硬件在环试验给出。
 
@@ -63,7 +63,7 @@ IEEE Std 2030.7-2017 第 5.3.2 条和图 4 规定，过渡功能在两个稳态�
 | `config.loads[].customers` | 非负数 | 该负荷组的用户数，用于可靠性指标 | 每组按 1 户 |
 | `config.reliability.sustainedMin` | 分钟 | 持续停电的界限 | 5 |
 
-同期限值没有默认值。国内项目可取并网协议或同期装置整定值；采用 IEEE Std 1547 的项目按其同期参数表取值。
+同期限值没有默认值。**用户确认（V1.10）：本项目按国内并网协议取值**，即 `syncLimits` 取并网协议或同期装置整定值，`gridStableMin` 与 `gridStableAfterUnplannedMin` 按 GB/T 33589-2026 与调度许可确定（10(6)～35 kV 以调度许可为准）。引擎不内置 IEEE Std 1547 的同期参数表，IEEE 的数值只在第 6 节作对比。
 
 ## 4 新增输出
 
@@ -123,14 +123,15 @@ IEEE Std 2030.9-2019 第 13.2.1 条把 ASAI 写作 (1 − LOLP)×100%，这里�
 | 计划离网前的交换功率 | GB/T 33589-2026 第 10.3.2 条：宜降至最大交换功率的 5% 以内 | 2030.7 第 7.2.2 条 b：把 P、Q 调到 0；2030.8 第 5.1 节：降到接近零电流 | 沿用 5%，`pcc.islandPreadjustRatio` 可调小 |
 | 再并网前的等待时间 | GB/T 33589-2026 第 10.1.2 条 b：380 V 接入须连续 1 min 合格；10(6)～35 kV 以调度许可为准 | 1547.4 第 4.4.4 条：可延时至多 5 min，非计划解列可再延长 | `gridStableMin` 与 `gridStableAfterUnplannedMin` 由项目给出 |
 | 再并网的许可 | GB/T 33589-2026 第 10.2.1 条：须经调度许可 | 2030.8 第 5.1 节：再并网指令，或公网恢复正常达规定时间后自动再并网 | 沿用 `dispatchPermitRequired` |
-| 黑启动电源 | GB/T 47850-2026（V1.5 已按此实现预留） | 2030.9 第 9.4 节、2030.8 附录 B.1：可调度机组或储能均可 | 首期只支持储能 |
+| 黑启动电源 | GB/T 47850-2026（V1.5 已按此实现预留） | 2030.9 第 9.4 节、2030.8 附录 B.1：可调度机组或储能均可 | V1.10 起储能、柴发均可，见第 9 节 |
 
 ## 7 仍未覆盖的事项
 
 | 事项 | 依据 | 建议 |
 | --- | --- | --- |
-| 柴发黑启动 | 2030.9 第 9.4 节 c) 5)；2030.8 附录 B.1 | 仍按[修订记录](engine-review.md)第 8.1 节的扩展计划。纯离网项目储能耗尽后目前没有恢复路径 |
-| 用 EDO 自动判定 M01、M03 | 2030.7 第 6.1 条 | 目前只对照。若要在宿主未给出接管结论时由预案判定，需要确认只核稳态容量是否可接受 |
+| 柴发黑启动 | 2030.9 第 9.4 节 c) 5)；2030.8 附录 B.1 | **V1.10 已实现**，见第 9 节 |
+| 用 EDO 自动判定 M01、M03 | 2030.7 第 6.1 条 | **用户确认（V1.10）：只做对照，不参与判定。** 失网帧仍须由宿主给出 `fastTransfer` 或 `transferEvidence` |
+| F04（IE → IG，机组在旧参考退出前直接接替） | 2030.7 第 7.2.3 条 | 仍未启用 |
 | 计划性断电切换再并网 | 1547.4 第 4.4.4 条 | 目前只能表示为 I → D → G（M05 或 M11 后接 M06），没有“按计划停电后并网”的专用规则 |
 | 多个孤岛错开再并网 | 1547.4 第 4.4.4 条 | 属多岛模型 |
 | 长时间孤网的时钟累积误差 | 1547.4 第 6.1 节 | 需要频率积分，分钟级模型不覆盖 |
@@ -162,3 +163,61 @@ node bin/fsm-mg.cjs examples/ieee-islanding-cycle.json --output cycle.result.jso
 以上数值由 [`tests/ieee.test.cjs`](../tests/ieee.test.cjs) 逐项断言，该文件共 12 项测试，另覆盖同期超限、失电母线送电、N-1 备用、预案随负荷变化、检查点恢复和命令行报告。
 
 [校核函数](../engine/core/ieee_checks.cjs) · [报告模块](../engine/core/ieee_report.cjs) · [规则表 `runtime` 各项](../engine/model/transition_rules.json)
+
+## 9 柴发黑启动（V1.10）
+
+**问题。** V1.9 及以前只有储能黑启动。储能耗尽或黑启动储能不合格时，M07 不成立，纯离网项目会一直停在 D。IEEE Std 2030.9-2019 第 9.4 条 c) 5) 的黑启动步序是：与公网断开，分开各电源与负荷支路，由稳定电源（柴发或储能）建立母线电压，各电源支路逐路并入，负荷按优先级投入。IEEE Std 2030.8-2018 附录 B.1 同样把可调度机组和储能都列为黑启动电源。
+
+**做法。** 转换结构不变（D → B → I 仍为 M07、M08、M09）。引擎在 M07 处选电源，B 内执行所选电源的步骤表。
+
+| 参数 | 取值 | 含义 | 未配置时 |
+| --- | --- | --- | --- |
+| `config.blackstart.genset.unitId` | `config.units` 中的机组 | 黑启动机组 | 只有储能黑启动 |
+| `config.blackstart.genset.steps` | 与储能步骤表同格式 | 柴发黑启动的步序 | 必填 |
+| `config.blackstart.genset.minFuelHours` | 小时，大于 0 | 进入黑启动所需的燃料可用时长 | 不核燃料；受控停机后须另给 `dieselContinuation` |
+| `config.blackstart.genset.maxLoadStepMW` | MW，大于 0 | 单批投入负荷的上限 | 不核 |
+| `config.blackstart.sourcePriority` | `ess`、`genset` 的次序 | 两种电源并存时的选取次序 | 储能在前 |
+| `recovery.k11Genset` | 布尔 | 宿主确认的柴发黑启动条件：自启动电源、燃料与冷却、无闭锁 | 柴发路径不成立 |
+| `recovery.gensetFuelHours` | 小时 | 当前燃料按预计负荷可运行的时长 | 配置了 `minFuelHours` 时记 `GENSET_FUEL_UNCONFIRMED` |
+
+`minFuelHours` 与 `maxLoadStepMW` 没有标准规定值，由机组厂家数据和项目运行规程确定。只配置柴发时不要求 `soc.bs`，储能黑启动的参数（`budgetMWh`、`pvStableMin` 等）不得出现。
+
+**判据。**
+
+- **M07 的柴发就绪条件。** `recovery.k11Genset` 为真；机组不在故障或检修退出中；机组处于 OFF、STARTING、WARMING 或 READY；处于 OFF 时启动次数未达 `maxAttempts`；配置 `minFuelHours` 时 `gensetFuelHours ≥ minFuelHours`。重试间隔与次数上限与储能路径共用 `blackstart.retry`。
+- **K16。** 受控停机（M11）后再次黑启动时，储能路径仍看光伏接续窗口；柴发路径在燃料达标（须配置 `minFuelHours`）或 `recovery.dieselContinuation` 为真时成立。
+- **选取。** 按 `sourcePriority` 取第一条就绪且（受控停机后）K16 成立的路径。所选电源写入 M07 转换记录的 `blackstartSource`，IEEE 报告的停电过程中同名字段随之给出。
+- **B 内。** 机组经 U01～U04 启动并合闸，合闸后可作 `supply.balanceBy`。负荷由 `service` 分批投入，单批超过 `maxLoadStepMW` 记 `BLACKSTART_LOAD_STEP_EXCEEDED`（只留痕）。
+- **M08。** 提交帧的 `reference` 须为该机组，否则以 `BLACKSTART_REFERENCE_MISMATCH` 停算。进入 I 后 F 为 IG；储能以跟网方式并入后，转构网须另经 F05。
+- **保持 D 的原因。** `BLACKSTART_WAITING` 增加 `GENSET_OUTAGE_ACTIVE`、`GENSET_STATE_UNCONFIRMED`、`GENSET_START_ATTEMPTS_EXHAUSTED`、`GENSET_FUEL_UNCONFIRMED`、`GENSET_FUEL_INSUFFICIENT`。机组退出期间已上报的 `k11Genset` 作废并记 `BLACKSTART_PERMIT_INVALIDATED`。M08 或 M09 后 `k11Genset` 作废，须重新上报。
+
+**假设与适用范围。**
+
+- 只核步序、许可和稳态有功平衡。空充变压器的励磁涌流与电压跌落、突加负荷和电动机起动时的频率与电压暂态、孤网短路容量下的保护灵敏度，由暂态仿真和保护整定计算确认，结论以各步的 `dynamicPermit` 回传。
+- `maxLoadStepMW` 只比较单帧投入负荷的稳态功率之和，不等同于机组的突加负荷能力校核。机组突加负荷能力可参照 ISO 8528-5 的性能等级（版本以项目采用为准，本次未核原文）。
+- 机组空载带母线阶段出力为 0 MW。给了 `unitRanges` 时其 `minMW` 须为 0，否则该阶段会因越下限停算；U04 提交会清除该机组原有的可达范围，须在合闸帧或之后重新给出。
+- 一次黑启动只用一台机组建压。多机并列建压、柴发与储能同时建压不在本版范围内。
+- 柴发黑启动后 F 为 IG。IG 态参考机组跳闸后由储能接管仍属预留项。
+- GB/T 47850-2026 的条款按仓库既有记录引用，本次未核原文。
+
+**验算案例。** [`examples/blackstart-genset.json`](../examples/blackstart-genset.json)，25 min，并网型，储能未配置黑启动。负荷 CRIT 0.4 MW（10 户）、S1 0.3 MW（40 户），DG1 可达范围 0～1 MW，`minFuelHours` 4 h，上报燃料 12 h。
+
+| 时刻（min） | 事件 | 方式 |
+| --- | --- | --- |
+| 0～1 | 并网，公网供 0.7 MW | G |
+| 1 | 失网，无接续电源（M03） | D |
+| 2 | 宿主上报 `k11Genset` 与燃料 12 h，选定柴发（M07） | B |
+| 2.5、3.5、4.5 | U01 启动、U02 暖机、U03 就绪 | B |
+| 5 | U04 合闸带空母线 | B |
+| 6 | 投入 CRIT 0.4 MW（不超过 `maxLoadStepMW` 0.5 MW） | B |
+| 7 | 末步校核通过，参考源为 DG1（M08） | I，F = IG |
+| 9 | L02 恢复 S1 | I |
+| 20 | 同期合闸（M04），DG1 并网运行 0.2 MW | G |
+
+手算与回放结果一致：
+
+- 柴油电量 = (0.4 × 3 + 0.7 × 11 + 0.2 × 5) / 60 = 0.1650 MWh（6～9、9～20、20～25 min）。
+- 公网电量 = (0.7 × 1 + 0.5 × 5) / 60 = 0.0533 MWh。
+- 缺供电量 = (0.4 × 5 + 0.3 × 8) / 60 = 0.0733 MWh（CRIT 1～6 min，S1 1～9 min）。
+- 停电过程：1～7 min，共 6 min，其中黑启动 5 min，`blackstartSource` 为 DG1，`restoredBy` 为 `black_start`。
+- 可靠性：CRIT 停电恰为 5 min，不大于持续停电界限 5 min，计为短时停电。SAIDI = 40 × 8 / 50 = 6.4 min／户，MAIDI = (10 × 5 + 40 × 8) / 50 = 7.4 min／户。

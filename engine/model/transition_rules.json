@@ -1,6 +1,6 @@
 {
   "name": "矿山微电网状态机转换规则表",
-  "version": "1.9",
+  "version": "1.10",
   "date": "2026-12-05",
   "sources": [
     {
@@ -127,7 +127,7 @@
       "X06"
     ],
     "topology_scope": "X01/X04 跟踪单岛内设备掩码、故障、修复与重识别；X02/X03 仅限单岛内转供与倒闸。拟分裂、合并、跨岛供电、出现多个需分别推演的供电岛时，保留动作事实与时间，标记超出首期，停止向后发布该范围的单岛结果并交多岛扩展。普通负荷／馈线退出按实际隔离、失供计量。",
-    "source_scope": "F04 特殊直接接替保留给扩展。M01/M02 的获准机组参考、IEG→IG 的 F03 与 B→I 的合法 IG 仍按实际状态处理。IG 态参考机组失去后由储能构网接管（IG→IE）预留至扩展阶段。V1.8：柴发黑启动（D 态由柴发自启动建压、逐步带载后进入 I）与 F04 一并列入扩展阶段（用户确认）。",
+    "source_scope": "F04 特殊直接接替保留给扩展。M01/M02 的获准机组参考、IEG→IG 的 F03 与 B→I 的合法 IG 仍按实际状态处理。IG 态参考机组失去后由储能构网接管（IG→IE）预留至扩展阶段。V1.10：柴发黑启动已实现（runtime.genset_blackstart，D 态由柴发自启动、合闸带空母线、逐步带载后进入 I，F 为 IG）；F04 仍列入扩展阶段。",
     "blackstart_scope": "逐步校核后正式推进。待验证或纯数值不收敛停在当前检查点，已发生的能耗和供电区间照录；关键步骤明确物理失败按 M09 或已配置安全回退。AT45 的 provisional 分支归后续。",
     "project_scope": "纯离网禁止通往 G，并强制启用黑启动能量保护；并离网型 I 态按 Q13 配置。不支持黑启动后向并网联络线充电（GB/T 47850-2026 第 4.1、7.4.2 条），本项目确认无此需求，I 态 PCC 合位仍按 PCC_MODE_MISMATCH 停算。",
     "project_options": "M10 为可配置路径，默认关闭；并网柴发及再并网退出和临时并网许可按 Q02。"
@@ -210,7 +210,8 @@
     "island_reserve": "V1.9：配置 config.islandReserve 时，孤网态逐区间核对上调备用（IEEE Std 1547.4-2011 第 4.4.3 条；IEEE Std 2030.7-2017 附录 B.4.3.3 e）。可用备用 = 在线机组（可达上限 − 当前出力）之和 + 有效储能（放电功率上限 − 当前交流出力）之和，储能到放电下限时计 0。要求值取 minMW 与 minRatio × 在供负荷中的大者；coverLargestUnit 为真时另要求失去任一在线电源后其余电源的备用不小于该电源的当前出力。不足时按连续时段汇总于 result.islandReserve，时段开始时记 ISLAND_RESERVE_SHORTFALL；缺可达范围的机组或缺放电功率上限的储能不计入，并记 ISLAND_RESERVE_SOURCE_UNKNOWN。只记录、不停算。只核稳态功率，不核能量可持续时间和失去电源后的频率、电压暂态。",
     "edo": "V1.9：配置 config.edo 时，并网态逐区间按当前实况更新应急调度指令预案（IEEE Std 2030.7-2017 第 6.1 条：EDO 预先算好并持续更新，转入非计划离网调度模式时立即执行；IEEE Std 1547.4-2011 第 4.4.1、4.4.2 条）。构网电源为能量高于放电下限的有效储能（按放电功率上限计）和有可达范围的在线机组（按可达上限计）；新能源默认不计入，edo.renewables='actual' 时按当前出力计入。本地容量小于在供负荷加辅电、网损之和乘以（1 + edo.reserveRatio）时，按减载级别由低到高整级切除，直至满足。结论为 ride_through（无须切负荷）、shed_required（给出须切的负荷组）、insufficient（切完可切负荷仍不足）或 no_reference（没有可用的构网电源），按连续时段汇总于 result.edo；后两种在时段开始时记 EDO_ISLANDING_NOT_SURVIVABLE。实际发生非计划离网（M01 或 M03）时，把失网前最后一个并网区间的预案与本帧实际结果对照，列入 result.edo.outcomes，不一致时记 EDO_OUTCOME_DIFFERS。预案只作参考与对照，不改变 M01、M03 的提交条件；只核稳态功率。",
     "setting_groups": "V1.9：配置 config.settingGroups.required（运行方式到保护定值区的映射）时，按宿主回传的 facts.settingGroup 跟踪当前定值区（IEEE Std 2030.7-2017 第 7.2.2 条 c、第 7.2.3 条 c、第 7.2.4 条 b：过渡中须相应设置就地控制器与保护装置；IEEE Std 1547.4-2011 第 4.4.3、6.7 条）。某区间的运行方式要求的定值区与当前定值区不一致时，按连续时段汇总于 result.settingGroups，时段开始时记 SETTING_GROUP_MISMATCH。只记录、不停算；同一帧内完成切区的不计。",
-    "ieee_report": "V1.9：engine/core/ieee_report.cjs 的 buildIeeeReport(result) 按 IEEE 口径整理一次回放的结果，不改变回放本身：调度模式时间线（IEEE Std 2030.7-2017 图 4）、离网与停电过程的时间（IEEE Std 2030.8-2018 表 3～表 5）、SAIFI、SAIDI、ASAI、MAIDI（IEEE Std 2030.9-2019 第 13.2.1 条）、各类事件现场须采集的 SOE、OSC、CDC（IEEE Std 2030.8-2018 表 C.2）和试验类别覆盖情况。命令行用 --ieee-report <文件> 输出。"
+    "ieee_report": "V1.9：engine/core/ieee_report.cjs 的 buildIeeeReport(result) 按 IEEE 口径整理一次回放的结果，不改变回放本身：调度模式时间线（IEEE Std 2030.7-2017 图 4）、离网与停电过程的时间（IEEE Std 2030.8-2018 表 3～表 5）、SAIFI、SAIDI、ASAI、MAIDI（IEEE Std 2030.9-2019 第 13.2.1 条）、各类事件现场须采集的 SOE、OSC、CDC（IEEE Std 2030.8-2018 表 C.2）和试验类别覆盖情况。命令行用 --ieee-report <文件> 输出。",
+    "genset_blackstart": "V1.10：配置 blackstart.genset={unitId, steps, minFuelHours?, maxLoadStepMW?} 时启用柴发黑启动，可与储能黑启动（blackstart.storageId）并存，也可单独配置；单独配置时不要求 soc.bs。blackstart.sourcePriority 给出选取次序，默认储能在前。柴发的 K11 由宿主以 recovery.k11Genset 上报（自启动电源、燃料与冷却、无闭锁），引擎另核：机组未处于故障或检修退出；机组处于 OFF、STARTING、WARMING、READY；OFF 时启动次数未达 maxAttempts；配置 minFuelHours 时 recovery.gensetFuelHours 已上报且不小于该值。重试间隔与次数上限与储能路径共用 blackstart.retry。受控停机（M11）后的 K16：柴发路径在燃料可用时长达标（须配置 minFuelHours）或 recovery.dieselContinuation 为 true 时成立，不看光伏窗口。M07 提交时选定电源并写入该转移记录的 blackstartSource，B 内按 blackstart.genset.steps 执行；机组经 U01～U04 启动、合闸，合闸后可作 supply.balanceBy。M08 提交帧的 reference 须为 {kind:'genset', id:unitId}，否则以 BLACKSTART_REFERENCE_MISMATCH 停算；进入 I 后 F 为 IG，储能转构网须另经 F05。配置 maxLoadStepMW 时，B 内单帧 service 投入的负荷超过该值记 BLACKSTART_LOAD_STEP_EXCEEDED，只留痕不停算，且只比较稳态功率，不核频率与电压暂态。保持 D 时 BLACKSTART_WAITING 的原因增加 GENSET_OUTAGE_ACTIVE、GENSET_STATE_UNCONFIRMED、GENSET_START_ATTEMPTS_EXHAUSTED、GENSET_FUEL_UNCONFIRMED、GENSET_FUEL_INSUFFICIENT。M08 或 M09 后 recovery.k11Genset 作废，再次黑启动须重新上报。依据：IEEE Std 2030.9-2019 第 9.4 条 c) 5)（黑启动电源可为柴发或储能）、IEEE Std 2030.8-2018 附录 B.1；GB/T 47850-2026 的条款按仓库既有记录引用。maxLoadStepMW 与 minFuelHours 无标准规定值，由机组厂家数据和项目运行规程确定。"
   },
   "soc_policy": {
     "event": "fsm.soc",
@@ -383,6 +384,21 @@
       "source": "V1.9；IEEE Std 2030.8-2018、IEEE Std 2030.9-2019 第 13.2.1 条",
       "previous": "结果只有电量与驻留小时数，没有按 IEEE 口径的调度模式、过渡用时与可靠性指标。",
       "current": "新增 buildIeeeReport 与命令行 --ieee-report（runtime.ieee_report）。"
+    },
+    {
+      "source": "V1.10；用户确认；IEEE Std 2030.9-2019 第 9.4 条 c) 5)",
+      "previous": "柴发黑启动（D→I）与 F04 一并列入扩展阶段，首期不实现。",
+      "current": "柴发黑启动已实现（runtime.genset_blackstart）；F04 仍未启用。"
+    },
+    {
+      "source": "V1.10；用户确认",
+      "previous": "同期限值与并网前稳定时间的取值来源、EDO 是否参与自动判定未定。",
+      "current": "同期限值与稳定时间按国内并网协议（GB/T 33589-2026 及调度许可）配置，引擎不内置 IEEE 默认值；EDO 只与实际结果对照，不参与 M01、M03 的判定。"
+    },
+    {
+      "source": "V1.10",
+      "previous": "断点恢复时，初始 unitRanges 中已被 U04、U05、U06、U10 清除的机组可达范围会被带回。",
+      "current": "恢复前先清空再写入检查点中的 unitRanges。"
     }
   ],
   "dispatch_phases": [
@@ -476,7 +492,7 @@
     {
       "id": "K11",
       "name": "BLACKSTART_OK",
-      "definition": "合格黑启动源、K01、步骤表和必要判据齐全；准备时间满足；预计可覆盖等待与步骤耗能；重试许可成立。黑启动储能处于故障或检修退出时 K11 不成立，退出期间已上报的许可作废，修复后须重新上报。V1.5：M09 后须满足最小重试间隔 retry.minIntervalMin（典型值 10 min），同一次停电内黑启动尝试不超过 retry.maxAttempts（典型值 3 次），达到上限后须由运行人员复位（recovery.blackstartRetryReset）。V1.7：宿主上报的 K11（recovery.k11Other）可带有效期 recovery.validUntilMin，过期后视为未上报，须重新上报。"
+      "definition": "合格黑启动源、K01、步骤表和必要判据齐全；准备时间满足；预计可覆盖等待与步骤耗能；重试许可成立。黑启动储能处于故障或检修退出时 K11 不成立，退出期间已上报的许可作废，修复后须重新上报。V1.5：M09 后须满足最小重试间隔 retry.minIntervalMin（典型值 10 min），同一次停电内黑启动尝试不超过 retry.maxAttempts（典型值 3 次），达到上限后须由运行人员复位（recovery.blackstartRetryReset）。V1.7：宿主上报的 K11（recovery.k11Other）可带有效期 recovery.validUntilMin，过期后视为未上报，须重新上报。 V1.10：柴发作黑启动电源时，宿主以 recovery.k11Genset 上报，引擎另核机组阶段、退出掩码、启动次数与燃料可用时长（runtime.genset_blackstart）。"
     },
     {
       "id": "K12",
@@ -501,7 +517,7 @@
     {
       "id": "K16",
       "name": "RESTORE_WINDOW_OK",
-      "definition": "仅用于受控停机（M11）后的再次黑启动。存在可用柴发作为后续电源时直接成立；否则要求当前光伏可用功率连续 T_pv_stable 不低于“必保负荷 + 最小充电功率”。只用当前和已发生的数据，不使用未来曲线，避免前瞻泄露。不成立时保持 D，防止黑启动后再次耗尽。V1.5：给出 blackstart.requiredPvMW 时按定值；否则按当前必保负荷需求加最小充电功率计算，最小充电功率可配置，未配置时按黑启动能量预算在 rechargeHours（典型值 4 h）内充回计算；定值低于必保负荷时记 K16_THRESHOLD_BELOW_ESSENTIAL_LOAD"
+      "definition": "仅用于受控停机（M11）后的再次黑启动。存在可用柴发作为后续电源时直接成立；否则要求当前光伏可用功率连续 T_pv_stable 不低于“必保负荷 + 最小充电功率”。只用当前和已发生的数据，不使用未来曲线，避免前瞻泄露。不成立时保持 D，防止黑启动后再次耗尽。V1.5：给出 blackstart.requiredPvMW 时按定值；否则按当前必保负荷需求加最小充电功率计算，最小充电功率可配置，未配置时按黑启动能量预算在 rechargeHours（典型值 4 h）内充回计算；定值低于必保负荷时记 K16_THRESHOLD_BELOW_ESSENTIAL_LOAD。V1.10：柴发黑启动路径的 K16 在燃料可用时长不小于 blackstart.genset.minFuelHours 或 recovery.dieselContinuation 为 true 时成立。"
     }
   ],
   "mode_to_source": [
@@ -972,7 +988,7 @@
         "进入首步 WAIT，预约动作和超时。"
       ],
       "commit": "选定序列并进入首步 WAIT；服务范围随各步实际操作更新。",
-      "on_fail": "保持 D，记录原因及 retry_due。有效或在途的 M06 优先；受控停机后的 K16 未满足或未知时等待。普通失电和普通失电恢复失败的重试无 K16 要求。黑启动储能处于退出掩码时不进入 B，已上报的 K11 作废。V1.5：重试间隔未到或尝试次数已达上限时保持 D，并以 BLACKSTART_WAITING 记 RETRY_INTERVAL_PENDING 或 RETRY_LIMIT_REACHED。",
+      "on_fail": "保持 D，记录原因及 retry_due。有效或在途的 M06 优先；受控停机后的 K16 未满足或未知时等待。普通失电和普通失电恢复失败的重试无 K16 要求。黑启动储能处于退出掩码时不进入 B，已上报的 K11 作废。V1.5：重试间隔未到或尝试次数已达上限时保持 D，并以 BLACKSTART_WAITING 记 RETRY_INTERVAL_PENDING 或 RETRY_LIMIT_REACHED。 V1.10：柴发路径不可用时记 GENSET_* 原因（runtime.genset_blackstart）。",
       "snapshots": [
         "S_BS"
       ],
@@ -982,7 +998,8 @@
         "K16：SCXML 依据 controlledShutdown 条件单独判断，不计入 ready.M07",
         "M09：重试期间继承同一受控停机标志",
         "GB/T 47850-2026 §4.2、§5、§7.1：黑启动方案、黑启动电源条件，黑启动前确认并网点开关已分闸",
-        "IEEE Std 2030.7-2017 §7.2.5：T4 黑启动步序由各微电网自定；IEEE Std 2030.9-2019 §9.4 c) 5)：黑启动控制的一般顺序"
+        "IEEE Std 2030.7-2017 §7.2.5：T4 黑启动步序由各微电网自定；IEEE Std 2030.9-2019 §9.4 c) 5)：黑启动控制的一般顺序",
+        "V1.10：runtime.genset_blackstart，柴发黑启动的电源选取与 K16"
       ],
       "phase1_enabled": true
     },
@@ -1018,7 +1035,8 @@
         "L01",
         "M11",
         "GB/T 47850-2026 §6、§7.2～7.4：黑启动电源、分布式电源与负荷依次恢复",
-        "IEEE Std 2030.9-2019 §9.4 c) 5)：建压后分布式电源逐路并入，负荷按优先级逐步投入"
+        "IEEE Std 2030.9-2019 §9.4 c) 5)：建压后分布式电源逐路并入，负荷按优先级逐步投入",
+        "V1.10：柴发黑启动的 M08 提交帧参考源须为该机组（BLACKSTART_REFERENCE_MISMATCH）"
       ],
       "phase1_enabled": true
     },

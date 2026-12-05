@@ -1,0 +1,331 @@
+{
+  "title": "柴发黑启动合成回放",
+  "description": "并网型孤岛，储能不具备黑启动能力，由柴油发电机组黑启动。0 分钟为算例起点，1 分钟失网全停，2 分钟宿主确认柴发黑启动条件，2.5–7 分钟按“机组启动、合闸带空母线、恢复重要负荷”三步执行，7 分钟转为柴发作参考的孤网，9 分钟恢复一级可切负荷，20 分钟同期并网。功率、燃料时长、许可和反馈均为合成条件。",
+  "islandId": "ISLAND-BSG-SIM",
+  "stepMin": 15,
+  "endMin": 25,
+  "init": {
+    "projectType": "grid_tied",
+    "initialMode": "G",
+    "approved": true
+  },
+  "config": {
+    "reference": {
+      "kind": "grid",
+      "id": "PCC"
+    },
+    "sources": [
+      {
+        "id": "ESS1",
+        "kind": "ess",
+        "online": true
+      }
+    ],
+    "storage": [
+      {
+        "id": "ESS1",
+        "baseMWh": 1,
+        "energyMWh": 0.5,
+        "minMWh": 0.1,
+        "maxMWh": 1,
+        "chargeEfficiency": 1,
+        "dischargeEfficiency": 1,
+        "dischargeMaxMW": 0.5,
+        "chargeMaxMW": 0.5
+      }
+    ],
+    "soc": {
+      "ids": [
+        "ESS1"
+      ],
+      "bs": null,
+      "shed": 0.3,
+      "start": null,
+      "delta": 0.01
+    },
+    "units": [
+      {
+        "id": "DG1",
+        "phase": "OFF",
+        "minOffMs": 0,
+        "startMs": 60000,
+        "warmMs": 60000,
+        "minOnMs": 0,
+        "coolMs": 300000,
+        "retryMs": 120000,
+        "maxAttempts": 3
+      }
+    ],
+    "switches": [
+      {
+        "id": "PCC",
+        "closed": true
+      }
+    ],
+    "restMs": 0,
+    "loads": [
+      {
+        "id": "CRIT",
+        "stage": "never",
+        "served": true,
+        "customers": 10
+      },
+      {
+        "id": "S1",
+        "stage": 1,
+        "served": true,
+        "customers": 40
+      }
+    ],
+    "blackstart": {
+      "maxDurationMin": 10,
+      "genset": {
+        "unitId": "DG1",
+        "minFuelHours": 4,
+        "maxLoadStepMW": 0.5,
+        "steps": [
+          {
+            "id": "BS-DG-START",
+            "dynamic_required": false,
+            "hold_s": 0,
+            "timeout_s": 300,
+            "on_failure": "abort"
+          },
+          {
+            "id": "BS-DG-DEAD-BUS",
+            "dynamic_required": true,
+            "hold_s": 30,
+            "timeout_s": 120,
+            "on_failure": "abort"
+          },
+          {
+            "id": "BS-CRIT-RESTORATION",
+            "dynamic_required": true,
+            "hold_s": 30,
+            "timeout_s": 120,
+            "on_failure": "abort"
+          }
+        ]
+      }
+    }
+  },
+  "unitRanges": {
+    "DG1": {
+      "minMW": 0,
+      "maxMW": 1
+    }
+  },
+  "demandMW": {
+    "CRIT": 0.4,
+    "S1": 0.3
+  },
+  "supply": {
+    "balanceBy": "grid"
+  },
+  "events": [
+    {
+      "id": "bsg/utility-trip",
+      "timeMin": 1,
+      "source_class": "synthetic_feedback",
+      "facts": {
+        "gridLost": true,
+        "fastTransfer": false
+      },
+      "actions": [
+        {
+          "rule": "X01",
+          "id": "PCC",
+          "token": "bsg/pcc-open",
+          "actual": true,
+          "reason": "BSG-OUTAGE",
+          "closed": false
+        },
+        {
+          "rule": "F08",
+          "id": "ESS1",
+          "token": "bsg/ESS1/offline",
+          "actual": true,
+          "approved": true,
+          "online": false
+        }
+      ]
+    },
+    {
+      "id": "bsg/entry-permit",
+      "timeMin": 2,
+      "source_class": "synthetic_feedback",
+      "recovery": {
+        "k11Genset": true,
+        "gensetFuelHours": 12,
+        "deadBusGridComplete": false,
+        "gridRestorePriority": false
+      }
+    },
+    {
+      "id": "bsg/genset-start",
+      "timeMin": 2.5,
+      "source_class": "synthetic_feedback",
+      "bsFeedback": {
+        "stepId": "BS-DG-START",
+        "preconditions": true,
+        "actionComplete": true
+      },
+      "actions": [
+        {
+          "rule": "U01",
+          "id": "DG1",
+          "token": "bsg/DG1/start",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "bsg/genset-warming",
+      "timeMin": 3.5,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "U02",
+          "id": "DG1",
+          "token": "bsg/DG1/warming",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "bsg/genset-ready",
+      "timeMin": 4.5,
+      "source_class": "synthetic_feedback",
+      "bsFeedback": {
+        "stepId": "BS-DG-START",
+        "powerflow": true
+      },
+      "actions": [
+        {
+          "rule": "U03",
+          "id": "DG1",
+          "token": "bsg/DG1/ready",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "bsg/dead-bus-close",
+      "timeMin": 5,
+      "source_class": "synthetic_feedback",
+      "bsFeedback": {
+        "stepId": "BS-DG-DEAD-BUS",
+        "preconditions": true,
+        "actionComplete": true
+      },
+      "actions": [
+        {
+          "rule": "U04",
+          "id": "DG1",
+          "token": "bsg/DG1/breaker-close",
+          "actual": true,
+          "approved": true
+        }
+      ],
+      "supply": {
+        "balanceBy": "DG1"
+      }
+    },
+    {
+      "id": "bsg/dead-bus-verification",
+      "timeMin": 5.5,
+      "source_class": "synthetic_feedback",
+      "bsFeedback": {
+        "stepId": "BS-DG-DEAD-BUS",
+        "powerflow": true,
+        "dynamicPermit": true
+      }
+    },
+    {
+      "id": "bsg/critical-pickup",
+      "timeMin": 6,
+      "source_class": "synthetic_feedback",
+      "bsFeedback": {
+        "stepId": "BS-CRIT-RESTORATION",
+        "preconditions": true,
+        "actionComplete": true
+      },
+      "service": [
+        "CRIT"
+      ]
+    },
+    {
+      "id": "bsg/critical-verification",
+      "timeMin": 7,
+      "source_class": "synthetic_feedback",
+      "bsFeedback": {
+        "stepId": "BS-CRIT-RESTORATION",
+        "powerflow": true,
+        "dynamicPermit": true,
+        "localReference": true,
+        "steadyCapacity": true
+      },
+      "reference": {
+        "kind": "genset",
+        "id": "DG1"
+      },
+      "supply": {
+        "balanceBy": "DG1"
+      }
+    },
+    {
+      "id": "bsg/stage1-restore",
+      "timeMin": 9,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "L02",
+          "token": "bsg/restore-S1",
+          "ids": [
+            "S1"
+          ],
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "bsg/utility-resynchronisation",
+      "timeMin": 20,
+      "source_class": "synthetic_feedback",
+      "facts": {
+        "resyncComplete": true
+      },
+      "reference": {
+        "kind": "grid",
+        "id": "PCC"
+      },
+      "actions": [
+        {
+          "rule": "X04",
+          "id": "PCC",
+          "token": "bsg/pcc-release",
+          "actual": true,
+          "reason": "BSG-OUTAGE"
+        },
+        {
+          "rule": "X03",
+          "id": "PCC",
+          "token": "bsg/pcc-close",
+          "actual": true,
+          "approved": true,
+          "closed": true
+        }
+      ],
+      "supply": {
+        "balanceBy": "grid",
+        "unitMW": {
+          "DG1": 0.2
+        }
+      }
+    }
+  ]
+}

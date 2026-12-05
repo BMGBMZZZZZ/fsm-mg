@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV19" initial="UNINITIALIZED">
+       name="TR4IslandModeV110" initial="UNINITIALIZED">
   <!--
+    V1.10（2026-12-05）相对 V1.9 的改动：转换结构不变。柴发黑启动由回放引擎按配置执行，未配置 blackstart.genset 时结果不变：
+    ready.M07 在储能与柴发两条黑启动路径中按 blackstart.sourcePriority 选取已就绪的一条；受控停机后传入的 k16 取所选电源的 K16，
+    柴发路径以燃料可用时长（recovery.gensetFuelHours 不小于 blackstart.genset.minFuelHours）或 recovery.dieselContinuation 成立。
+    B 内机组按 U01～U04 启动并合闸带空母线，M08 提交帧的参考源须为该机组，进入 I 后 F 为 IG。
+    同期限值与稳定时间按国内并网协议配置、EDO 只做对照，均为用户确认的取向，本版不改。
+
     V1.9（2026-12-05）相对 V1.8 的改动：转换结构不变。对照 IEEE Std 2030.7-2017、IEEE Std 2030.8-2018、
     IEEE Std 1547.4-2011、IEEE Std 2030.9-2019，以下由回放引擎按配置执行，未配置时结果不变：
     M04 提交帧的同期证据（压差、频差、相角差、相序）与非计划离网后的延长稳定时间；孤网备用裕度；

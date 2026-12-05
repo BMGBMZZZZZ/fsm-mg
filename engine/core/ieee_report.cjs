@@ -87,7 +87,11 @@ function transitionMetrics(result) {
         ...(row.reconnection ? {reconnection:row.reconnection} : {})});
       island = null;
     }
-    if (row.rule === 'M07' && outage) { outage.blackstartAttempts++; bsStart = t; }
+    if (row.rule === 'M07' && outage) {
+      outage.blackstartAttempts++; bsStart = t;
+      // V1.10：配置柴发黑启动时，记录最近一次尝试选用的电源。
+      if (row.blackstartSource) outage.blackstartSource = row.blackstartSource;
+    }
     if (row.before.mode === 'B' && bsStart !== null && outage) { outage.blackstartMin += t - bsStart; bsStart = null; }
     if (['G','I'].includes(row.before.mode) && row.after.mode === 'D') {
       outage = {startMin:t, entryRule:row.rule, blackstartAttempts:0, blackstartMin:0};

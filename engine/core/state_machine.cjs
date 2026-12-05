@@ -11,6 +11,8 @@
 // V1.8：平衡储能到放电下限且有在线机组时，按简化 K14 自动派生 F03（由参考机组平衡）或 M05。
 // V1.9：对照 IEEE Std 2030.7/2030.8/1547.4/2030.9 增加按配置开启的校核：再并网同期证据与非计划离网后的延长稳定时间、
 // 孤网备用裕度、应急调度指令（EDO）预案、保护定值区留痕。未配置时结果不变。
+// V1.10：柴发黑启动。blackstart.genset 给出黑启动机组与步序，M07 在储能与柴发两条路径中按次序选取已就绪的一条；
+// 柴发路径以燃料可用时长代替 K16 的光伏接续窗口，M08 后参考源为该机组（IG）。
 // 详见 docs/engine-review.md 与 docs/ieee-alignment.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -170,7 +172,29 @@ function runScenario(input, options = {}) {
   const bs = config.blackstart;
   const blackstartOptions = () => ({maxDuration_s: bs.maxDurationMin == null ? null : bs.maxDurationMin * 60});
   let retryPolicy = null, k16RechargeHours = null;
+  // V1.10：黑启动电源可为储能（bs.storageId）、柴发（bs.genset）或二者并存。
+  const bsEss = Boolean(bs) && bs.storageId !== undefined;
+  const bsGenset = bs?.genset ?? null;
+  let bsSourceOrder = [];
   if (bs) {
+    check(bsEss || bsGenset, '黑启动须配置储能（blackstart.storageId）或柴发（blackstart.genset）');
+    bsSourceOrder = bs.sourcePriority ?? [...(bsEss ? ['ess'] : []), ...(bsGenset ? ['genset'] : [])];
+    check(Array.isArray(bsSourceOrder) && bsSourceOrder.length && new Set(bsSourceOrder).size === bsSourceOrder.length &&
+      bsSourceOrder.every(kind => kind === 'ess' && bsEss || kind === 'genset' && bsGenset),
+      'blackstart.sourcePriority 须由已配置的 ess、genset 组成且不重复');
+  }
+  if (bsGenset) {
+    check(typeof bsGenset === 'object' && !Array.isArray(bsGenset) && layers.units.has(bsGenset.unitId), '黑启动机组 blackstart.genset.unitId 未配置');
+    if (bsGenset.minFuelHours !== undefined) finite(bsGenset.minFuelHours, 'blackstart.genset.minFuelHours', eps);
+    if (bsGenset.maxLoadStepMW !== undefined) finite(bsGenset.maxLoadStepMW, 'blackstart.genset.maxLoadStepMW', eps);
+    new BlackstartSequence(bsGenset.steps, 0, blackstartOptions());
+  }
+  if (bs && !bsEss) {
+    for (const key of ['budgetMWh','pvStableMin','requiredPvMW','minChargeMW','rechargeHours','steps']) {
+      check(bs[key] === undefined, 'blackstart.' + key + ' 属储能黑启动参数，须同时配置 blackstart.storageId');
+    }
+  }
+  if (bsEss) {
     check(stores.some(s => s.id === bs.storageId), '黑启动储能未配置');
     // GB/T 47850-2026 第 4.3 条：正常运行期间黑启动电源应预留黑启动所需能量。
     check(policy.bs !== null, '配置黑启动的项目须设置 soc.bs，以在正常运行期间预留黑启动能量（GB/T 47850-2026 第 4.3 条）');
@@ -184,6 +208,9 @@ function runScenario(input, options = {}) {
       k16RechargeHours = bs.rechargeHours ?? defaulted('blackstart.rechargeHours', 4, 'h', 'typical_assumption',
         'K16 最小充电功率按黑启动能量预算在该时长内充回计算');
     }
+    new BlackstartSequence(bs.steps, 0, blackstartOptions()); // 进入场景前检查步骤表。
+  }
+  if (bs) {
     if (bs.maxDurationMin != null) finite(bs.maxDurationMin, '黑启动总时长上限 maxDurationMin', eps);
     const retry = bs.retry ?? {};
     check(retry && typeof retry === 'object' && !Array.isArray(retry), 'blackstart.retry 须为对象');
@@ -195,7 +222,6 @@ function runScenario(input, options = {}) {
     };
     finite(retryPolicy.minIntervalMin, 'blackstart.retry.minIntervalMin', 0);
     check(Number.isInteger(retryPolicy.maxAttempts) && retryPolicy.maxAttempts >= 1, 'blackstart.retry.maxAttempts 须为正整数');
-    new BlackstartSequence(bs.steps, 0, blackstartOptions()); // 进入场景前检查步骤表。
   }
   // V1.8：平衡储能到放电下限且有在线机组时的自动接管，即简化的 K14：只核在线机组本断面可达出力之和，不核突加负荷的动态过程。
   const takeoverConfig = config.gensetTakeover ?? {};
@@ -266,6 +292,8 @@ function runScenario(input, options = {}) {
   let demand = { ...input.demandMW };
   let network = input.network ?? null;
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
+  // V1.10：本次黑启动选用的电源，'ess' 或 'genset'；不在 B 中时为 null。
+  let bsSource = null;
   // V1.7：宿主恢复类事实（K11、复电优先级等）的有效期，键为 recovery 字段名，值为 validUntilMin。
   let recoveryValidUntil = {};
   // V1.8：本次运行是否按自动接管规则作出过判定。
@@ -314,6 +342,7 @@ function runScenario(input, options = {}) {
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
       ...(Object.keys(recoveryValidUntil).length ? {recoveryValidUntil} : {}),
       ...(takeoverRuleUsed ? {takeoverRuleUsed} : {}),
+      ...(bsGenset ? {bsSource} : {}),
       ...(reservePolicy ? {reserveEpisodes,reserveUnknown} : {}),
       ...(edoPolicy ? {edoEpisodes,edoOutcomes,lastEdo} : {}),
       ...(settingPolicy ? {activeSettingGroup,settingEpisodes} : {}),
@@ -331,6 +360,8 @@ function runScenario(input, options = {}) {
     Object.assign(model.context,s.context);
     Object.assign(layers,s.layers);
     Object.assign(ledger,s.ledger);
+    // V1.10：先清空再恢复。否则初始 unitRanges 中已被 U04、U05、U06、U10 清除的机组会在恢复时被带回。
+    for (const id of Object.keys(unitRanges)) delete unitRanges[id];
     Object.assign(unitRanges,s.unitRanges);
     activeEfficiencies = s.activeEfficiencies ?? activeEfficiencies;
     efficiencyChanges = s.efficiencyChanges ?? efficiencyChanges;
@@ -338,6 +369,7 @@ function runScenario(input, options = {}) {
     pendingGensetStart = s.pendingGensetStart ?? null;
     recoveryValidUntil = s.recoveryValidUntil ?? {};
     takeoverRuleUsed = s.takeoverRuleUsed ?? false;
+    if (bsGenset) bsSource = s.bsSource ?? null;
     if (reservePolicy) ({reserveEpisodes,reserveUnknown} = s);
     if (edoPolicy) ({edoEpisodes,edoOutcomes,lastEdo} = s);
     if (settingPolicy) ({activeSettingGroup,settingEpisodes} = s);
@@ -779,7 +811,9 @@ function runScenario(input, options = {}) {
       else if (layers.units.has(supply.balanceBy)) {
         // V1.8：孤网中由参考机组承担平衡（如储能耗尽后的自动接管），出力仍受本断面可达范围约束。
         const id = supply.balanceBy;
-        check(state.mode === 'I' && state.reference.kind === 'genset' && state.reference.id === id,
+        // V1.10：柴发黑启动步序中，已并机的黑启动机组同样可作平衡源。
+        check(state.mode === 'I' && state.reference.kind === 'genset' && state.reference.id === id ||
+          state.mode === 'B' && bsSource === 'genset' && bsGenset.unitId === id && layers.online(id),
           '平衡机组须为孤网的参考机组 ' + id);
         units = shareUnitChange(units, residual, id);
         for (const [unitId, mw] of Object.entries(units)) {
@@ -808,11 +842,39 @@ function runScenario(input, options = {}) {
         renewableMW:Object.fromEntries(Object.entries(renewables).map(([id,x])=>[id,x.actualMW]))} : {}),
       network,actual:state,unitMW:units,unitRanges:{...unitRanges},step:step(),islandId,eventId:parent,quality:'validated'};
   }
+  const essK16 = () => recovery.dieselContinuation === true || (pvSince !== null && now-pvSince+eps >= bs.pvStableMin);
+  // V1.10：各黑启动电源的就绪情况。储能路径沿用原判据：宿主 K11（recovery.k11Other）、黑启动能量预算、未退出。
+  // 柴发路径：宿主 K11（recovery.k11Genset，含自启动电源、燃料与冷却、无闭锁）、机组未退出且处于可启动阶段、
+  // 配置 minFuelHours 时燃料可用时长达标。柴发的 K16 以燃料可用时长代替光伏接续窗口。
+  function bsCandidates() {
+    return bsSourceOrder.map(kind => {
+      if (kind === 'ess') {
+        const s = storageById.get(bs.storageId);
+        const energyOK = ledger.energy(s.id)-s.minMWh + eps >= bs.budgetMWh;
+        const reported = recovery.k11Other === true;
+        return {kind,id:s.id,reported,ready:reported && energyOK && !layers.masked(s.id),k16:essK16(),
+          issue:energyOK ? null : 'BLACKSTART_RESERVE_INSUFFICIENT'};
+      }
+      const unit = layers.units.get(bsGenset.unitId);
+      const reported = recovery.k11Genset === true;
+      const fuelHours = recovery.gensetFuelHours;
+      if (fuelHours !== undefined) finite(fuelHours,'recovery.gensetFuelHours',0);
+      const fuelRequired = bsGenset.minFuelHours !== undefined;
+      const fuelOK = fuelRequired ? fuelHours !== undefined && fuelHours + eps >= bsGenset.minFuelHours : true;
+      const phaseOK = ['OFF','STARTING','WARMING','READY'].includes(unit.phase);
+      const issue = layers.masked(unit.id) ? 'GENSET_OUTAGE_ACTIVE' : !phaseOK ? 'GENSET_STATE_UNCONFIRMED' :
+        unit.phase === 'OFF' && unit.maxAttempts != null && unit.attempts >= unit.maxAttempts ? 'GENSET_START_ATTEMPTS_EXHAUSTED' :
+        fuelRequired && fuelHours === undefined ? 'GENSET_FUEL_UNCONFIRMED' : !fuelOK ? 'GENSET_FUEL_INSUFFICIENT' : null;
+      return {kind,id:unit.id,reported,ready:reported && issue === null,
+        k16:(fuelRequired && fuelOK) || recovery.dieselContinuation === true,issue,
+        detail:{unitPhase:unit.phase,fuelHours:fuelHours ?? null,minFuelHours:bsGenset.minFuelHours ?? null}};
+    });
+  }
   function pvWindow() {
     const eligiblePV = renewableAvailableMW === undefined ? recovery.pvAvailableMW :
       pvResourceMW({renewableAvailableMW},renewableKinds,id =>
         layers.masked(id) || layers.sources.get(id)?.needsOnlineFeedback);
-    if (!bs || layers.mode !== 'D' || !(eligiblePV >= k16Threshold().mw)) pvSince = null;
+    if (!bsEss || layers.mode !== 'D' || !(eligiblePV >= k16Threshold().mw)) pvSince = null;
     else if (pvSince === null) pvSince = now;
   }
   function updateReserveEvidence(f, lostCandidates) {
@@ -987,9 +1049,14 @@ function runScenario(input, options = {}) {
         gridAvailability = {status:'available',sinceMin:now};
     }
     // K11 含“合格黑启动源”。黑启动储能处于故障／检修退出时，先前或同帧上报的许可均无效，修复后须重新上报。
-    if (bs && model.state === 'D' && layers.masked(bs.storageId) && recovery.k11Other === true) {
+    if (bsEss && model.state === 'D' && layers.masked(bs.storageId) && recovery.k11Other === true) {
       overrideRecovery('k11Other',false);
       finding('BLACKSTART_PERMIT_INVALIDATED',{storageId:bs.storageId,outages:[...layers.masks.get(bs.storageId)].sort()});
+    }
+    // V1.10：黑启动机组处于故障或检修退出时，已上报的柴发 K11 同样失效。
+    if (bsGenset && model.state === 'D' && layers.masked(bsGenset.unitId) && recovery.k11Genset === true) {
+      overrideRecovery('k11Genset',false);
+      finding('BLACKSTART_PERMIT_INVALIDATED',{unitId:bsGenset.unitId,outages:[...layers.masks.get(bsGenset.unitId)].sort()});
     }
     if (pvAvailability) {
       const present = onlinePv();
@@ -1038,6 +1105,7 @@ function runScenario(input, options = {}) {
     }
     const islandMode = model.state;
     const ready = {};
+    let bsSelection = null;
     if (islandMode === 'G' && f.plannedIslandComplete === true && f.gridLost !== true && f.plannedIslandDenied !== true) {
       // V1.3 方案 A：K15 含 SOC≥SOC_isl；启用黑启动预留时 SOC_isl 须高于 SOC_bs 加桥接能量。
       const islandSoc = soc(activeStores());
@@ -1102,24 +1170,30 @@ function runScenario(input, options = {}) {
         overrideRecovery('blackstartRetryReset',false);
       }
       pvWindow();
-      const s = stores.find(row=>row.id === bs.storageId);
-      const energyOK = ledger.energy(s.id)-s.minMWh + eps >= bs.budgetMWh;
       // V1.5：M09 的“经有时间间隔的重试许可”——失败后须满足最小间隔，且同一次停电内尝试次数不超过上限。
       const retryDueMin = lastBsFailureMin === null ? null : lastBsFailureMin + retryPolicy.minIntervalMin;
       const retryOK = (retryDueMin === null || now + eps >= retryDueMin) && bsAttempts < retryPolicy.maxAttempts;
-      // 故障或检修退出中的储能不是合格黑启动源，即使先前上报的 K11 仍为 true。
-      ready.M07 = recovery.k11Other === true && energyOK && !layers.masked(s.id) && retryOK;
-      if (model.context.controlledShutdown) {
-        const threshold = k16Threshold();
-        if (threshold.basis === 'configured' && threshold.mw + eps < threshold.essentialMW &&
-            !findingsSinceD('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD').length) {
-          finding('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD',{requiredPvMW:threshold.mw,essentialMW:threshold.essentialMW});
+      const candidates = bsCandidates();
+      // V1.10：按 sourcePriority 选取已就绪的黑启动电源；受控停机后须同时满足该电源的 K16。
+      const usable = candidates.filter(c => c.ready && retryOK);
+      const chosen = usable.find(c => !model.context.controlledShutdown || c.k16) ?? usable[0] ?? null;
+      bsSelection = chosen;
+      ready.M07 = chosen !== null;
+      if (bsEss) {
+        const s = storageById.get(bs.storageId);
+        const energyOK = ledger.energy(s.id)-s.minMWh + eps >= bs.budgetMWh;
+        if (model.context.controlledShutdown) {
+          const threshold = k16Threshold();
+          if (threshold.basis === 'configured' && threshold.mw + eps < threshold.essentialMW &&
+              !findingsSinceD('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD').length) {
+            finding('K16_THRESHOLD_BELOW_ESSENTIAL_LOAD',{requiredPvMW:threshold.mw,essentialMW:threshold.essentialMW});
+          }
         }
+        if (recovery.k11Other && !energyOK && !findings.some(x => x.code === 'BLACKSTART_RESERVE_INSUFFICIENT'))
+          finding('BLACKSTART_RESERVE_INSUFFICIENT',{availableMWh:ledger.energy(s.id)-s.minMWh,budgetMWh:bs.budgetMWh});
       }
-      if (recovery.k11Other && !energyOK && !findings.some(x => x.code === 'BLACKSTART_RESERVE_INSUFFICIENT'))
-        finding('BLACKSTART_RESERVE_INSUFFICIENT',{availableMWh:ledger.energy(s.id)-s.minMWh,budgetMWh:bs.budgetMWh});
     }
-    const k16 = recovery.dieselContinuation === true || (pvSince !== null && now-pvSince+eps >= bs.pvStableMin);
+    const k16 = bsSelection ? bsSelection.k16 : essK16();
     if (frame?.bsFeedback) check(sequence && layers.mode === 'B','当前无活动黑启动步骤');
     if (sequence && (frame?.bsFeedback || bsStatus?.nextDue_s != null && now*60+eps >= bsStatus.nextDue_s)) {
       const previous = sequence.result();
@@ -1134,6 +1208,15 @@ function runScenario(input, options = {}) {
           ['HOLD','CHECK'].includes(bsStatus.phase) || bsStatus.phase === 'FAILED' && bsStatus.reason.endsWith('_FAILED') &&
           !['SOURCE_OR_AUX_FAILED','ACTION_FAILED'].includes(bsStatus.reason)), '缺少本步实际送电反馈');
         for (const id of frame.service) layers.setServed(id,true,'WAIT_RESTORE');
+        // V1.10：柴发黑启动分批带载，单批投入的负荷超过机组允许的突加负荷时留痕（只核稳态值，不核频率、电压暂态）。
+        if (bsSource === 'genset' && bsGenset.maxLoadStepMW !== undefined) {
+          const current = frame.demandMW ? {...demand,...frame.demandMW} : demand;
+          const stepMW = frame.service.reduce((sum,id) => sum + (current[id] ?? 0),0);
+          if (stepMW > bsGenset.maxLoadStepMW + eps) {
+            finding('BLACKSTART_LOAD_STEP_EXCEEDED',{unitId:bsGenset.unitId,stepId:frame.bsFeedback.stepId,loadIds:[...frame.service],
+              stepMW,maxLoadStepMW:bsGenset.maxLoadStepMW});
+          }
+        }
       }
     }
     const bsEdge = sample && model.context.bsEdge && islandMode === 'I';
@@ -1170,6 +1253,12 @@ function runScenario(input, options = {}) {
         reconnection = reconnectionRecord(islandMode, f);
       }
       if (target === 'I') checkIslandPcc(islandMode === 'G' && f.gridLost !== true && ready.M02 === true);
+      // V1.10：柴发黑启动完成后由该机组提供参考（IG）；储能须经 F05 另行转为构网。
+      if (target === 'I' && islandMode === 'B' && bsSource === 'genset' &&
+          !(frame?.reference?.kind === 'genset' && frame.reference.id === bsGenset.unitId)) {
+        throw unresolved('BLACKSTART_REFERENCE_MISMATCH','柴发黑启动的末步须以该机组为孤网参考',
+          {required:{kind:'genset',id:bsGenset.unitId},reported:frame?.reference ?? null});
+      }
       if (target === 'B') checkIslandPcc(false,'B');
       // G→I 中 M01 在 SCXML 中先于 M02；只有计划离网（M02）与各条转并网路径需要调度许可。
       const permitRule = target === 'G' ? {I:'M04',D:'M06',B:'M10'}[islandMode] :
@@ -1184,11 +1273,13 @@ function runScenario(input, options = {}) {
       record(transition,before,summary(),{status:'committed',guards:guard,
         ...(dispatchPermit ? {dispatchPermit} : {}),
         ...(reconnection ? {reconnection} : {}),
+        ...(transition === 'M07' && bsGenset ? {blackstartSource:{kind:bsSelection.kind,id:bsSelection.id}} : {}),
         ...(transition === 'M11' ? {reasonCodes:['CONTROLLED_SHUTDOWN']} : {})});
       if (model.state === 'B') {
-        sequence = new BlackstartSequence(bs.steps,now*60,blackstartOptions());
+        bsSource = bsSelection.kind;
+        sequence = new BlackstartSequence(bsSource === 'genset' ? bsGenset.steps : bs.steps,now*60,blackstartOptions());
         bsStatus = sequence.result();
-      } else { sequence = null; bsStatus = null; }
+      } else { sequence = null; bsStatus = null; bsSource = null; }
       if (model.state !== 'I') {
         if (islandMode === 'I') lastReserveEvidence = reserveEvidence;
         reserveEvidence = initialReserveEvidence();
@@ -1196,7 +1287,10 @@ function runScenario(input, options = {}) {
       if (model.state === 'D') {
         applyRecovery(frame?.recovery,true);
         // 每次黑启动失败后都需重报重试许可。
-        if (islandMode === 'B') overrideRecovery('k11Other',false);
+        if (islandMode === 'B') {
+          overrideRecovery('k11Other',false);
+          if (bsGenset) overrideRecovery('k11Genset',false);
+        }
       }
       // V1.5：黑启动尝试计数按“同一次停电”统计；由 G/I 新失电或恢复带电时清零。
       if (model.state === 'B') bsAttempts++;
@@ -1217,19 +1311,26 @@ function runScenario(input, options = {}) {
       pvWindow();
     }
     // M07 on_fail：保持 D 时记录原因。仅在宿主已上报 K11、本次仍未进入 B 且原因变化时留痕。
-    if (bs && islandMode === 'D' && model.state === 'D' && recovery.k11Other === true) {
-      const s = storageById.get(bs.storageId);
+    const reportedSources = bs && islandMode === 'D' && model.state === 'D' ? bsCandidates().filter(c => c.reported) : [];
+    if (reportedSources.length) {
       const gridRestorePriority = f.gridRestorePriority ?? recovery.gridRestorePriority;
       const retryDueMin = lastBsFailureMin === null ? null : lastBsFailureMin + retryPolicy.minIntervalMin;
-      const reason = ledger.energy(s.id)-s.minMWh + eps < bs.budgetMWh ? 'BLACKSTART_RESERVE_INSUFFICIENT' :
+      // 已上报的电源都不可用时，按次序给出第一条的原因；有可用电源时再看重试、复电优先与 K16。
+      const available = reportedSources.filter(c => c.ready);
+      const sourceIssue = available.length ? null : reportedSources.find(c => c.issue)?.issue ?? null;
+      const k16Pending = model.context.controlledShutdown && !available.some(c => c.k16);
+      const reason = sourceIssue ? sourceIssue :
         bsAttempts >= retryPolicy.maxAttempts ? 'RETRY_LIMIT_REACHED' :
         retryDueMin !== null && now + eps < retryDueMin ? 'RETRY_INTERVAL_PENDING' :
         model.context.projectType === 'grid_tied' && !(ready.M06 === false && gridRestorePriority === false) ? 'GRID_RESTORE_PRIORITY' :
-        model.context.controlledShutdown && !k16 ? 'K16_WINDOW_PENDING' : null;
+        k16Pending ? 'K16_WINDOW_PENDING' : null;
       const last = findingsSinceD('BLACKSTART_WAITING').at(-1);
       if (reason && last?.detail.reason !== reason) {
-        const threshold = reason === 'K16_WINDOW_PENDING' ? k16Threshold() : null;
+        const threshold = reason === 'K16_WINDOW_PENDING' && bsEss ? k16Threshold() : null;
+        const gensetState = reportedSources.find(c => c.kind === 'genset');
         finding('BLACKSTART_WAITING',{reason,
+          ...(reason.startsWith('GENSET_') || reason === 'K16_WINDOW_PENDING' && gensetState ?
+            {unitId:gensetState.id,...gensetState.detail} : {}),
           ...(reason === 'RETRY_LIMIT_REACHED' ? {attempts:bsAttempts,maxAttempts:retryPolicy.maxAttempts,
             required:'recovery.blackstartRetryReset'} : {}),
           ...(reason === 'RETRY_INTERVAL_PENDING' ? {retryDueMin} : {}),

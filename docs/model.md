@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.9
+# 单岛状态机模型 V1.10
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -46,7 +46,7 @@
 
 - **储能耗尽时的机组接管。** 孤网中平衡储能到有效放电下限、仍须放电且有在线机组时，按简化的 K14 判定。所需出力为在线机组当前出力加该储能原放电功率，可达出力为在线机组本断面可达范围（`unitRanges` 的 `maxMW`）之和。可达出力不小于所需出力乘以 `1 + gensetTakeover.reserveRatio`（默认 0）时，在同一时刻派生 F03：参考机组取可达出力最大者，储能交流出力置 0，记 `STORAGE_EXHAUSTED_GENSET_TAKEOVER`。可达出力不足时派生 M05。任一在线机组缺可达范围，或 `gensetTakeover.enabled` 为 `false` 时，仍以 `STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED` 停算。该判定只核稳态容量，不核突加负荷时的频率、电压瞬态。
 - **机组平衡。** 孤网中 `supply.balanceBy` 可为参考机组。功率变化先由参考机组承担，再按可调余量从大到小分给其他有可达范围的在线机组，各机组均不越出可达范围。
-- **扩展阶段。** 柴发黑启动（D 态由柴发自启动建压、逐步带载后进入 I）与 F04 一并列入扩展阶段，计划见[引擎修订记录](engine-review.md)第 8.1 节。
+- **扩展阶段。** 柴发黑启动与 F04 当时一并列入扩展阶段；柴发黑启动已在 V1.10 实现，F04 仍未启用。
 
 **V1.9（2026-12-05）。** 转换结构不变。对照 IEEE Std 2030.7-2017、IEEE Std 2030.8-2018、IEEE Std 1547.4-2011 和 IEEE Std 2030.9-2019，以下由回放引擎按配置执行，未配置时结果与 V1.8 相同。逐条对照、算法和验算见[对照 IEEE 标准的差距分析](ieee-alignment.md)。
 
@@ -59,7 +59,17 @@
 - **IEEE 报告。** `buildIeeeReport(result)` 或命令行 `--ieee-report <文件>` 另行输出调度模式时间线、离网与停电过程的用时、SAIFI／SAIDI／ASAI／MAIDI、各类事件现场须采集的 SOE／OSC／CDC，以及 IEEE Std 2030.8-2018 试验类别的覆盖情况。
 - **只核稳态功率。** 备用与 EDO 不核切换瞬间的频率、电压暂态和保护动作。
 
-[岛级模型原文](../engine/model/TR4_V1_9.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.10（2026-12-05）。** 转换结构不变。柴发黑启动由回放引擎按配置执行，未配置 `blackstart.genset` 时结果与 V1.9 相同。
+
+- **黑启动电源。** `blackstart.genset` 给出黑启动机组与步序，可与储能黑启动并存，也可单独配置（此时不要求 `soc.bs`）。`blackstart.sourcePriority` 给出选取次序，默认储能在前。M07 选用次序中第一条已就绪的路径，并把所选电源记入该转换的 `blackstartSource`。
+- **柴发的 K11。** 宿主以 `recovery.k11Genset` 上报自启动电源、燃料与冷却、闭锁等条件。引擎另核：机组不在故障或检修退出中，处于 OFF、STARTING、WARMING 或 READY，启动次数未达上限；配置 `minFuelHours` 时 `recovery.gensetFuelHours` 已上报且不小于该值。
+- **柴发的 K16。** 受控停机（M11）后再次黑启动时，柴发路径以燃料可用时长达标或 `recovery.dieselContinuation` 成立，不看光伏窗口。
+- **B 内的步序。** 机组按 U01～U04 启动并合闸带空母线，合闸后可作 `supply.balanceBy`；负荷经 `service` 分批投入。配置 `maxLoadStepMW` 时，单批投入超过该值记 `BLACKSTART_LOAD_STEP_EXCEEDED`，只留痕。
+- **M08。** 提交帧的参考源须为该机组，否则以 `BLACKSTART_REFERENCE_MISMATCH` 停算。进入 I 后 F 为 IG，储能转构网须另经 F05。
+- **只核稳态与步序。** 不核空充变压器的励磁涌流、突加负荷时的频率与电压暂态、保护灵敏度，这些由暂态仿真和保护整定计算确认后以步序反馈回传。
+- **用户确认的两项取向。** 同期限值与并网前稳定时间按国内并网协议配置（GB/T 33589-2026；10(6)～35 kV 以调度许可为准），引擎不内置 IEEE 默认值；EDO 只与实际结果对照，不参与 M01、M03 的判定。
+
+[岛级模型原文](../engine/model/TR4_V1_10.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -88,6 +98,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.10 可选参数 | `config.blackstart.genset`（`unitId`、`steps`、`minFuelHours` 小时、`maxLoadStepMW`）、`config.blackstart.sourcePriority`（`ess`、`genset` 的次序）、`recovery.k11Genset`（布尔）、`recovery.gensetFuelHours`（小时） | 柴发黑启动的电源、步序与判据。未配置时只有储能黑启动 |
 | V1.9 可选参数 | `config.reconnection`（`syncLimits`、`requireSyncCheck`、`gridStableAfterUnplannedMin`）与 `facts.syncCheck`、`config.islandReserve`（`minMW`、`minRatio`、`coverLargestUnit`）、`config.edo`（`reserveRatio`、`renewables`）、`config.settingGroups`（`required`、`initial`）与 `facts.settingGroup`、`config.loads[].customers`、`config.reliability.sustainedMin` | 依次对应再并网同期与非计划离网后的 T_stab、孤网备用裕度、EDO 预案、保护定值区，以及 IEEE 报告中可靠性指标的用户数和持续停电界限。单位与默认值见[对照 IEEE 标准的差距分析](ieee-alignment.md)第 3 节 |
 | V1.3～V1.8 可选参数 | `config.soc.isl`（0～1）、`config.gridStableMin`（分钟）、`config.blackstart.maxDurationMin`（分钟）、`steps[].entry_timeout_s` 与 `steps[].check_timeout_s`（秒）、`facts.gridAvailable`（布尔）、`config.dispatchPermitRequired`（布尔）与 `facts.dispatchPermit`、`config.pcc`、`blackstart.retry`、`blackstart.minChargeMW` 与 `rechargeHours`、`recovery.blackstartRetryReset`、`recovery.validUntilMin`（分钟）、`config.gensetTakeover`（`enabled`、`reserveRatio`） | 依次对应计划离网 SOC 门槛、K05 的 T_stab、黑启动总时长上限、步骤入口与校核时限、无 PCC 退出记录时的公网恢复可用时刻，调度逐次许可、并网点交换功率限值、黑启动重试与 K16 门槛，以及恢复类事实的有效期、储能耗尽时的机组自动接管。未配置时采用的默认值列入 `result.parameterDefaults`。配置黑启动的项目必须设置 `soc.bs`，启用 SOC_bs 的项目做计划离网时必须配置 `soc.isl`，10(6)～35 kV 并网的项目应开启 `dispatchPermitRequired` |
 
