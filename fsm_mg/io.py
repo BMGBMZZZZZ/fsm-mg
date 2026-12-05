@@ -10,7 +10,7 @@ PROFILE_COLUMNS = ("pv_mw", "wt_mw", "load_imp_mw", "load_non_mw")
 
 def read_profiles(path: str | Path) -> list[dict]:
     rows = []
-    with open(path, newline="", encoding="utf-8") as f:
+    with open(path, newline="", encoding="utf-8-sig") as f:
         for i, r in enumerate(csv.DictReader(f)):
             missing = [c for c in PROFILE_COLUMNS if c not in r]
             if missing:

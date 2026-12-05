@@ -5,6 +5,13 @@
  "description": "单位 MW / MWh / h / pu；储能放电为正、下网为正。只校验单字段；跨字段规则见各节 x-cross-field，由 Python（config.validate_case 等）执行。",
  "type": "object",
  "properties": {
+  "schema_version": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 1,
+   "title": "契约版本",
+   "description": "可选。前端写入它所依据的契约版本；高于本程序支持的版本时报错并提示升级"
+  },
   "horizon": {
    "type": "object",
    "title": "时间轴",

@@ -1,0 +1,931 @@
+{
+ "_note": "前后端校验器一致性夹具：tests/test_m6.py 用 fsm_mg.schema 校验，tools/contract/ajv_check.mjs 用 Ajv 校验，两者都必须与 valid 一致。",
+ "fixtures": [
+  {
+   "name": "minimal case",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "case with comments and version",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4,
+     "_why": "厂家样本"
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "_note": "x",
+    "schema_version": 1,
+    "events": [
+     {
+      "_src": "调度令",
+      "kind": "planned_islanding",
+      "t_h": 10,
+      "dur_h": 2,
+      "prep_h": 3
+     }
+    ]
+   }
+  },
+  {
+   "name": "all event kinds",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "events": [
+     {
+      "kind": "unplanned_islanding",
+      "t_h": 1,
+      "dur_h": 2
+     },
+     {
+      "kind": "gen_unit_failure",
+      "t_h": 1.5,
+      "dur_h": 1,
+      "units": 1
+     },
+     {
+      "kind": "bess_derate",
+      "t_h": 5,
+      "dur_h": 1,
+      "fraction": 0.3
+     },
+     {
+      "kind": "re_drop",
+      "t_h": 7,
+      "dur_h": 1,
+      "k": 0.5
+     },
+     {
+      "kind": "grid_derate",
+      "t_h": 9,
+      "dur_h": 1,
+      "import_max_mw": 1.5,
+      "export_max_mw": null
+     }
+    ]
+   }
+  },
+  {
+   "name": "inline template",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "template": {
+     "id": "t",
+     "chain": {
+      "G": {
+       "deficit": [
+        "grid.import",
+        "bess.discharge"
+       ]
+      }
+     },
+     "gate": {
+      "bess.discharge@G": {
+       "soc_min": "SOC_isl"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "integer written as 2.0",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "gen": {
+     "p_unit_mw": 1,
+     "n_duty": 2.0
+    }
+   }
+  },
+  {
+   "name": "bad horizon/step_h = 0.5",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 0.5,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "bad bess/soc_min = 1.2",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4,
+     "soc_min": 1.2
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "bad bess/eta_ch = 0",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4,
+     "eta_ch": 0
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "bad bess/p_kw = 1.0",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4,
+     "p_kw": 1.0
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "bad grid = {\"p_export_max_mw\": 1}",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_export_max_mw": 1
+    }
+   }
+  },
+  {
+   "name": "bad gen/n_duty = 1.5",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "gen": {
+     "n_duty": 1.5
+    }
+   }
+  },
+  {
+   "name": "bad gen/policy_I = \"peak_shaving\"",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "gen": {
+     "policy_I": "peak_shaving"
+    }
+   }
+  },
+  {
+   "name": "bad gen = {\"n_duty\": 2}",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "gen": {
+     "n_duty": 2
+    }
+   }
+  },
+  {
+   "name": "bad disabled_rules = [\"M12\"]",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "disabled_rules": [
+     "M12"
+    ]
+   }
+  },
+  {
+   "name": "bad events = [{\"kind\": \"islanding\", \"t_h\": 1, \"dur_h\": 2}]",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "events": [
+     {
+      "kind": "islanding",
+      "t_h": 1,
+      "dur_h": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "bad events = [{\"kind\": \"bess_derate\", \"t_h\": 1, \"dur_h\": 2, \"fraction\": 1.0}]",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "events": [
+     {
+      "kind": "bess_derate",
+      "t_h": 1,
+      "dur_h": 2,
+      "fraction": 1.0
+     }
+    ]
+   }
+  },
+  {
+   "name": "bad events = [{\"kind\": \"re_drop\", \"t_h\": 1, \"dur_h\": 2}]",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "events": [
+     {
+      "kind": "re_drop",
+      "t_h": 1,
+      "dur_h": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "bad events = [{\"kind\": \"unplanned_islanding\", \"dur_h\": 2}]",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "events": [
+     {
+      "kind": "unplanned_islanding",
+      "dur_h": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "bad template = \"storage_first\"",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "template": "storage_first"
+   }
+  },
+  {
+   "name": "bad template = {\"chain\": {\"I\": {\"deficit\": [\"grid.import\"]}}}",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "template": {
+     "chain": {
+      "I": {
+       "deficit": [
+        "grid.import"
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "bad template = {\"chain\": {\"D\": {\"deficit\": [\"bess.discharge\"]}}}",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "template": {
+     "chain": {
+      "D": {
+       "deficit": [
+        "bess.discharge"
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "bad template = {\"gate\": {\"gen\": {\"soc_min\": 0.3}}}",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "template": {
+     "gate": {
+      "gen": {
+       "soc_min": 0.3
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "bad template = {\"gate\": {\"bess.discharge\": {\"soc_min\": \"SOC_foo\"}}}",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "template": {
+     "gate": {
+      "bess.discharge": {
+       "soc_min": "SOC_foo"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "retired key k16_after_m11",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "blackstart": {
+     "enabled": true,
+     "k16_after_m11": true
+    }
+   }
+  },
+  {
+   "name": "newer contract version",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "schema_version": 2
+   }
+  },
+  {
+   "name": "number as string",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": "1",
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "boolean as number",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4,
+     "soc0": true
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "preset storage_first__load_following",
+   "schema": "template",
+   "valid": true,
+   "data": {
+    "id": "storage_first__load_following",
+    "chain": {
+     "G": {
+      "deficit": [
+       "bess.discharge",
+       "grid.import",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge",
+       "grid.export"
+      ]
+     },
+     "I": {
+      "deficit": [
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge"
+      ]
+     }
+    },
+    "gate": {},
+    "gen_policy_I": "load_following"
+   }
+  },
+  {
+   "name": "preset storage_first__cycle_charging",
+   "schema": "template",
+   "valid": true,
+   "data": {
+    "id": "storage_first__cycle_charging",
+    "chain": {
+     "G": {
+      "deficit": [
+       "bess.discharge",
+       "grid.import",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge",
+       "grid.export"
+      ]
+     },
+     "I": {
+      "deficit": [
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge"
+      ]
+     }
+    },
+    "gate": {},
+    "gen_policy_I": "cycle_charging"
+   }
+  },
+  {
+   "name": "preset grid_first__load_following",
+   "schema": "template",
+   "valid": true,
+   "data": {
+    "id": "grid_first__load_following",
+    "chain": {
+     "G": {
+      "deficit": [
+       "grid.import",
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "grid.export",
+       "bess.charge"
+      ]
+     },
+     "I": {
+      "deficit": [
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge"
+      ]
+     }
+    },
+    "gate": {},
+    "gen_policy_I": "load_following"
+   }
+  },
+  {
+   "name": "preset grid_first__cycle_charging",
+   "schema": "template",
+   "valid": true,
+   "data": {
+    "id": "grid_first__cycle_charging",
+    "chain": {
+     "G": {
+      "deficit": [
+       "grid.import",
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "grid.export",
+       "bess.charge"
+      ]
+     },
+     "I": {
+      "deficit": [
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge"
+      ]
+     }
+    },
+    "gate": {},
+    "gen_policy_I": "cycle_charging"
+   }
+  },
+  {
+   "name": "preset reserve_first__load_following",
+   "schema": "template",
+   "valid": true,
+   "data": {
+    "id": "reserve_first__load_following",
+    "chain": {
+     "G": {
+      "deficit": [
+       "bess.discharge",
+       "grid.import",
+       "gen",
+       "bess.charge_from_grid"
+      ],
+      "surplus": [
+       "bess.charge",
+       "grid.export",
+       "bess.charge_from_grid"
+      ]
+     },
+     "I": {
+      "deficit": [
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge"
+      ]
+     }
+    },
+    "gate": {
+     "bess.discharge@G": {
+      "soc_min": "SOC_isl"
+     }
+    },
+    "gen_policy_I": "load_following"
+   }
+  },
+  {
+   "name": "preset reserve_first__cycle_charging",
+   "schema": "template",
+   "valid": true,
+   "data": {
+    "id": "reserve_first__cycle_charging",
+    "chain": {
+     "G": {
+      "deficit": [
+       "bess.discharge",
+       "grid.import",
+       "gen",
+       "bess.charge_from_grid"
+      ],
+      "surplus": [
+       "bess.charge",
+       "grid.export",
+       "bess.charge_from_grid"
+      ]
+     },
+     "I": {
+      "deficit": [
+       "bess.discharge",
+       "gen"
+      ],
+      "surplus": [
+       "bess.charge"
+      ]
+     }
+    },
+    "gate": {
+     "bess.discharge@G": {
+      "soc_min": "SOC_isl"
+     }
+    },
+    "gen_policy_I": "cycle_charging"
+   }
+  },
+  {
+   "name": "template with I grid export",
+   "schema": "template",
+   "valid": false,
+   "data": {
+    "chain": {
+     "I": {
+      "surplus": [
+       "grid.export"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "template duplicate action",
+   "schema": "template",
+   "valid": false,
+   "data": {
+    "chain": {
+     "G": {
+      "deficit": [
+       "gen",
+       "gen"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "batch ci",
+   "schema": "batch",
+   "valid": true,
+   "data": {
+    "_note": "CI 用的小规模批量：TMY + P90 风 + 风光同枯 3 天，2 个模板，确定性最恶劣离网（SOC 最低时刻）+ 1 台常用柴发故障。",
+    "case": "base_case.json",
+    "weather": "weather.csv",
+    "scenarios": [
+     "TMY",
+     "P90_wind"
+    ],
+    "stress": [
+     {
+      "kind": "low_re",
+      "days": 3,
+      "into": "TMY"
+     }
+    ],
+    "templates": [
+     "reserve_first__load_following",
+     "storage_first__cycle_charging"
+    ],
+    "events": {
+     "mode": "deterministic",
+     "islanding": {
+      "kind": "unplanned_islanding",
+      "dur_h": 8
+     },
+     "device": {
+      "kind": "gen_unit_failure",
+      "units": 1,
+      "offset_h": 2,
+      "dur_h": 4
+     }
+    },
+    "max_combinations": 100
+   }
+  },
+  {
+   "name": "batch sweep without islanding",
+   "schema": "batch",
+   "valid": false,
+   "data": {
+    "case": "c.json",
+    "events": {
+     "mode": "sweep"
+    }
+   }
+  },
+  {
+   "name": "batch bad scenario name",
+   "schema": "batch",
+   "valid": false,
+   "data": {
+    "case": "c.json",
+    "scenarios": [
+     "P90wind"
+    ]
+   }
+  }
+ ]
+}

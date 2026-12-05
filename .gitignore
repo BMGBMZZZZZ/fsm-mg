@@ -3,3 +3,4 @@ __pycache__/
 /out/
 /results/
 examples/m5_batch/weather.csv
+node_modules/

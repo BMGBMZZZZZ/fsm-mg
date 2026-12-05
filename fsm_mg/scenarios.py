@@ -22,7 +22,7 @@ class ScenarioError(ValueError):
 
 def read_weather(path: str | Path) -> dict[int, list[dict]]:
     data: dict[int, list[dict]] = {}
-    with open(path, newline="", encoding="utf-8") as f:
+    with open(path, newline="", encoding="utf-8-sig") as f:
         for i, r in enumerate(csv.DictReader(f)):
             missing = [c for c in ("year",) + COLS if c not in r]
             if missing:

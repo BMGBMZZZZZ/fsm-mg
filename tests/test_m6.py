@@ -66,7 +66,7 @@ def test_case22b_schema_fields_and_defaults_equal_dataclass(section, cls):
 def test_case22c_top_level_fields_equal_case():
     props = set(load_schema("case")["properties"])
     fields = {f.name for f in dataclasses.fields(cfg.Case)} - {"base_dir"}
-    assert props == fields
+    assert props - {"schema_version"} == fields        # schema_version: contract metadata, not a Case field
     assert defaults("case")["max_device_events"] == 1
     assert defaults("case")["template"] == "storage_first__load_following"
 
@@ -188,3 +188,74 @@ def test_case25b_cli_schema_validate(tmp_path, capsys):
     assert out["schema_errors"] == [] and "soc_min < soc_max" in out["cross_field_error"]
     assert main(["schema", "dump", "--out", str(tmp_path / "s")]) == 0
     assert (tmp_path / "s" / "template.schema.json").exists()
+
+
+# ------------------------------------------------------------------ 例 27 safeguards around strictness (v0.8)
+FIXTURES = json.loads((ROOT / "tests" / "fixtures" / "contract.json").read_text(encoding="utf-8"))["fixtures"]
+
+
+@pytest.mark.parametrize("fx", FIXTURES, ids=[f["name"] for f in FIXTURES])
+def test_case27a_shared_fixtures_same_verdict(fx):
+    """Same fixtures are run through Ajv in CI (tools/contract/ajv_check.mjs): both must agree."""
+    assert (errors(fx["data"], fx["schema"]) == []) is fx["valid"], errors(fx["data"], fx["schema"])
+
+
+def test_case27b_retired_key_hint_and_migrate(tmp_path):
+    from fsm_mg.schema import migrate
+    raw = _with("blackstart", {"enabled": True, "k16_after_m11": False})
+    (e,) = errors(raw, "case")
+    assert e.startswith("/blackstart: retired key 'k16_after_m11' (since v0.7)") and "k16_mode" in e
+    new, notes = migrate(raw)
+    assert new["blackstart"] == {"enabled": True, "k16_mode": "off"} and errors(new, "case") == []
+    assert notes == ['/blackstart/k16_after_m11 = false -> /blackstart/k16_mode = "off"']
+    assert "k16_after_m11" in raw["blackstart"]                        # input not modified
+    both = _with("blackstart", {"k16_after_m11": True, "k16_mode": "lookahead"})
+    new, notes = migrate(both)
+    assert new["blackstart"] == {"k16_mode": "lookahead"} and "already set" in notes[0]
+    # CLI: migrate writes a new file, never overwrites the input unless asked
+    from fsm_mg.cli import main
+    src = tmp_path / "old.json"
+    src.write_text(json.dumps(raw), encoding="utf-8")
+    assert main(["schema", "migrate", str(src), "--out", str(tmp_path / "new.json")]) == 0
+    assert json.loads((tmp_path / "new.json").read_text(encoding="utf-8"))["blackstart"]["k16_mode"] == "off"
+    assert "k16_after_m11" in json.loads(src.read_text(encoding="utf-8"))["blackstart"]
+
+
+def test_case27c_newer_contract_version_refused_with_clear_message():
+    (e,) = errors({**GOOD, "schema_version": 2, "new_field_from_future": 1}, "case")
+    assert e.startswith("/schema_version: file is for contract version 2") and "update fsm-mg" in e
+    assert errors({**GOOD, "schema_version": 1}, "case") == []
+    from fsm_mg.schema import CONTRACT_VERSION
+    from fsm_mg.schemas import _build
+    assert _build.CONTRACT_VERSION == CONTRACT_VERSION
+
+
+def test_case27d_non_finite_numbers_rejected():
+    # Python's json accepts NaN / Infinity; every comparison with NaN is False, so range checks alone pass it
+    for v in (float("nan"), float("inf"), -float("inf")):
+        errs = errors(_with("bess/soc0", v), "case")
+        assert errs and "non-finite" in errs[0]
+    assert errors(json.loads('{"bess": {"p_mw": NaN, "e_mwh": 4}, "grid": {"p_import_max_mw": 3}}'), "case")
+
+
+def test_case27e_oneof_reports_the_meant_branch():
+    from fsm_mg.schema import error_details
+    raw = _with("events", [{"kind": "bess_derate", "t_h": 1, "dur_h": 2, "fraction": 1.0, "unit": 1}])
+    errs = errors(raw, "case")
+    assert "/events/0/fraction: 1.0 >= exclusiveMaximum 1" in errs and "/events/0: unknown key 'unit'" in errs
+    d = error_details(_with("bess/soc_min", 1.2), "case")
+    assert d == [{"pointer": "/bess/soc_min", "message": "1.2 > maximum 1", "title": "SOC 下限"}]
+    errs = errors(_with("template", {"chain": {"I": {"deficit": ["grid.import"]}}}), "case")
+    assert errs == ['/template/chain/I/deficit/0: "grid.import" not one of ["bess.discharge", "gen"]']
+
+
+def test_case27f_bom_and_integer_float(tmp_path):
+    src = ROOT / "examples" / "day2"
+    raw = json.loads((src / "case.json").read_text(encoding="utf-8"))
+    raw["profiles"] = "p.csv"
+    raw["gen"]["n_duty"] = 3.0                                         # a form serialising 3 as 3.0
+    (tmp_path / "case.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8-sig")   # Notepad BOM
+    (tmp_path / "p.csv").write_text((src / "profiles.csv").read_text(encoding="utf-8"), encoding="utf-8-sig")  # Excel
+    c = load_case(tmp_path / "case.json")
+    assert c.gen.n_duty == 3 and isinstance(c.gen.n_duty, int)
+    assert read_profiles(tmp_path / "p.csv") == read_profiles(src / "profiles.csv")

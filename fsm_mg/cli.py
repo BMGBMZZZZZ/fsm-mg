@@ -4,6 +4,7 @@
   python -m fsm_mg templates
   python -m fsm_mg schema validate <file.json> [--kind case|template|batch]
   python -m fsm_mg schema dump --out <dir>
+  python -m fsm_mg schema migrate <file.json> --out <new.json> [--kind ...]
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ def main(argv=None) -> int:
     bt.add_argument("--workers", type=int, default=1)
     sub.add_parser("templates", help="list preset templates")
     sc = sub.add_parser("schema", help="front-end contract: validate a json file or dump the JSON Schemas")
-    sc.add_argument("action", choices=["validate", "dump"])
+    sc.add_argument("action", choices=["validate", "dump", "migrate"])
     sc.add_argument("file", nargs="?")
     sc.add_argument("--kind", choices=["case", "template", "batch"])
     sc.add_argument("--out")
@@ -48,7 +49,7 @@ def main(argv=None) -> int:
 
         from .batch import run_batch, write_batch
         spec_path = Path(a.spec)
-        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
         res = run_batch(spec, spec_path.parent, a.workers)
         out = write_batch(res, a.out)
         print(json.dumps({"out": str(out), **res.timing}, ensure_ascii=False))
@@ -82,12 +83,22 @@ def _schema_cmd(a) -> int:
         print(json.dumps({"out": str(out), "schemas": list(SCHEMAS)}))
         return 0
     if not a.file:
-        print("schema validate needs a file", file=sys.stderr)
+        print(f"schema {a.action} needs a file", file=sys.stderr)
         return 2
     path = Path(a.file)
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
     kind = a.kind or ("batch" if "case" in raw and "bess" not in raw else
                       "template" if "chain" in raw else "case")
+    if a.action == "migrate":
+        from .schema import migrate
+        if not a.out:
+            print("schema migrate needs --out (the input file is never overwritten implicitly)", file=sys.stderr)
+            return 2
+        new, notes = migrate(raw, kind)
+        Path(a.out).write_text(json.dumps(new, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(json.dumps({"in": str(path), "out": a.out, "kind": kind, "changes": notes,
+                          "remaining_schema_errors": errors(new, kind)}, ensure_ascii=False, indent=1))
+        return 0
     errs = errors(raw, kind)
     layer2 = None
     if not errs:   # layer 2: the cross-field rules the engine enforces

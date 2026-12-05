@@ -28,3 +28,13 @@ jobs:
       - run: python -m fsm_mg run examples/m6_contract/case.json --out out/m6_contract
       - run: python examples/m5_batch/make_weather.py --years 4
       - run: python -m fsm_mg batch examples/m5_batch/batch_ci.json --out out/m5_ci
+  contract:
+    # the front end's standard validator (Ajv, JSON Schema 2020-12) must agree with fsm_mg.schema on every fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix tools/contract
+      - run: node tools/contract/ajv_check.mjs

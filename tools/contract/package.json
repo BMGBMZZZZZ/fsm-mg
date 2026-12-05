@@ -1,0 +1,7 @@
+{
+  "name": "fsm-mg-contract-check",
+  "private": true,
+  "description": "Cross-check: the front-end's standard validator (Ajv, JSON Schema 2020-12) must accept / reject the same fixtures as fsm_mg.schema",
+  "type": "module",
+  "dependencies": {"ajv": "8.20.0"}
+}

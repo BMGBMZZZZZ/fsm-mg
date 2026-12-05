@@ -15,6 +15,9 @@ BASE = "https://github.com/BMGBMZZZZZ/fsm-mg/schemas/"
 COMMENT = {"^_": {"description": "注释键（comment），以 _ 开头，程序忽略"}}
 PU = {"type": "number", "minimum": 0, "maximum": 1, "x-unit": "pu"}
 SOC_SYMBOLS = ["SOC_min", "SOC_max", "SOC_isl", "SOC_bs", "SOC_restore"]
+CONTRACT_VERSION = 1     # keep equal to fsm_mg.schema.CONTRACT_VERSION (tests/test_m6.py)
+VERSION = {"type": "integer", "minimum": 1, "maximum": CONTRACT_VERSION, "title": "契约版本",
+           "description": "可选。前端写入它所依据的契约版本；高于本程序支持的版本时报错并提示升级"}
 PRESET_IDS = [f"{g}__{i}" for g in ("grid_first", "reserve_first", "storage_first")
               for i in ("cycle_charging", "load_following")]
 
@@ -120,6 +123,7 @@ def events_defs() -> dict:
 def case_schema() -> dict:
     defs = {"template": template_def(), **events_defs()}
     props = {
+        "schema_version": VERSION,
         "horizon": obj("时间轴", {
             "step_h": {"enum": [1, 0.25], "title": "步长", "x-unit": "h", "default": 1.0},
             "hours": num("时长", "h", 8760.0, exclusiveMinimum=0),
@@ -197,6 +201,7 @@ def case_schema() -> dict:
 
 def template_schema() -> dict:
     t = template_def()
+    t = {**t, "properties": {"schema_version": VERSION, **t["properties"]}}
     return {"$schema": D, "$id": BASE + "template.schema.json", "title": "fsm-mg template.json（分配模板）",
             **{k: v for k, v in t.items() if k != "title"}, "x-title": t["title"]}
 
@@ -206,6 +211,7 @@ def batch_schema() -> dict:
     for k in KIND_FIELDS:
         defs[f"spec_{k}"] = event_variant(k, False, k not in MODE_KINDS)
     props = {
+        "schema_version": VERSION,
         "case": {"type": "string", "title": "基准 case.json 路径"},
         "weather": {"type": ["string", "null"], "title": "多年气象 CSV（year, pv_mw, wt_mw, load_imp_mw, load_non_mw）"},
         "scenarios": {"type": "array", "uniqueItems": True, "default": ["TMY"], "title": "场景",

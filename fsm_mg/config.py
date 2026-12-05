@@ -5,7 +5,7 @@ Units: MW, MWh, h, per-unit SOC. See docs/step1-design.md §10.1.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +117,10 @@ class Case:
 
 def _build(cls, data: dict | None, section: str):
     data = {k: v for k, v in (data or {}).items() if not k.startswith("_")}   # '_' keys are comments
+    ints = {f.name for f in fields(cls) if f.type in ("int", int)}
+    for k in ints & set(data):      # JSON 2.0 is a valid integer (JSON Schema); store it as int
+        if isinstance(data[k], float) and data[k].is_integer():
+            data[k] = int(data[k])
     try:
         return cls(**data)
     except TypeError as exc:
@@ -125,7 +129,7 @@ def _build(cls, data: dict | None, section: str):
 
 def load_case(path: str | Path) -> Case:
     path = Path(path)
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
     return case_from_dict(raw, base_dir=path.parent)
 
 
@@ -153,7 +157,7 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".", check_schema: bool = T
         events=list(raw.get("events", [])),
         profiles=raw.get("profiles"),
         disabled_rules=list(raw.get("disabled_rules", [])),
-        max_device_events=int(raw.get("max_device_events", 1)),
+        max_device_events=int(raw.get("max_device_events", 1)),   # 2.0 -> 2 (valid JSON Schema integer)
         base_dir=Path(base_dir),
     )
     validate_case(case)
@@ -164,7 +168,7 @@ def load_template_file(path: str | Path) -> dict:
     """template.json -> inline template dict (schema-checked; chain rules in templates.validate_template)."""
     from .schema import errors
     try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ConfigError(f"template file {path}: {exc}") from None
     errs = errors(raw, "template")
