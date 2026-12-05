@@ -1024,7 +1024,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 | M5 | scenarios / batch / sections：组合枚举、包络、断面标签；性能（8760 h × 组合） | 6 模板 × 5 气象年在可接受时间内跑完 | 完成（例 17–21；示例 `examples/m5_batch`；全量 17 661 组合 4 进程 5.6 min；v0.12 加事件窗口 SOC 后 6.4 min） |
 | M6 | 前端契约（面板参数 → case.json / template.json 的 JSON Schema） | Schema 校验通过 | 完成（例 22–25；另加 batch.json 的 Schema；示例 `examples/m6_contract`） |
 | M7a | 交付包 balance-output.v1：`package.py`、`checks.py`、`run --package`；一周合成数据的 year 包与 window 包（10.5） | 两个包 10 项自检全部通过；交第 2 步联调 | 完成（v0.14，例 31；样例包 `examples/m7_package/out/`）；问题 10–14、17、18 的答复可能改默认值，不改结构 |
-| M7b | `batch` 按 9.3 的导出范围批量写包（`package.export_top`，问题 11 已确认）；全部场景全年 8760 h | 全部包自检通过；导出耗时与磁盘占用记录 | 待实现 |
+| M7b | `batch` 按 9.3 的导出范围批量写包（`package.export_top`，问题 11 已确认）；全部场景全年 8760 h | 全部包自检通过；导出耗时与磁盘占用记录 | ✏️ 完成（v0.16，例 33；全量 144 包、376 s、203.8 MiB，见下文） |
 
 性能记录：8760 h、Δt = 1 h、单次离网事件，单次运行约 0.15 s（约 9 250 段，纯 Python；M5 去掉逐段 `asdict` 并缓存模板门槛，提速约 1.8 倍）。含一次 30 h 离网、M11 + 黑启动的 8760 h 算例同样约 0.15–0.3 s。
 
