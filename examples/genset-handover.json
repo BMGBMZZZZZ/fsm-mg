@@ -1,0 +1,259 @@
+{
+  "title": "柴发直接接替参考后交还储能的合成回放",
+  "description": "纯离网孤岛。储能构网带载期间柴发起动并同期待并，10 分钟按 F04 合闸并直接接替参考（IE→IG），同时给储能充电；25 分钟储能切回构网（F05，IG→IEG），柴发降载，28 分钟分闸退出（F02，IEG→IE），33 分钟冷却结束。柴发配置油箱与油耗曲线，并允许低于最小稳定负荷短时运行。功率、油量和反馈均为合成条件。",
+  "islandId": "ISLAND-GH-SIM",
+  "stepMin": 15,
+  "endMin": 40,
+  "init": {
+    "projectType": "off_grid",
+    "initialMode": "I",
+    "approved": true
+  },
+  "config": {
+    "reference": {
+      "kind": "ess",
+      "id": "ESS1"
+    },
+    "sources": [
+      {
+        "id": "ESS1",
+        "kind": "ess",
+        "online": true
+      }
+    ],
+    "storage": [
+      {
+        "id": "ESS1",
+        "baseMWh": 1,
+        "energyMWh": 0.5,
+        "minMWh": 0.05,
+        "maxMWh": 1,
+        "chargeEfficiency": 1,
+        "dischargeEfficiency": 1,
+        "dischargeMaxMW": 1,
+        "chargeMaxMW": 1
+      }
+    ],
+    "soc": {
+      "ids": [
+        "ESS1"
+      ],
+      "bs": 0.2,
+      "shed": 0.25,
+      "start": null,
+      "delta": 0.02
+    },
+    "units": [
+      {
+        "id": "DG1",
+        "phase": "OFF",
+        "minOffMs": 0,
+        "startMs": 60000,
+        "warmMs": 60000,
+        "minOnMs": 0,
+        "coolMs": 300000,
+        "retryMs": 120000,
+        "maxAttempts": 3,
+        "fuel": {
+          "tankL": 1000,
+          "levelL": 300,
+          "unusableL": 20,
+          "lowHours": 1,
+          "curve": [
+            {
+              "mw": 0,
+              "lph": 20
+            },
+            {
+              "mw": 0.5,
+              "lph": 140
+            },
+            {
+              "mw": 1,
+              "lph": 260
+            }
+          ]
+        },
+        "lowLoad": {
+          "maxMin": 10
+        }
+      }
+    ],
+    "switches": [],
+    "loads": [
+      {
+        "id": "CRIT",
+        "stage": "never",
+        "served": true
+      },
+      {
+        "id": "S1",
+        "stage": 1,
+        "served": true
+      }
+    ],
+    "blackstart": {
+      "genset": {
+        "unitId": "DG1",
+        "minFuelHours": 2,
+        "steps": [
+          {
+            "id": "BS-DG-START",
+            "dynamic_required": false,
+            "hold_s": 0,
+            "timeout_s": 300,
+            "on_failure": "abort"
+          }
+        ]
+      }
+    }
+  },
+  "demandMW": {
+    "CRIT": 0.4,
+    "S1": 0.2
+  },
+  "supply": {
+    "balanceBy": "ESS1"
+  },
+  "events": [
+    {
+      "id": "gh/start",
+      "timeMin": 5,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "U01",
+          "id": "DG1",
+          "token": "gh/DG1/start",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "gh/warming",
+      "timeMin": 6,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "U02",
+          "id": "DG1",
+          "token": "gh/DG1/warming",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "gh/ready",
+      "timeMin": 7,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "U03",
+          "id": "DG1",
+          "token": "gh/DG1/ready",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "gh/direct-takeover",
+      "timeMin": 10,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "F04",
+          "id": "DG1",
+          "token": "gh/DG1/takeover",
+          "actual": true,
+          "approved": true
+        }
+      ],
+      "unitRanges": {
+        "DG1": {
+          "minMW": 0.3,
+          "maxMW": 1
+        }
+      },
+      "supply": {
+        "balanceBy": "DG1",
+        "storageMW": {
+          "ESS1": -0.2
+        }
+      }
+    },
+    {
+      "id": "gh/ess-grid-forming",
+      "timeMin": 25,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "F05",
+          "id": "ESS1",
+          "token": "gh/ESS1/grid-forming",
+          "actual": true,
+          "approved": true
+        }
+      ],
+      "supply": {
+        "balanceBy": "ESS1",
+        "unitMW": {
+          "DG1": 0.1
+        }
+      }
+    },
+    {
+      "id": "gh/unload",
+      "timeMin": 27,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "U05",
+          "id": "DG1",
+          "token": "gh/DG1/unload",
+          "actual": true,
+          "approved": true
+        }
+      ],
+      "unitRanges": {
+        "DG1": {
+          "minMW": 0.3,
+          "maxMW": 1
+        }
+      },
+      "supply": {
+        "balanceBy": "ESS1"
+      }
+    },
+    {
+      "id": "gh/open",
+      "timeMin": 28,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "U06",
+          "id": "DG1",
+          "token": "gh/DG1/open",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    },
+    {
+      "id": "gh/stopped",
+      "timeMin": 33,
+      "source_class": "synthetic_feedback",
+      "actions": [
+        {
+          "rule": "U07",
+          "id": "DG1",
+          "token": "gh/DG1/stopped",
+          "actual": true,
+          "approved": true
+        }
+      ]
+    }
+  ]
+}

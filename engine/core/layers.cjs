@@ -251,7 +251,7 @@ class IslandLayers {
     return ok({sourceRule});
   }
   sourceEvent(e) {
-    if (!['F01','F03','F05','F06','F08'].includes(e.rule)) return stop('DERIVED_FROM_UNIT_FEEDBACK');
+    if (!['F01','F03','F04','F05','F06','F08'].includes(e.rule)) return stop('DERIVED_FROM_UNIT_FEEDBACK');
     const gate = proof(e.actual,'SOURCE_FEEDBACK_REQUIRED') || proof(e.approved,'SOURCE_GUARDS_REQUIRED');
     if (gate) return gate;
     // 退出掩码改变可用性，不能单凭检修结束推断并机或带载。
@@ -277,6 +277,18 @@ class IslandLayers {
       return ok({changed});
     }
     if (this.mode !== 'I') return stop('SOURCE_WRONG_MODE');
+    if (e.rule === 'F04') {
+      // V1.11：IE 中已起动、暖机并处于同期待并（READY）的机组合闸后直接接替参考，不经 IEG。
+      const unit = this.units.get(e.id);
+      if (this.F !== 'IE') return stop('F04_REQUIRES_IE');
+      if (!unit || unit.phase !== 'READY' || this.masked(e.id)) return stop('READY_GENSET_REQUIRED');
+      unit.phase = 'ONLINE';
+      unit.sinceMs = unit.onSinceMs = this.timeMs;
+      unit.attempts = 0;
+      unit.needsOnlineFeedback = false;
+      this.setMode('I',{kind:'genset',id:e.id});
+      return ok();
+    }
     if (e.rule === 'F03') {
       if (this.reference.kind !== 'ess' || !this.online(e.id) || this.masked(e.id)) return stop('RUNNING_GENSET_REQUIRED');
       this.setMode('I',{kind:'genset',id:e.id});

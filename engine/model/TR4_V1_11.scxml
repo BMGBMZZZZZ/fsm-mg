@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV110" initial="UNINITIALIZED">
+       name="TR4IslandModeV111" initial="UNINITIALIZED">
   <!--
+    V1.11（2026-12-05）相对 V1.10 的改动：转换结构不变。以下由回放引擎执行，未配置或未使用时结果不变：
+    启用 F04（IE 中已处于 READY 的机组合闸后直接接替参考，IE→IG），与 F03 一样使 SOC_bs 边沿不走 M11；
+    机组燃料按油耗曲线逐区间核减，柴发黑启动的燃料可用时长由账面油量折算，油尽时派生 U10，参考机组油尽且无其他在线机组时派生 M05；
+    机组低于最小稳定负荷（含空载）运行可设时限，超时只留痕。
+
     V1.10（2026-12-05）相对 V1.9 的改动：转换结构不变。柴发黑启动由回放引擎按配置执行，未配置 blackstart.genset 时结果不变：
     ready.M07 在储能与柴发两条黑启动路径中按 blackstart.sourcePriority 选取已就绪的一条；受控停机后传入的 k16 取所选电源的 K16，
     柴发路径以燃料可用时长（recovery.gensetFuelHours 不小于 blackstart.genset.minFuelHours）或 recovery.dieselContinuation 成立。

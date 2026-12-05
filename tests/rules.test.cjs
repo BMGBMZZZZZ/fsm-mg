@@ -209,6 +209,10 @@ const scenarios = {
     input.endMin = 4;
     return input;
   },
+  // V1.11: F04, a READY genset closes and takes the reference directly (IE to IG).
+  directGensetTakeover() {
+    return example('genset-handover.json');
+  },
   blackstartFailureAndRetry() {
     const input = example('blackstart.json');
     // The retry 0.5 min after the failure needs an explicit interval below the 10 min typical default.
@@ -1084,7 +1088,7 @@ test('examples and synthetic cases commit every rule enabled in phase 1', () => 
   }
   const enabled = rulesTable.transitions.filter(rule => rule.phase1_enabled).map(rule => rule.id);
   assert.deepEqual(enabled.filter(id => !seen.has(id)), []);
-  assert.equal(enabled.length, 36);
+  assert.equal(enabled.length, 37);
 });
 
 function assertCloseMWh(actual, expected) {

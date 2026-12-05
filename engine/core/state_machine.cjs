@@ -13,6 +13,8 @@
 // 孤网备用裕度、应急调度指令（EDO）预案、保护定值区留痕。未配置时结果不变。
 // V1.10：柴发黑启动。blackstart.genset 给出黑启动机组与步序，M07 在储能与柴发两条路径中按次序选取已就绪的一条；
 // 柴发路径以燃料可用时长代替 K16 的光伏接续窗口，M08 后参考源为该机组（IG）。
+// V1.11：启用 F04（IE 中处于 READY 的机组合闸后直接接替参考）；机组燃料按油耗曲线逐区间核减，油尽时派生 U10；
+// 机组低于最小稳定负荷（含空载）运行可设时限。
 // 详见 docs/engine-review.md 与 docs/ieee-alignment.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -30,6 +32,7 @@ const { buildModeIndex } = require('./mode_index.cjs');
 const {sourceKinds,checkPowerMap,pvResourceMW} = require('./renewables.cjs');
 const {windowStepClock} = require('./step_clock.cjs');
 const ieee = require('./ieee_checks.cjs');
+const gensetFuel = require('./genset_fuel.cjs');
 
 const eps = 1e-9;
 const roundSoc = x => Math.round(x * 1e12) / 1e12;
@@ -294,6 +297,20 @@ function runScenario(input, options = {}) {
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
   // V1.10：本次黑启动选用的电源，'ess' 或 'genset'；不在 B 中时为 null。
   let bsSource = null;
+  // V1.11：机组燃料与低负荷时限。fuelState 记各机组油量与累计量；lowLoadState 记当前低负荷时段。
+  const fuelModels = new Map(), lowLoadLimits = new Map();
+  for (const row of config.units ?? []) {
+    const model = gensetFuel.fuelModel(row), limit = gensetFuel.lowLoadLimit(row);
+    if (model) fuelModels.set(row.id, model);
+    if (limit) lowLoadLimits.set(row.id, limit);
+  }
+  let fuelState = Object.fromEntries([...fuelModels].map(([id,m]) =>
+    [id,{initialL:m.levelL,levelL:m.levelL,consumedL:0,refuelledL:0,runHours:0,low:false}]));
+  let fuelEvents = [], lowLoadState = {}, lowLoadEpisodes = [];
+  if (bsGenset?.fuelBasisMW !== undefined) {
+    check(fuelModels.has(bsGenset.unitId), 'blackstart.genset.fuelBasisMW 须同时配置该机组的 fuel');
+    finite(bsGenset.fuelBasisMW, 'blackstart.genset.fuelBasisMW', 0);
+  }
   // V1.7：宿主恢复类事实（K11、复电优先级等）的有效期，键为 recovery 字段名，值为 validUntilMin。
   let recoveryValidUntil = {};
   // V1.8：本次运行是否按自动接管规则作出过判定。
@@ -329,7 +346,8 @@ function runScenario(input, options = {}) {
     const sources = [__filename, require.resolve('./layers.cjs'), require.resolve('./ledger.cjs')];
     for (const name of [sources[0], require.resolve('../model/scxml_model.cjs'), modelFile, sources[1], sources[2],
       require.resolve('./blackstart.cjs'), require.resolve('./transfer.cjs'), require.resolve('./unit_range.cjs'),
-      require.resolve('./renewables.cjs'), require.resolve('./ieee_checks.cjs'), path.join(modelDir, 'transition_rules.json')]) {
+      require.resolve('./renewables.cjs'), require.resolve('./ieee_checks.cjs'),
+      require.resolve('./genset_fuel.cjs'), path.join(modelDir, 'transition_rules.json')]) {
       hash.update(fs.readFileSync(name));
     }
     return hash.digest('hex');
@@ -343,6 +361,8 @@ function runScenario(input, options = {}) {
       ...(Object.keys(recoveryValidUntil).length ? {recoveryValidUntil} : {}),
       ...(takeoverRuleUsed ? {takeoverRuleUsed} : {}),
       ...(bsGenset ? {bsSource} : {}),
+      ...(fuelModels.size ? {fuelState,fuelEvents} : {}),
+      ...(lowLoadLimits.size ? {lowLoadState,lowLoadEpisodes} : {}),
       ...(reservePolicy ? {reserveEpisodes,reserveUnknown} : {}),
       ...(edoPolicy ? {edoEpisodes,edoOutcomes,lastEdo} : {}),
       ...(settingPolicy ? {activeSettingGroup,settingEpisodes} : {}),
@@ -370,6 +390,8 @@ function runScenario(input, options = {}) {
     recoveryValidUntil = s.recoveryValidUntil ?? {};
     takeoverRuleUsed = s.takeoverRuleUsed ?? false;
     if (bsGenset) bsSource = s.bsSource ?? null;
+    if (fuelModels.size) { fuelState = s.fuelState; fuelEvents = s.fuelEvents; }
+    if (lowLoadLimits.size) { lowLoadState = s.lowLoadState; lowLoadEpisodes = s.lowLoadEpisodes; }
     if (reservePolicy) ({reserveEpisodes,reserveUnknown} = s);
     if (edoPolicy) ({edoEpisodes,edoOutcomes,lastEdo} = s);
     if (settingPolicy) ({activeSettingGroup,settingEpisodes} = s);
@@ -734,7 +756,8 @@ function runScenario(input, options = {}) {
       if (!dead) for (const [id,range] of Object.entries(unitRanges)) {
         if (!layers.online(id) || layers.masked(id)) continue;
         const mw = units[id] ?? 0;
-        if (mw < range.minMW - eps || mw > range.maxMW + eps) {
+        // V1.11：配置 lowLoad 的机组允许低于可达下限（含空载）运行，时长另由 trackLowLoad 核对。
+        if ((mw < range.minMW - eps && !lowLoadLimits.has(id)) || mw > range.maxMW + eps) {
           throw Object.assign(Error('柴发实发超出本断面可达范围 ' + id),
             {code:'UNIT_REACHABLE_RANGE_EXCEEDED',detail:{id,mw,...range}});
         }
@@ -842,6 +865,120 @@ function runScenario(input, options = {}) {
         renewableMW:Object.fromEntries(Object.entries(renewables).map(([id,x])=>[id,x.actualMW]))} : {}),
       network,actual:state,unitMW:units,unitRanges:{...unitRanges},step:step(),islandId,eventId:parent,quality:'validated'};
   }
+  // V1.11：机组当前是否耗油及其出力。暖机、同期待并、冷却按空载油耗；并网或带载按实发出力；
+  // 启动中不计；失电后尚未重新确认在线的机组不计。
+  function fuelBurn(id, unitMW) {
+    const unit = layers.units.get(id);
+    if (['WARMING','READY','COOLDOWN'].includes(unit.phase)) return {mw:0};
+    if (['ONLINE','UNLOADING'].includes(unit.phase) && !unit.needsOnlineFeedback) return {mw:layers.online(id) ? unitMW?.[id] ?? 0 : 0};
+    return null;
+  }
+  const fuelSnap = 1e-9;
+  function fuelBoundary(flows) {
+    let due = Infinity;
+    for (const [id,m] of fuelModels) {
+      const burn = fuelBurn(id, flows.unitMW);
+      if (!burn) continue;
+      const rate = gensetFuel.fuelRate(m.curve, burn.mw), usable = fuelState[id].levelL - m.unusableL;
+      if (!(rate > 0) || usable <= fuelSnap) continue;
+      for (const target of [0, ...(m.lowHours === null ? [] : [rate * m.lowHours])]) {
+        const t = now + (usable - target) / rate * 60;
+        if (t > now + eps) due = Math.min(due, t);
+      }
+    }
+    for (const [id,limit] of lowLoadLimits) {
+      const st = lowLoadState[id];
+      if (st && !st.exceeded && st.startMin + limit.maxMin > now + eps) due = Math.min(due, st.startMin + limit.maxMin);
+    }
+    return due;
+  }
+  function burnFuel(interval) {
+    for (const [id,m] of fuelModels) {
+      const burn = fuelBurn(id, interval.unitMW);
+      if (!burn) continue;
+      const st = fuelState[id], used = gensetFuel.fuelRate(m.curve, burn.mw) * interval.durationHours;
+      st.levelL -= used; st.consumedL += used; st.runHours += interval.durationHours;
+      if (Math.abs(st.levelL - m.unusableL) <= fuelSnap) st.levelL = m.unusableL;
+      if (st.levelL < m.unusableL) {
+        throw unresolved('GENSET_FUEL_OVERDRAWN','机组可用油量已为负，区间未在油尽时刻截断',{id,levelL:st.levelL,unusableL:m.unusableL});
+      }
+    }
+  }
+  // 油量低于 lowHours（按当前出力折算）时留痕一次，回到阈值以上后重新武装。
+  function checkFuelLow(flows) {
+    for (const [id,m] of fuelModels) {
+      if (m.lowHours === null) continue;
+      const burn = fuelBurn(id, flows.unitMW), st = fuelState[id];
+      const hours = burn ? gensetFuel.fuelHours(m, st.levelL, burn.mw) : Infinity;
+      const low = hours <= m.lowHours + 1e-9;
+      if (low && !st.low) {
+        fuelEvents.push({timeMin:now,id,kind:'low',levelL:st.levelL,hours,lowHours:m.lowHours,mw:burn.mw});
+        finding('GENSET_FUEL_LOW',{id,levelL:st.levelL,usableL:st.levelL-m.unusableL,hours,lowHours:m.lowHours,mw:burn.mw});
+      }
+      st.low = low;
+    }
+  }
+  function applyRefuel(update) {
+    check(update && typeof update === 'object' && !Array.isArray(update), '事件帧的 fuel 须为按机组编号给出的映射');
+    for (const [id,row] of Object.entries(update)) {
+      const m = fuelModels.get(id);
+      check(m, '未配置燃料模型的机组不能加油 ' + id);
+      check(row && (row.addL === undefined) !== (row.levelL === undefined), '加油须给出 addL 或 levelL 之一 ' + id);
+      const st = fuelState[id];
+      const next = row.addL !== undefined ? st.levelL + finite(row.addL, id + ' fuel.addL', 0) : finite(row.levelL, id + ' fuel.levelL', 0);
+      check(next <= m.tankL + fuelSnap, '加油后油量超过油箱容积 ' + id);
+      // levelL 为实测油位：高于账面值的部分计入加油量，低于账面值的部分计入耗油量。
+      if (next >= st.levelL) st.refuelledL += next - st.levelL; else st.consumedL += st.levelL - next;
+      fuelEvents.push({timeMin:now,id,kind:row.addL !== undefined ? 'refuel' : 'measured',fromL:st.levelL,toL:next});
+      st.levelL = next;
+    }
+  }
+  // 油尽：正在耗油的机组可用油量为零时派生 U10。参考机组油尽且无其他在线机组时按物理失电派生 M05；
+  // 仍有其他在线机组、或黑启动步序中的黑启动机组油尽时，后续结论未知，停算。
+  function fuelExhausted() {
+    for (const [id,m] of fuelModels) {
+      const st = fuelState[id];
+      if (!fuelBurn(id) || st.levelL - m.unusableL > fuelSnap) continue;
+      const wasReference = layers.mode === 'I' && layers.reference.kind === 'genset' && layers.reference.id === id;
+      const others = [...layers.units.keys()].filter(other => other !== id && layers.online(other));
+      const detail = {id,levelL:st.levelL,unusableL:m.unusableL,mode:layers.mode,F:layers.F,wasReference};
+      if (layers.mode === 'B' && bsSource === 'genset' && bsGenset.unitId === id) {
+        throw unresolved('BLACKSTART_FUEL_EXHAUSTED','黑启动机组在步序中油尽，须由宿主按步序失败上报',detail);
+      }
+      if (wasReference && others.length) {
+        throw unresolved('GENSET_FUEL_EXHAUSTED_UNRESOLVED','参考机组油尽，其余在线机组能否接管未知',
+          {...detail,onlineGensets:others,required:['F03/F05 实际接管','facts.physicalBlackout']});
+      }
+      const unitMW = {...supply.unitMW};
+      delete unitMW[id];
+      seq++;
+      sample = null;
+      fuelEvents.push({timeMin:now,id,kind:'exhausted',levelL:st.levelL});
+      advance({id:'fuel-exhausted@' + now + '/' + id, timeMin:now,
+        actions:[{rule:'U10',id,token:'fuel-exhausted-' + id + '-' + seq,actual:true}],
+        ...(wasReference ? {facts:{physicalBlackout:true}} : {}),supply:{...supply,unitMW}});
+      finding('GENSET_FUEL_EXHAUSTED',{...detail,outcome:wasReference ? 'M05' : 'U10'});
+      return true;
+    }
+    return false;
+  }
+  // 低负荷时限：在线机组出力低于本断面可达下限（含空载）时计时，持续达到 lowLoad.maxMin 仍未回到下限以上即留痕。
+  function trackLowLoad(flows) {
+    for (const [id,limit] of lowLoadLimits) {
+      const range = unitRanges[id];
+      const below = layers.mode !== 'D' && layers.online(id) && range && (flows.unitMW[id] ?? 0) < range.minMW - eps;
+      const st = lowLoadState[id];
+      if (!below) {
+        if (st) { lowLoadEpisodes.push({id,startMin:st.startMin,endMin:now,maxMin:limit.maxMin,exceeded:st.exceeded}); delete lowLoadState[id]; }
+        continue;
+      }
+      if (!st) lowLoadState[id] = {startMin:now,exceeded:false};
+      else if (!st.exceeded && now - st.startMin + eps >= limit.maxMin) {
+        st.exceeded = true;
+        finding('UNIT_LOW_LOAD_DURATION_EXCEEDED',{id,sinceMin:st.startMin,maxMin:limit.maxMin,mw:flows.unitMW[id] ?? 0,minMW:range.minMW});
+      }
+    }
+  }
   const essK16 = () => recovery.dieselContinuation === true || (pvSince !== null && now-pvSince+eps >= bs.pvStableMin);
   // V1.10：各黑启动电源的就绪情况。储能路径沿用原判据：宿主 K11（recovery.k11Other）、黑启动能量预算、未退出。
   // 柴发路径：宿主 K11（recovery.k11Genset，含自启动电源、燃料与冷却、无闭锁）、机组未退出且处于可启动阶段、
@@ -857,8 +994,16 @@ function runScenario(input, options = {}) {
       }
       const unit = layers.units.get(bsGenset.unitId);
       const reported = recovery.k11Genset === true;
-      const fuelHours = recovery.gensetFuelHours;
-      if (fuelHours !== undefined) finite(fuelHours,'recovery.gensetFuelHours',0);
+      // V1.11：机组配置了燃料模型时，燃料可用时长由引擎按账面油量和 fuelBasisMW（缺省取当前必保负荷）折算。
+      const fuelMeter = fuelModels.get(unit.id);
+      if (fuelMeter && recovery.gensetFuelHours !== undefined) {
+        throw unresolved('GENSET_FUEL_SOURCE_CONFLICT','机组已配置燃料模型，燃料可用时长由引擎折算，不接受 recovery.gensetFuelHours',
+          {unitId:unit.id,reported:recovery.gensetFuelHours});
+      }
+      const fuelBasisMW = !fuelMeter ? null : bsGenset.fuelBasisMW ??
+        [...layers.loads.values()].filter(g => g.stage === 0).reduce((sum, g) => sum + (demand[g.id] ?? 0), 0);
+      const fuelHours = fuelMeter ? gensetFuel.fuelHours(fuelMeter, fuelState[unit.id].levelL, fuelBasisMW) : recovery.gensetFuelHours;
+      if (fuelHours !== undefined) finite(fuelHours === Infinity ? Number.MAX_VALUE : fuelHours,'recovery.gensetFuelHours',0);
       const fuelRequired = bsGenset.minFuelHours !== undefined;
       const fuelOK = fuelRequired ? fuelHours !== undefined && fuelHours + eps >= bsGenset.minFuelHours : true;
       const phaseOK = ['OFF','STARTING','WARMING','READY'].includes(unit.phase);
@@ -867,7 +1012,8 @@ function runScenario(input, options = {}) {
         fuelRequired && fuelHours === undefined ? 'GENSET_FUEL_UNCONFIRMED' : !fuelOK ? 'GENSET_FUEL_INSUFFICIENT' : null;
       return {kind,id:unit.id,reported,ready:reported && issue === null,
         k16:(fuelRequired && fuelOK) || recovery.dieselContinuation === true,issue,
-        detail:{unitPhase:unit.phase,fuelHours:fuelHours ?? null,minFuelHours:bsGenset.minFuelHours ?? null}};
+        detail:{unitPhase:unit.phase,fuelHours:fuelHours ?? null,minFuelHours:bsGenset.minFuelHours ?? null,
+          ...(fuelMeter ? {fuelLevelL:fuelState[unit.id].levelL,fuelBasisMW} : {})}};
     });
   }
   function pvWindow() {
@@ -955,6 +1101,7 @@ function runScenario(input, options = {}) {
       renewableAvailableMW = frame.renewableAvailableMW;
     }
     if (frame?.pvAvailability !== undefined) pvAvailability = frame.pvAvailability;
+    if (frame?.fuel !== undefined) applyRefuel(frame.fuel);
     const f = frame?.facts ?? {};
     const before = summary();
     const hadNetwork = network != null;
@@ -1220,8 +1367,10 @@ function runScenario(input, options = {}) {
       }
     }
     const bsEdge = sample && model.context.bsEdge && islandMode === 'I';
-    const f03 = actions.find(a => a.rule === 'F03');
-    const canTransfer = f03?.actual === true && f03.approved === true && layers.online(f03.id) && !layers.masked(f03.id);
+    // V1.11：F04 与 F03 同为机组接替参考。F04 的机组此刻处于 READY，合闸与接替在本帧稍后一并提交。
+    const f03 = actions.find(a => a.rule === 'F03' || a.rule === 'F04');
+    const canTransfer = f03?.actual === true && f03.approved === true && !layers.masked(f03.id) &&
+      (f03.rule === 'F03' ? layers.online(f03.id) : layers.F === 'IE' && layers.units.get(f03.id)?.phase === 'READY');
     const f03Ready = canTransfer || layers.F === 'IG' || (layers.onlineCount() ? f.f03Ready : false);
     const released = reserveRelease();
     const currentSoc = soc(activeStores());
@@ -1344,6 +1493,10 @@ function runScenario(input, options = {}) {
     for (const a of sorted.filter(a => rank(a.rule) === 3 && a.rule !== 'L04' && !capacityActions.includes(a))) {
       if (a.rule === 'L01' && a.cause === 'soc' && a.socSeq === undefined) applyLayer({...a,socSeq:seq});
       else {
+        // V1.11 K14（简化）：F04 提交帧须给出该机组的可达范围；接替后的稳态出力由断面平衡后的范围核对把关。
+        if (a.rule === 'F04' && a.actual === true && a.approved === true && !Object.hasOwn(frame?.unitRanges ?? {},a.id)) {
+          throw unresolved('F04_RANGE_REQUIRED','F04 提交帧须给出接替机组的可达出力范围',{id:a.id,required:'unitRanges'});
+        }
         const outcome=applyLayer(a);
         if (a.rule === 'U05' && outcome.status === 'committed' && !Object.hasOwn(frame?.unitRanges ?? {},a.id))
           applyUnitRanges(unitRanges,[a],null,id=>layers.units.has(id));
@@ -1409,7 +1562,7 @@ function runScenario(input, options = {}) {
     // 孤网参考源跳闸或退出后，若本帧既无 F03/F05 接管也无 M05 失电事实，稳态断面无法成立。
     if (layers.mode === 'I' && !layers.F) {
       throw unresolved('REFERENCE_SOURCE_LOST','孤网参考源已失效，缺少接管或物理失电结论',
-        {reference:{...layers.reference},required:['F03/F05 实际接管','facts.physicalBlackout']});
+        {reference:{...layers.reference},required:['F03/F04/F05 实际接管','facts.physicalBlackout']});
     }
     if (frame || modeChanged) {
       const fields = hasLoadPF ? {loadInjections:[...layers.loads.values()].map(g => loadInjection(g))} : {};
@@ -1480,6 +1633,7 @@ function runScenario(input, options = {}) {
       const frame = events[cursor]?.timeMin === now ? events[cursor++] : null;
       advance(frame);
       if (now >= endMin) break;
+      if (fuelModels.size) while (fuelExhausted());
       let flows = injections();
       const instant = instantSocSample(flows);
       if (instant) {
@@ -1525,7 +1679,10 @@ function runScenario(input, options = {}) {
       carriedSoc = null;
       const groupEnergy = () => group.reduce((sum,s)=>sum+ledger.energy(s.id),0);
       const startEnergy = groupEnergy();
+      if (lowLoadLimits.size) trackLowLoad(flows);
+      if (fuelModels.size) checkFuelLow(flows);
       let end = nextTime(flows);
+      if (fuelModels.size || lowLoadLimits.size) end = Math.min(end, fuelBoundary(flows));
       check(end > now,'同刻事件未收敛');
       try { ledger.append({...flows,startMin:now,endMin:end}, false); }
       catch (err) {
@@ -1540,6 +1697,7 @@ function runScenario(input, options = {}) {
         end = err.timeMin;
         ledger.append({...flows,startMin:now,endMin:end}, false);
       }
+      if (fuelModels.size) burnFuel(ledger.intervals.at(-1));
       if (pccLimits && flows.mode === 'G') checkPccExchange(ledger.intervals.at(-1));
       if (reservePolicy || edoPolicy || settingPolicy) checkIeeeInterval(flows, ledger.intervals.at(-1));
       let current = soc(group);
@@ -1589,6 +1747,13 @@ function runScenario(input, options = {}) {
     ...(settingPolicy ? {settingGroups:{status:settingEpisodes.length ? 'mismatch' : 'consistent',required:settingPolicy.required,
       active:activeSettingGroup,episodes:ieee.withoutKey(settingEpisodes),
       totals:{mismatchHours:settingEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0)}}} : {}),
+    ...(fuelModels.size ? {fuel:{units:Object.fromEntries([...fuelModels].map(([id,m]) => {
+      const {low, ...st} = fuelState[id];
+      return [id,{tankL:m.tankL,unusableL:m.unusableL,...st,usableL:Math.max(0,st.levelL-m.unusableL)}];
+    })),events:fuelEvents}} : {}),
+    ...(lowLoadLimits.size ? {unitLowLoad:{episodes:[...lowLoadEpisodes,
+      ...Object.entries(lowLoadState).map(([id,st]) => ({id,startMin:st.startMin,endMin:null,
+        maxMin:lowLoadLimits.get(id).maxMin,exceeded:st.exceeded}))]}} : {}),
     ...(parameterDefaults.length ? {parameterDefaults} : {}),
     ...(activeEfficiencies.size ? {storageEfficiencies:Object.fromEntries(activeEfficiencies)} : {}),
     ...(efficiencyChanges.length ? {storageEfficiencyChanges:efficiencyChanges} : {}),
