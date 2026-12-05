@@ -63,6 +63,23 @@ def _is_num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def _canon(v):
+    """JSON-Schema equality key: booleans are not numbers (true != 1), 1 and 1.0 are equal, objects by key."""
+    if isinstance(v, bool):
+        return ("bool", v)
+    if _is_num(v):
+        return ("num", float(v))
+    if isinstance(v, list):
+        return ("arr", tuple(_canon(x) for x in v))
+    if isinstance(v, dict):
+        return ("obj", tuple(sorted((k, _canon(x)) for k, x in v.items())))
+    return (type(v).__name__, v)
+
+
+def json_equal(a, b) -> bool:
+    return _canon(a) == _canon(b)
+
+
 _TYPES = {
     "object": lambda v: isinstance(v, dict),
     "array": lambda v: isinstance(v, list),
@@ -146,9 +163,9 @@ def _errors(inst, sch, root: dict, path: str) -> list[dict]:
         if not any(_TYPES[t](inst) for t in types):
             return [_err(path, f"expected {' or '.join(types)}, got {json.dumps(inst, ensure_ascii=False)}", sch)]
     out: list[dict] = []
-    if "const" in sch and inst != sch["const"]:
+    if "const" in sch and not json_equal(inst, sch["const"]):
         out.append(_err(path, f"must be {json.dumps(sch['const'], ensure_ascii=False)}", sch))
-    if "enum" in sch and inst not in sch["enum"]:
+    if "enum" in sch and not any(json_equal(inst, x) for x in sch["enum"]):
         out.append(_err(path, f"{json.dumps(inst, ensure_ascii=False)} not one of "
                               f"{json.dumps(sch['enum'], ensure_ascii=False)}", sch))
     if _is_num(inst):
@@ -195,7 +212,7 @@ def _errors(inst, sch, root: dict, path: str) -> list[dict]:
         if "maxItems" in sch and len(inst) > sch["maxItems"]:
             out.append(_err(path, f"more than {sch['maxItems']} items", sch))
         if sch.get("uniqueItems"):
-            seen = [json.dumps(x, sort_keys=True) for x in inst]
+            seen = [_canon(x) for x in inst]
             if len(set(seen)) != len(seen):
                 out.append(_err(path, "items must be unique", sch))
         if "items" in sch:

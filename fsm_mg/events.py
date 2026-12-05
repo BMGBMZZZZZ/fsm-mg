@@ -9,6 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 MODE_EVENTS = {"unplanned_islanding", "planned_islanding"}
+# Time tolerance (h) shared by the engine and the package mapping: instants closer than this are the same
+# instant (cuts are merged, deadlines count as reached, events count as started). 1e-7 h = 0.36 ms.
+T_TOL = 1e-7
 DEVICE_EVENTS = {"gen_unit_failure", "bess_derate", "re_drop", "grid_derate"}
 
 
@@ -37,6 +40,10 @@ class Event:
 
     def active(self, t: float) -> bool:
         return self.t_h <= t < self.t_end
+
+    def on(self, t: float) -> bool:
+        """active(t) with the engine's time tolerance T_TOL (an instant within T_TOL of t_h / t_end is t_h / t_end)."""
+        return self.t_h - T_TOL <= t < self.t_end - T_TOL
 
 
 def parse_events(raw: list[dict]) -> list[Event]:
@@ -102,7 +109,7 @@ def generate_deterministic(base_rows: list[dict], islanding: dict, device: dict 
     """Deterministic worst case: start at the base-run step boundary with the lowest SOC; ties go
     to the larger net load (evening peak). A planned islanding needs its prep window inside the
     horizon, so the start is not earlier than prep_h."""
-    lead = islanding.get("prep_h", 0.0) if islanding.get("kind") == "planned_islanding" else 0.0
+    lead = islanding.get("prep_h", 4.0) if islanding.get("kind") == "planned_islanding" else 0.0   # Event default
     lead = lead if lead_h is None else lead_h
     horizon = sum(r["dt_h"] for r in base_rows)
     best = None

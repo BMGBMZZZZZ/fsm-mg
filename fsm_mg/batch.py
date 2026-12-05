@@ -119,7 +119,12 @@ def run_window(case: Case, profiles: list[dict], tpl: Template, events: list[dic
     i0 = int(round(t0 / dt))
     last_end = max(e["t_h"] + e["dur_h"] for e in events)
     soc0 = min(max(soc_at[round(t0, 9)], case.bess.soc_min), case.bess.soc_max)
-    w = max(min_window_h, last_end - t0 + min_window_h)
+    # the K16 look-ahead (engine.bs_lookahead) may look T_bs + hold_h past any instant of the outage; the window
+    # must hold that span, otherwise the look-ahead is clipped at the window end and differs from a full run
+    tail = min_window_h
+    if case.blackstart.enabled:
+        tail = max(tail, case.blackstart.duration_h + case.bs_hold_h + case.grid.t_enter_h)
+    w = max(min_window_h, last_end - t0 + tail)
     shifted = [{**e, "t_h": e["t_h"] - t0} for e in events]
     runs = 0
     while True:
@@ -179,7 +184,9 @@ def _plan_label(events: list[dict]) -> str:
 def _run_pair(args) -> dict:
     case, scen_name, profile, tpl, ev_spec, min_window_h, pk = (*args, None)[:7]
     dt = case.horizon.step_h
-    n_steps = min(len(profile), int(round(case.horizon.hours / dt)))
+    n_steps = int(round(case.horizon.hours / dt))
+    if len(profile) < n_steps:
+        raise BatchError(f"{scen_name}: profile has {len(profile)} rows, horizon needs {n_steps}")
     profile = profile[:n_steps]
     cb = replace(case, events=[], horizon=Horizon(step_h=dt, hours=n_steps * dt))
     t_start = time.perf_counter()
@@ -241,8 +248,11 @@ def _run_pair(args) -> dict:
             ev = event_plan(t, isl, dev)
             done[t] = do(ev, "sweep:" + _plan_label(ev))
         worst = sorted(done, key=lambda t: (-done[t]["eens_mwh"], -done[t]["shed_non_mwh"], done[t]["min_soc"], t))
+        t_from, t_to = sw.get("t_from", 0.0), sw.get("t_to")
         for tc in worst[:top]:
-            for t in sweep_starts(horizon, isl["dur_h"], fine, lead, tc - coarse + fine, tc + coarse - fine):
+            # refine around tc, never outside the user's [t_from, t_to]
+            hi = tc + coarse - fine if t_to is None else min(t_to, tc + coarse - fine)
+            for t in sweep_starts(horizon, isl["dur_h"], fine, lead, max(t_from, tc - coarse + fine), hi):
                 if t not in done:
                     ev = event_plan(t, isl, dev)
                     done[t] = do(ev, "sweep:" + _plan_label(ev))
@@ -384,7 +394,8 @@ def _check_one(d: str) -> dict:
 
 
 # ------------------------------------------------------------------ enumeration
-def count_combinations(n_scen: int, n_tpl: int, ev_spec: dict, horizon_h: float) -> int:
+def count_combinations(n_scen: int, n_tpl: int, ev_spec: dict, horizon_h: float, step_h: float = 1.0) -> int:
+    """Upper bound of runs. step_h: the case step, the default fine_step_h of the sweep (as in _run_pair)."""
     mode = ev_spec.get("mode", "none")
     per = 1
     if mode in ("case", "deterministic"):
@@ -392,10 +403,15 @@ def count_combinations(n_scen: int, n_tpl: int, ev_spec: dict, horizon_h: float)
     elif mode == "sweep":
         isl, sw = ev_spec["islanding"], ev_spec.get("sweep", {})
         coarse = sw.get("coarse_step_h", 24.0)
-        fine = sw.get("fine_step_h", 1.0)
+        fine = sw.get("fine_step_h", step_h)
         lead = isl.get("prep_h", 4.0) if isl["kind"] == "planned_islanding" else 0.0
         per += len(sweep_starts(horizon_h, isl["dur_h"], coarse, lead, sw.get("t_from", 0.0), sw.get("t_to")))
-        per += sw.get("refine_top", 3) * max(0, int(round(2 * coarse / fine)) - 2)
+        # refine span [tc - coarse + fine, tc + coarse - fine]: at most floor(2 coarse / fine - 2) + 1 fine-grid points;
+        # tc itself (already run) is one of them when coarse / fine is a whole number
+        n_ref = math.floor((2 * coarse - 2 * fine) / fine + 1e-9) + 1
+        if abs(coarse / fine - round(coarse / fine)) < 1e-9:
+            n_ref -= 1
+        per += sw.get("refine_top", 3) * max(0, n_ref)
     return n_scen * n_tpl * per
 
 
@@ -419,7 +435,12 @@ def enumerate_combinations(spec: dict, base_dir: Path | str = ".") -> dict:
     ev_spec = spec.get("events", {"mode": "none"})
     if ev_spec.get("mode") in ("deterministic", "sweep") and not ev_spec.get("islanding"):
         raise BatchError("events.islanding is required for deterministic / sweep")
-    n = count_combinations(len(scen), len(tpls), ev_spec, case.horizon.hours)
+    ids = [t.id for t in tpls]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        raise BatchError(f"template ids must be unique (labels and package directories use them): {dup}; "
+                         "give every inline template its own 'id'")
+    n = count_combinations(len(scen), len(tpls), ev_spec, case.horizon.hours, case.horizon.step_h)
     cap = spec.get("max_combinations", 2000)
     if n > cap:
         raise BatchError(f"{n} combinations (upper bound) > max_combinations = {cap}; "

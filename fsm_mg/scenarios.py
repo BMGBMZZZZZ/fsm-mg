@@ -10,6 +10,7 @@ Input `weather.csv`: columns year, pv_mw, wt_mw, load_imp_mw, load_non_mw; 365 d
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 
 COLS = ("pv_mw", "wt_mw", "load_imp_mw", "load_non_mw")
@@ -27,7 +28,10 @@ def read_weather(path: str | Path) -> dict[int, list[dict]]:
             missing = [c for c in ("year",) + COLS if c not in r]
             if missing:
                 raise ScenarioError(f"weather row {i}: missing columns {missing}")
-            data.setdefault(int(r["year"]), []).append({c: float(r[c]) for c in COLS})
+            vals = {c: float(r[c]) for c in COLS}
+            if not all(math.isfinite(v) for v in vals.values()):
+                raise ScenarioError(f"weather row {i}: non-finite value (NaN / inf not allowed)")
+            data.setdefault(int(r["year"]), []).append(vals)
     lens = {len(v) for v in data.values()}
     if len(lens) != 1:
         raise ScenarioError(f"all years must have the same number of rows, got {sorted(lens)}")
@@ -113,6 +117,8 @@ def find_window(data: dict[int, list[dict]], days: float, key: str = "re", mode:
     key: re | pv_mw | wt_mw | load_imp_mw | load (imp + non); mode: min | max.
     Returns (year, start row index)."""
     length = int(round(days * 24 / step_h))
+    if length < 1:
+        raise ScenarioError(f"window of {days:g} d is shorter than one step ({step_h:g} h)")
     best = None
     for y, rows in sorted(data.items()):
         vals = [_value(r, key) for r in rows]
@@ -158,6 +164,14 @@ def build_scenarios(data: dict[int, list[dict]], names: list[str], step_h: float
     stress: [{"kind": "low_re" | "heat", "days": d, "into": "TMY", "growth": f?}] -> extra
     scenarios '<into>+<kind><d>d' with the worst window of all years embedded."""
     keymap = {"wind": "wt_mw", "solar": "pv_mw", "re": "re"}
+    n_rows = len(next(iter(data.values()))) if data else 0
+    per_day = 24 / step_h
+    if abs(n_rows - 365 * per_day) > 1e-9:
+        raise ScenarioError(f"weather has {n_rows} rows per year, the case step {step_h:g} h needs "
+                            f"{365 * per_day:g} (365 d x {per_day:g}); resample the weather or change horizon.step_h")
+    if tmy_weights is not None and (not tmy_weights or sum(tmy_weights.values()) <= 0
+                                    or any(v < 0 for v in tmy_weights.values())):
+        raise ScenarioError("tmy_weights: weights must be >= 0 and not all 0")
     out: dict[str, dict] = {}
     for name in names:
         if name == "TMY":
@@ -185,6 +199,8 @@ def build_scenarios(data: dict[int, list[dict]], names: list[str], step_h: float
         key, mode = {"low_re": ("re", "min"), "heat": ("load", "max")}[kind]
         y, i = find_window(data, days, key, mode, step_h)
         length = int(round(days * 24 / step_h))
+        if length < 1:
+            raise ScenarioError(f"stress window of {days:g} d is shorter than one step ({step_h:g} h)")
         prof = embed_window(out[into]["profile"], data[y], i, length)
         if st.get("growth"):
             prof = load_growth(prof, st["growth"])

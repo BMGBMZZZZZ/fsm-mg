@@ -100,8 +100,15 @@
   },
   {
    "id": "X4",
-   "name": "每个事件恰有 PRE / POST 两个快照",
+   "name": "每个事件恰有 PRE / POST 两个快照；event_id、snapshot_id 唯一；事件时刻在 [0, horizon_min] 内，快照时刻与事件一致",
    "passed": true,
+   "first_fail": []
+  },
+  {
+   "id": "X5",
+   "name": "并网点功率分方向不越限：P__GRID ≤ pcc_import_limit_MW，−P__GRID ≤ pcc_export_limit_MW",
+   "passed": true,
+   "value": 0,
    "first_fail": []
   }
  ],

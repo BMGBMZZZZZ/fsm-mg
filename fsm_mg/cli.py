@@ -87,7 +87,8 @@ def main(argv=None) -> int:
         res = run_batch(spec, spec_path.parent, a.workers, pkg_dir)
         out = write_batch(res, a.out)
         print(json.dumps({"out": str(out), **res.timing}, ensure_ascii=False))
-        return 0
+        # a failed package self-check disqualifies the delivery (balance-output.v1): non-zero exit
+        return 0 if res.timing.get("package", {}).get("all_passed", True) else 1
     case = load_case(a.case)
     if not case.profiles:
         print("case.profiles is required", file=sys.stderr)
@@ -109,7 +110,7 @@ def main(argv=None) -> int:
                       "feasibility_violations": len(reg.violations),
                       "event_soc": [{k: x[k] for k in ("kind", "t_h", "soc_req", "soc_start", "margin", "status")}
                                     for x in s["event_soc"]]}, ensure_ascii=False))
-    return 0
+    return 0 if pkg is None or pkg["passed"] else 1
 
 
 def _schema_cmd(a) -> int:

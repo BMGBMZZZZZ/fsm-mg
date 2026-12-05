@@ -109,7 +109,10 @@ def _soc_ceil(case: Case, t: Template, mode: Mode) -> float:
 
 
 def _cfg_ceil(case: Case, t: Template, mode: Mode) -> float:
-    return min(_gate_soc(case, t, CHARGE_FROM_GRID, mode, "soc_max", "SOC_isl"), case.bess.soc_max)
+    """Ceiling of the recharge from grid: its own gate (default SOC_isl), never above the bess.charge ceiling
+    (v0.18: otherwise RE surplus is curtailed at the charge ceiling while grid import keeps charging)."""
+    return min(_gate_soc(case, t, CHARGE_FROM_GRID, mode, "soc_max", "SOC_isl"), _soc_ceil(case, t, mode),
+               case.bess.soc_max)
 
 
 def gen_policy(case: Case, t: Template, b: Bounds) -> str:

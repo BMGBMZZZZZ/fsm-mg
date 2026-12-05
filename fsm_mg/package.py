@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .config import Case, Horizon, load_case
 from .engine import RunResult, run
-from .events import DEVICE_EVENTS, MODE_EVENTS, parse_events
+from .events import DEVICE_EVENTS, MODE_EVENTS, T_TOL, parse_events
 from .feasibility import check_run
 from .io import read_profiles
 from .templates import resolve_template
@@ -119,6 +119,11 @@ def _el(tid, kind, mw, unit, n, rated_src=None, **extra) -> dict:
 
 
 # ------------------------------------------------------------------ column mapping
+def check_curtail_split(split) -> None:
+    if split != "pro_rata" and (isinstance(split, str) or sorted(split) != ["PV", "WIND"]):
+        raise PackageError(f"curtail_split must be 'pro_rata' or an order of ['PV', 'WIND'], got {split!r}")
+
+
 def _split_curtail(pv: float, wt: float, curt: float, split) -> tuple[float, float]:
     if curt <= EPS:
         return 0.0, 0.0
@@ -193,15 +198,24 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
           feasibility_violations: int | None = None) -> Package:
     """Map one engine run to the balance-output.v1 tables (window recovery ends are filled in
     later by `set_recovery`, which needs the base package)."""
+    check_curtail_split(curtail_split)
     types = {e["type_id"] for e in elements_}
     evs = parse_events(case.events)
     dev = [e for e in evs if e.kind in DEVICE_EVENTS]
+    horizon_h = sum(r["dt_h"] for r in res.rows)
+    if not res.rows:
+        raise PackageError("empty run: no intervals to export")
+    late = [e for e in evs if e.t_h > horizon_h + T_TOL]
+    if late:
+        raise PackageError(f"events after the horizon end ({horizon_h:g} h): "
+                           f"{[(e.kind, e.t_h) for e in late]}; balance-output.v1 needs 0 <= t_min <= horizon_min")
 
+    # same instant tolerance as the engine (events.T_TOL): an event within T_TOL of a cut started at that cut
     def devices_at(t: float) -> list[str]:
-        return [e.kind for e in dev if e.active(t + EPS)]
+        return [e.kind for e in dev if e.on(t)]
 
     def devices_before(t: float) -> list[str]:
-        return [e.kind for e in dev if e.active(t - 1e-7)]
+        return [e.kind for e in dev if e.on(t - 2 * T_TOL)]
 
     # ---- events: external events (case order -> stable ids) and mode transitions
     ev_rows: list[dict] = []
@@ -241,6 +255,12 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
     # ---- timeseries
     rows = res.rows
     starts = {round(r["t_h"], 9): i for i, r in enumerate(rows)}
+    for w in windows or []:
+        for k in ("start_min", "recovery_end_min"):
+            if k in w and not any(abs(_mn(r["t_h"]) - w[k]) <= 1e-6 for r in rows) \
+                    and abs(w[k] - _mn(horizon_h)) > 1e-6:
+                raise PackageError(f"window {w.get('window_id')}: {k} = {w[k]} min is not an interval boundary "
+                                   "of the run (use a step boundary or an event instant)")
     by_start: dict[float, str] = {}
     for ev in ev_rows:
         by_start.setdefault(round(ev["t_h"], 9), ev["event_id"])
@@ -253,7 +273,7 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
         pv_av, wt_av = r["p_pv"], r["p_wt"]
         c_pv, c_wt = _split_curtail(pv_av, wt_av, r["p_curt"], curtail_split)
         re_on = mode in ("G", "I") or (mode == "B" and r["b_re_available"])
-        re_k0 = any(e.kind == "re_drop" and e.k <= EPS for e in dev if e.active(t0 + EPS))
+        re_k0 = any(e.kind == "re_drop" and e.k <= EPS for e in dev if e.on(t0))
         on_re = int(re_on and not re_k0)
         # PCS in service (not the dispatchable P: the grid-forming headroom may leave 0 MW to dispatch)
         on_ess = int(mode != "D" and case.bess.p_mw > 0 and r["b_bess_e_mwh"] > EPS)
@@ -264,7 +284,7 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
             if mode in ("I", "B") else ""
         eid = by_start.get(round(t0, 9), "")
         if not eid:
-            eid = next((x for e, x in dev_ids if e.active(t0 + EPS)), "")
+            eid = next((x for e, x in dev_ids if e.on(t0)), "")
         t_min0 = _mn(t0)
         wid = next((w["window_id"] for w in wins
                     if w["start_min"] - 1e-6 <= t_min0 < w.get("recovery_end_min", w["end_min"]) - 1e-6), "")
@@ -297,11 +317,16 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
     soc0 = res.e_stored0_mwh / case.bess.e_mwh if case.bess.e_mwh > 0 else 0.0
     events_out, snaps = [], []
     for ev in ev_rows:
-        key = round(ev["t_h"], 9)
-        i_post = starts.get(key)
-        if i_post is None:     # at the horizon end: no interval starts here
-            i_post = len(ts) - 1
-        i_pre = i_post - 1 if i_post > 0 and abs(rows[i_post]["t_h"] - ev["t_h"]) < 1e-9 else i_post
+        i_post = starts.get(round(ev["t_h"], 9))
+        if i_post is None:     # within T_TOL of a cut (the engine merged them), or at the horizon end
+            near = [i for i, r in enumerate(rows) if abs(r["t_h"] - ev["t_h"]) <= T_TOL]
+            if near:
+                i_post = near[0]
+            elif abs(ev["t_h"] - horizon_h) <= T_TOL:
+                i_post = len(ts) - 1
+            else:
+                raise PackageError(f"event {ev['event_id']} at {ev['t_h']} h does not start an interval")
+        i_pre = i_post - 1 if i_post > 0 and abs(rows[i_post]["t_h"] - ev["t_h"]) <= T_TOL else i_post
         mode_pre = rows[i_pre]["mode"] if i_post > 0 else rows[0]["mode"]
         before = state_code(ev["before"] or mode_pre, devices_before(ev["t_h"]))
         after = state_code(ev["after"] or rows[i_post]["mode"], devices_at(ev["t_h"]))
@@ -352,8 +377,12 @@ def _tpl_id(case: Case) -> str:
 def code_version() -> str:
     try:
         root = Path(__file__).resolve().parents[1]
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=5)
+        # only our own checkout: an installed copy inside another project's repository must not report its commit
+        own = top.returncode == 0 and Path(top.stdout.strip()).resolve() == root
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-        if sha.returncode == 0:
+        if own and sha.returncode == 0:
             dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root,
                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout.strip()
             return sha.stdout.strip() + ("-dirty" if dirty else "")
