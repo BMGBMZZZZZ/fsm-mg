@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV112" initial="UNINITIALIZED">
+       name="TR4IslandModeV113" initial="UNINITIALIZED">
   <!--
+    V1.13（2026-12-05）相对 V1.12 的改动：转换结构与规则行不变。以下由回放引擎执行，未配置时结果不变：
+    燃料改为储油罐与日用油箱两级，母线带电且储油罐有油时日用油箱保持在设定油位，否则机组只消耗日用油箱；
+    保护定值区可按在线源组合（IE、IEG、IG 等）给出，F09 之后随之核对；essTakeover.reserveRatio 的默认值由 0 改为 0.2（用户确认）。
+
     V1.12（2026-12-05）相对 V1.11 的改动：岛级转换结构不变。规则表新增 F09（孤网参考机组失去后由在线储能构网接管，IG→IE 或 IEG），
     由宿主上报，或在配置 essTakeover 后由回放引擎按稳态容量派生；储能不能接管时仍按 M05 或停算。
     多台机组可共用储油罐（config.fuelTanks），罐内油尽时同罐在运机组一并派生 U10。低负荷超时经用户确认只告警。

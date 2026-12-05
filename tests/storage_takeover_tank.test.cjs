@@ -35,7 +35,9 @@ test('the shared-tank example: low mark, both gensets trip together and storage 
   const plan = result.findings[1].detail;
   near(plan.requiredMW, 0.7);
   assert.deepEqual([plan.storageId, plan.lostUnitIds, plan.storageMWBefore, plan.reserveRatio, plan.F],
-    ['ESS1', ['DG1', 'DG2'], -0.1, 0.1, 'IE']);
+    ['ESS1', ['DG1', 'DG2'], -0.1, 0.2, 'IE']);
+  // V1.13: the margin is the project default and is listed as such.
+  assert.ok(result.parameterDefaults.some(row => row.parameter === 'essTakeover.reserveRatio' && row.value === 0.2));
   const tank = result.fuel.tanks.TANK1;
   assert.deepEqual([tank.shared, tank.unitIds], [true, ['DG1', 'DG2']]);
   near(tank.consumedL, 116);
@@ -101,7 +103,7 @@ test('a reference genset trip is taken over by storage when essTakeover is confi
 });
 
 test('storage that cannot carry the lost output does not take over', () => {
-  // 0.5 MW × (1 + 0.25) exceeds the 0.6 MW discharge limit.
+  // The default margin is 0.2: 0.5 MW × 1.2 just fits the 0.6 MW limit (previous test); 0.5 MW × 1.25 does not.
   const margin = gensetReference({ reserveRatio: 0.25 });
   margin.events.push(trip('DG1', 10));
   const short = replay(margin);

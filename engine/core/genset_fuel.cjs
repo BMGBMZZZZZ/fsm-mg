@@ -55,13 +55,22 @@ function fuelSystem(config) {
         if (fuel[key] !== undefined) fail(row.id + ' 使用共用储油罐时 fuel.' + key + ' 须在 config.fuelTanks 中给出');
       }
       tank.unitIds.push(row.id);
-      units.set(row.id, {tankId:tank.id, curve:fuelCurve(fuel.curve, row.id)});
+      // V1.13：日用油箱。机组从日用油箱取油，储油罐有油且母线带电时由输油泵把日用油箱补到 holdL。
+      let dayTank = null;
+      if (fuel.dayTank !== undefined) {
+        const model = tankModel(fuel.dayTank, row.id + ' fuel.dayTank');
+        const holdL = fuel.dayTank.holdL === undefined ? model.tankL : num(fuel.dayTank.holdL, 0, row.id + ' fuel.dayTank.holdL');
+        if (!(holdL > model.unusableL) || holdL > model.tankL) fail(row.id + ' fuel.dayTank.holdL 须大于 unusableL 且不超过 tankL');
+        dayTank = {...model, holdL};
+      }
+      units.set(row.id, {tankId:tank.id, curve:fuelCurve(fuel.curve, row.id), dayTank});
     } else {
+      if (fuel.dayTank !== undefined) fail(row.id + ' fuel.dayTank 须与共用储油罐 fuel.tank 一起配置');
       if (tanks.has(row.id)) fail('机组自带油箱与储油罐编号重复 ' + row.id);
       const model = fuelModel(row);
       tanks.set(row.id, {id:row.id, shared:false, tankL:model.tankL, unusableL:model.unusableL, levelL:model.levelL,
         lowHours:model.lowHours, unitIds:[row.id]});
-      units.set(row.id, {tankId:row.id, curve:model.curve});
+      units.set(row.id, {tankId:row.id, curve:model.curve, dayTank:null});
     }
   }
   for (const tank of tanks.values()) if (!tank.unitIds.length) fail('储油罐未被任何机组使用 ' + tank.id);

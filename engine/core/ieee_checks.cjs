@@ -179,7 +179,8 @@ function settingGroupPolicy(config) {
   if (s === undefined) return null;
   check(plain(s) && plain(s.required), 'config.settingGroups.required 须为运行方式到定值区的映射');
   const modes = Object.keys(s.required);
-  check(modes.length && modes.every(mode => ['G','I','B','D'].includes(mode) &&
+  // V1.13：键可为运行方式（G、I、B、D），也可为在线源组合（G0、GG、IE、IEG、IG）；后者优先。
+  check(modes.length && modes.every(mode => ['G','I','B','D','G0','GG','IE','IEG','IG'].includes(mode) &&
     typeof s.required[mode] === 'string' && s.required[mode].trim()), 'settingGroups.required 的运行方式或定值区无效');
   check(s.initial === undefined || typeof s.initial === 'string' && s.initial.trim(), 'settingGroups.initial 无效');
   return {required:{...s.required}, initial:s.initial ?? null};

@@ -1,4 +1,4 @@
-# 对照 IEEE 微电网标准的差距分析与 V1.9～V1.12 修订
+# 对照 IEEE 微电网标准的差距分析与 V1.9～V1.13 修订
 
 V1.9 把四份 IEEE 标准中状态机能够承担的要求落到了回放引擎和报告里，转换结构（G、I、D、B 与 M01～M11）没有改动。新增的校核全部按配置开启，三份原样算例的输出与 V1.8 逐字节相同。电压、频率和功率的暂态指标仍不在模型范围内，需要由电磁暂态或硬件在环试验给出。
 
@@ -327,7 +327,7 @@ node bin/fsm-mg.cjs examples/ieee-islanding-cycle.json --output cycle.result.jso
 | 动作 `F09` | `{rule:"F09", id:储能, actual:true, approved:true}` | 宿主上报的储能接管 | — |
 | `config.essTakeover.enabled` | 布尔 | 是否由引擎派生 F09 | 给出 `essTakeover` 即为真 |
 | `config.essTakeover.storageIds` | 储能编号数组 | 可转构网的储能及其次序 | `config.storage` 的全部储能，按配置次序 |
-| `config.essTakeover.reserveRatio` | 不小于 0 | 功率裕度 | 0 |
+| `config.essTakeover.reserveRatio` | 不小于 0 | 功率裕度 | V1.12 为 0，V1.13 起为 0.2 |
 | `config.fuelTanks[]` | `{id, tankL, levelL, unusableL?, lowHours?}` | 共用储油罐 | 各机组自带油箱 |
 | `config.units[].fuel.tank` | 储油罐编号 | 该机组从哪个储油罐取油；此时 `fuel` 只给 `curve` | 自带油箱，油箱编号取机组编号 |
 | 事件帧 `fuel` | 按油箱编号 | 加油或实测油位 | — |
@@ -361,21 +361,94 @@ node bin/fsm-mg.cjs examples/ieee-islanding-cycle.json --output cycle.result.jso
 - F09 只核许可、设备在线状态、稳态功率和能量。参考失去瞬间的频率与电压暂态、储能跟网转构网的切换时间、孤网短路容量下降后的保护灵敏度和定值区切换，须由暂态仿真和保护整定计算确认。“无缝”是用户给定的项目前提，引擎不验证。
 - P_req 取上一区间的稳态值，不含负荷在该时刻的阶跃。同一帧宿主另给了 `supply` 时，以宿主给出的为准，引擎只在平衡源仍指向失去机组时改写。
 - 多台储能时只由一台接管参考，不做多台并列构网的功率分配。
-- 储油罐模型不计储油罐到各机组日用油箱的输油时间、输油泵失电和日用油箱存量。日用油箱容量较大时，储油罐油尽后机组还能运行一段时间，模型偏保守。
+- V1.12 的储油罐模型不计日用油箱，储油罐油尽即断油，偏保守；V1.13 已改为两级（第 12 节）。
 - 一台机组只能指向一个储油罐；不支持储油罐之间倒油（可用实测油位 `levelL` 修正账面值）。
 
 ### 11.5 验算案例
 
-[`examples/shared-tank-takeover.json`](../examples/shared-tank-takeover.json)，45 min，纯离网。负荷 CRIT 0.4 MW、S1 0.3 MW。DG1 为参考，DG2 定出力 0.3 MW，ESS1 跟网充电 0.1 MW，故 DG1 出力 0.5 MW。两台机组油耗曲线同为 (0, 20)、(0.5, 140)、(1, 260) L/h，共用 TANK1：容积 2000 L，初始 156 L，不可用 40 L，`lowHours` 0.25 h。ESS1 基准 1 MWh，初始 0.5 MWh，放电上限 1 MW，SOC_bs 0.2。`essTakeover.reserveRatio` 0.1。
+[`examples/shared-tank-takeover.json`](../examples/shared-tank-takeover.json)，45 min，纯离网。负荷 CRIT 0.4 MW、S1 0.3 MW。DG1 为参考，DG2 定出力 0.3 MW，ESS1 跟网充电 0.1 MW，故 DG1 出力 0.5 MW。两台机组油耗曲线同为 (0, 20)、(0.5, 140)、(1, 260) L/h，共用 TANK1：容积 2000 L，初始 156 L，不可用 40 L，`lowHours` 0.25 h。ESS1 基准 1 MWh，初始 0.5 MWh，放电上限 1 MW，SOC_bs 0.2。`essTakeover.reserveRatio` 取默认值 0.2（V1.13 起；V1.12 时算例写的是 0.1，结论相同）。
 
 手算与回放结果一致：
 
 - 合计油耗 Q = q(0.5) + q(0.3) = 140 + 92 = 232 L/h。可用油量 116 L，可用时长 0.5 h。
 - 低油量：可用油量降到 232 × 0.25 = 58 L 的时刻为 (116 − 58) / 232 × 60 = 15 min。
 - 油尽：116 / 232 × 60 = 30 min。DG1、DG2 同帧 U10。DG1 耗油 70 L，DG2 耗油 46 L。
-- F09：P_req = 0.5 + 0.3 − 0.1 = 0.7 MW；0.7 × 1.1 = 0.77 MW ≤ 1 MW；储能能量 0.5 + 0.1 × 0.5 = 0.55 MWh，高于下限 0.2 MWh。接管成立，F 为 IE。
+- F09：P_req = 0.5 + 0.3 − 0.1 = 0.7 MW；0.7 × 1.2 = 0.84 MW ≤ 1 MW；储能能量 0.5 + 0.1 × 0.5 = 0.55 MWh，高于下限 0.2 MWh。接管成立，F 为 IE。
 - 30～45 min 储能放电 0.7 MW，期末能量 0.55 − 0.7 × 0.25 = 0.375 MWh。
 - 柴油电量 = 0.8 × 0.5 = 0.4 MWh。全程无缺供。
 - 40 min 加油 500 L，期末油量 540 L。
 
 去掉 `essTakeover` 后，同一算例在 30 min 派生 M05 失电，见 [`tests/storage_takeover_tank.test.cjs`](../tests/storage_takeover_tank.test.cjs)。
+
+## 12 两级油箱、F09 后的定值区与默认裕度（V1.13）
+
+三项均由用户确认：燃料改成储油罐加日用油箱两级，日用油箱约 8 h；F09 之后接上保护定值区核对；`essTakeover.reserveRatio` 默认 0.2。
+
+### 12.1 参数
+
+| 参数 | 取值 | 含义 | 未配置时 |
+| --- | --- | --- | --- |
+| `config.units[].fuel.dayTank.tankL` | 升，大于 0 | 日用油箱容积 | 机组直接从储油罐取油 |
+| `config.units[].fuel.dayTank.levelL` | 升，0～`tankL` | 初始油量 | 必填 |
+| `config.units[].fuel.dayTank.unusableL` | 升 | 不可用油量 | 0 |
+| `config.units[].fuel.dayTank.holdL` | 升，大于 `unusableL`，不超过 `tankL` | 输油泵保持的油位 | `tankL` |
+| `config.units[].fuel.dayTank.lowHours` | 小时，大于 0 | 日用油箱低油量阈值，按该机组当前油耗折算 | 不留痕 |
+| 事件帧 `fuel` | 储油罐编号或机组编号 | 机组编号指该机组的日用油箱 | — |
+| `config.settingGroups.required` | 键为 G、I、B、D 或 G0、GG、IE、IEG、IG | 各运行方式或在线源组合要求的定值区；后者优先 | 不核对 |
+| `config.essTakeover.reserveRatio` | 不小于 0 | F09 的功率裕度 | 0.2 |
+
+日用油箱只能与共用储油罐（`fuel.tank`）一起配置。容积按项目实际取值；“约 8 h”是用户给出的项目数据，换算为升须用满载油耗，例如满载 260 L/h 时约 2080 L。
+
+### 12.2 判据与算法
+
+**两级油箱。**
+
+- 输油条件：主状态为 G 或 I（母线带电，输油泵有电），且储油罐可用油量大于零。
+- 条件成立：低于 `holdL` 的日用油箱在该时刻补到 `holdL`；储油罐不足时按机组配置次序补到用尽为止。此后机组耗油记在储油罐上，日用油箱油位不变。
+- 条件不成立（储油罐用尽，或主状态为 D、B）：机组只消耗自己的日用油箱。
+- 区间在以下时刻截断：储油罐可用油量为零；日用油箱可用油量为零；各自的 `lowHours`。
+- 留痕：储油罐用尽且有机组靠日用油箱运行，记 `FUEL_STORAGE_TANK_EMPTY`，列出各日用油箱的可用油量和可用时长；日用油箱可用时长降到 `lowHours`，记 `GENSET_DAY_TANK_LOW`。
+- 断油：日用油箱用尽且得不到补油时，该机组派生 U10。其后去向与第 10、11 节相同（非参考机组只跳闸；参考机组按 F09、M05 或停算）。有日用油箱的机组不因储油罐用尽而直接跳闸。
+- 黑启动燃料可用时长 =（日用油箱可用油量 + 储油罐可用油量）÷（q_bs(`fuelBasisMW`) + 同罐其他机组当前油耗）。日用油箱本身没有可用油量时取 0：失电时输油泵无电，储油罐有油也送不到机组。
+
+**F09 后的定值区。**
+
+- `required` 中按在线源组合给出的键优先。例如 `{IG:"柴发定值区", IE:"储能定值区", IEG:"储能定值区"}`。
+- F09 提交时，留痕 `REFERENCE_GENSET_LOST_STORAGE_TAKEOVER` 增加 `requiredSettingGroup`、`activeSettingGroup` 和 `settingGroupSwitchRequired`。
+- 从 F09 到 `facts.settingGroup` 回传切区收讫之间的时段，记 `SETTING_GROUP_MISMATCH` 并汇总到 `result.settingGroups`，只留痕、不停算。F03、F04、F05 改变参考源时同样适用。
+
+**默认裕度。** P_req ×（1 + 0.2）≤ `dischargeMaxMW`。未显式配置时在 `parameterDefaults` 中列出，依据标注为项目默认值（用户确认）。
+
+### 12.3 假设与适用范围
+
+- 补油按瞬时完成处理，不计输油泵流量、补油启停的油位回差和输油泵故障。输油泵流量明显小于机组油耗之和时，模型会高估日用油箱油位。
+- B 态一律按输油停止处理。实际上母线部分带电后输油泵可能已恢复，模型偏保守。
+- 输油泵电源取自本岛母线。若输油泵另有不间断电源或独立小机组供电，D 态也能输油，模型会低估可用时长；可在 D 态用机组编号的 `fuel` 事件直接修正日用油箱油位。
+- 储油罐不足以补满所有日用油箱时按机组配置次序分配，不代表现场的实际分配。
+- 定值区只核“要求的区”和“回传的区”是否一致，不核定值本身。储能构网下短路电流受变流器限流约束，过流保护的灵敏度须由整定计算确认，可能需要改用电压、方向或差动原理，这不在回放范围内。
+- 0.2 的裕度是项目默认值，不来自标准。它只覆盖稳态功率，不等同于对 PCS 短时过载能力和负荷冲击的校核。
+
+### 12.4 验算案例
+
+[`examples/day-tank-endurance.json`](../examples/day-tank-endurance.json)，90 min，纯离网。工况与第 11.5 节相同（DG1 参考 0.5 MW，DG2 0.3 MW，ESS1 充电 0.1 MW，TANK1 可用油量 116 L），另给两台机组配日用油箱：DG1 容积 80 L、不可用 10 L、`lowHours` 0.25 h；DG2 容积 79 L、不可用 10 L。初始均为满箱。定值区：IG 要求 `SG-GENSET`，IEG、IE 要求 `SG-ESS`，初始为 `SG-GENSET`。为便于手算，日用油箱取得很小，不代表实际的约 8 h 容量。
+
+| 时刻（min） | 事件 | 手算 |
+| --- | --- | --- |
+| 0～30 | 储油罐供油，日用油箱油位不变 | 116 / 232 × 60 = 30 min |
+| 30 | 储油罐用尽，`FUEL_STORAGE_TANK_EMPTY` | DG1 余 70 L ÷ 140 = 0.5 h；DG2 余 69 L ÷ 92 = 0.75 h |
+| 45 | DG1 日用油箱低油量 | 余 35 L ÷ 140 = 0.25 h |
+| 60 | DG1 断油跳闸，储能 F09 接管，F 为 IEG | P_req = 0.5 − 0.1 = 0.4 MW；0.4 × 1.2 = 0.48 ≤ 1 MW；储能 0.6 MWh 高于下限 0.2 MWh |
+| 60～62 | 定值区仍为 `SG-GENSET`，记不一致 | 2 min |
+| 62 | 定值区切到 `SG-ESS` | — |
+| 75 | DG2 断油跳闸，F 为 IE，储能带 0.7 MW | 30 + 45 = 75 min |
+| 80 | 储油罐加油 600 L，日用油箱补满 | 600 − 70 − 69 = 461 L 留在储油罐 |
+| 90 | 结束 | — |
+
+手算与回放结果一致：
+
+- 耗油：DG1 140 × 1 = 140 L，DG2 92 × 1.25 = 115 L。
+- 柴油电量 = 0.8 × 1 + 0.3 × 0.25 = 0.875 MWh。
+- 储能期末能量 = 0.5 + 0.1 × 1 − 0.4 × 0.25 − 0.7 × 0.25 = 0.325 MWh。
+- 全程无缺供。`parameterDefaults` 列出 `essTakeover.reserveRatio = 0.2`。
+
+失电时输油停止的验算见 [`tests/day_tank_settings.test.cjs`](../tests/day_tank_settings.test.cjs)：单机算例在 79.7 min 失电后，只给储油罐加油不能满足黑启动的燃料判据，给日用油箱加 20 L 后才进入黑启动。

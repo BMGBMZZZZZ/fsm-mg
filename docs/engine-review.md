@@ -2,8 +2,8 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文件版本 | 定稿 v1.7，2026-12-05（第 1～10 节为 v1.2 定稿时的内容，第 11～14 节为其后增补） |
-| 适用对象 | TR4 单岛模型 V1.12（由 V1.2 逐版修订；第 1～10 节按 V1.8 记述），以及 `engine/core` 回放引擎（迁入时为 2.0.0） |
+| 文件版本 | 定稿 v1.8，2026-12-05（第 1～10 节为 v1.2 定稿时的内容，第 11～15 节为其后增补） |
+| 适用对象 | TR4 单岛模型 V1.13（由 V1.2 逐版修订；第 1～10 节按 V1.8 记述），以及 `engine/core` 回放引擎（迁入时为 2.0.0） |
 | 项目条件 | 矿区并离网型微电网，并网点（PCC）35 kV，电力调度机构逐次许可；标准体系为国标与 IEC |
 | 本版更新 | 模型 V1.8：平衡储能耗尽且有在线机组时，按可达出力自动判定 F03 接管或 M05 失电；柴发黑启动与 F04 列入扩展阶段，计划见第 8.1 节（第 1、4、5、7～10 节） |
 | 中间稿 | v0.1～v0.4 的修订过程见文末“版本记录” |
@@ -521,10 +521,30 @@ node history/ems/verify.cjs
 
 复验结果：AST 与 SCXML 逐字节一致；109 项测试全部通过；V1.10 及以前的五个算例在两种执行器下的输出逐字节不变，`genset-handover.json` 的 `result.fuel` 按上述新结构输出、数值不变；回执新增 F09 一行（20 未触发、2 禁用），`ruleTableVersion` 变为 1.12；历史凭证与 EMS 历史执行器的哈希一致。检查点指纹随引擎文件变化，V1.11 保存的检查点不能在 V1.12 上恢复。
 
+## 15 V1.13：两级油箱、F09 后的定值区与默认裕度
+
+本节为摘要，参数、判据、假设和验算案例见[对照 IEEE 标准的差距分析](ieee-alignment.md)第 12 节。三项均由用户确认。
+
+| 项目 | 实施 | 性质 |
+| --- | --- | --- |
+| 两级油箱 | `config.units[].fuel.dayTank`；母线带电且储油罐有油时日用油箱保持在 `holdL`，否则机组只消耗日用油箱 | 未配置日用油箱时与 V1.12 相同 |
+| 储油罐用尽 | `FUEL_STORAGE_TANK_EMPTY`，列出各日用油箱可用时长 | 只留痕；有日用油箱的机组不直接跳闸 |
+| 日用油箱 | 低油量 `GENSET_DAY_TANK_LOW`；用尽派生 U10 | 用尽改变运行方式 |
+| 黑启动燃料时长 | 日用油箱加储油罐；日用油箱无油时为 0 | 失电时输油泵无电 |
+| 定值区 | `settingGroups.required` 可按 G0、GG、IE、IEG、IG 给出；F09 留痕列出要求的定值区 | 只留痕 |
+| 默认裕度 | `essTakeover.reserveRatio` 默认 0.2，列入 `parameterDefaults` | 行为变化，见下 |
+
+行为变化一处：未显式配置 `reserveRatio` 的项目，F09 的派生条件由“放电功率上限不小于所需出力”收紧为“不小于所需出力的 1.2 倍”。`examples/shared-tank-takeover.json` 原先写的是 0.1，现改用默认值，接管结论不变，留痕中的 `reserveRatio` 由 0.1 变为 0.2，并多出一条 `parameterDefaults`。
+
+改动文件：`engine/core/genset_fuel.cjs`、`engine/core/ieee_checks.cjs`、`engine/core/state_machine.cjs`，`engine/model/TR4_V1_13.scxml` 及其 AST（由 `TR4_V1_12` 改名，只更新头部说明与模型名），`engine/model/transition_rules.json`（版本 1.13，`runtime.genset_fuel`、`runtime.f09`、`runtime.setting_groups` 补充），`engine/core/model_integrity.cjs`，`tests/day_tank_settings.test.cjs`、`tests/storage_takeover_tank.test.cjs`，`examples/day-tank-endurance.json`、`examples/shared-tank-takeover.json`，以及各说明文件。
+
+复验结果：AST 与 SCXML 逐字节一致；116 项测试全部通过；V1.10 及以前的五个算例在两种执行器下的输出逐字节不变；回执仅 `ruleTableVersion` 变为 1.13；历史凭证与 EMS 历史执行器的哈希一致。检查点指纹随引擎文件变化，V1.12 保存的检查点不能在 V1.13 上恢复。
+
 ## 版本记录
 
 | 文件版本 | 日期 | 模型版本 | 内容 |
 | --- | --- | --- | --- |
+| 定稿 v1.8 | 2026-12-05 | V1.13 | 燃料改为储油罐与日用油箱两级，失电时输油停止；定值区可按在线源组合给出，F09 留痕列出要求的定值区；`essTakeover.reserveRatio` 默认 0.2；新增第 15 节 |
 | 定稿 v1.7 | 2026-12-05 | V1.12 | 新增 F09：参考机组失去后储能构网接管，宿主上报或按 `essTakeover` 派生；共用储油罐 `config.fuelTanks`；低负荷超时确认只告警；新增第 14 节 |
 | 定稿 v1.6 | 2026-12-05 | V1.11 | 启用 F04（READY 机组合闸后直接接替参考）；机组燃料按油耗曲线核减，油尽派生 U10 或 M05，黑启动燃料时长由引擎折算；低负荷运行时限；更正 F04 的 IEEE 条款引用；新增第 13 节 |
 | 定稿 v1.5 | 2026-12-05 | V1.10 | 柴发黑启动：M07 在储能与柴发间选取电源，柴发路径以燃料时长代替光伏窗口，M08 后 F 为 IG；记录用户确认的取向（同期限值与稳定时间按国内并网协议，EDO 只做对照）；修复断点恢复时 `unitRanges` 被带回；新增第 12 节 |

@@ -110,9 +110,7 @@
         "lowHours": 0.25
       }
     ],
-    "essTakeover": {
-      "reserveRatio": 0.1
-    },
+    "essTakeover": {},
     "switches": [],
     "loads": [
       {
