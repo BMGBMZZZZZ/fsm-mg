@@ -400,11 +400,12 @@ class IslandLayers {
     const groups = this.loadBatch(e.ids);
     if (!groups || groups.some(row => row.served)) return stop('INVALID_RESTORE_BATCH');
     const gate = proof(e.approved,'RESTORE_GUARDS_REQUIRED');
-    if (gate || this.safetyStep === ctx.step || groups.some(row => this.masked(row.id))) {
+    if (gate || (this.safetyStep === ctx.step && ctx.stepLockWaived !== true) || groups.some(row => this.masked(row.id))) {
       for (const row of groups) row.eligibleSince = null;
       return gate || stop('RESTORE_LOCKED');
     }
-    if (this.restoreStep === ctx.step) return stop('ALREADY_RESTORED_THIS_STEP');
+    // V1.17：回放引擎派生的恢复（config.powerBalance）只等 T_rest，不受当步锁限制。
+    if (this.restoreStep === ctx.step && ctx.stepLockWaived !== true) return stop('ALREADY_RESTORED_THIS_STEP');
     if (groups.some(row => row.reasons.some(reason => !['SHED','WAIT_RESTORE'].includes(reason)))) return stop('LOAD_OUTAGE_ACTIVE');
     if (groups.some(row => row.stage > 0 && row.reasons.includes('SHED') && 'L'+row.stage !== this.L)) return stop('RESTORE_STAGE_ORDER');
     if (!millis(this.restMs)) return stop('RESTORE_DELAY_UNKNOWN','unresolved');

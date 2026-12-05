@@ -235,17 +235,17 @@ test('the power-balance example: exit, curtailment, shed, genset restart and loa
   const fullMin = round(60 * 0.2 / (0.5 * 0.95));
   assert.deepEqual(rules(result).filter(([rule]) => rule !== 'F08'),
     [['U05', fullMin], ['U06', fullMin], ['F02', fullMin], ['U07', round(fullMin + 1)], ['L01', 60], ['U01', 60], ['U02', 61],
-      ['U03', 62], ['U04', 62], ['F01', 62], ['L02', 76]]);
+      ['U03', 62], ['U04', 62], ['F01', 62], ['L02', 63]]);
   assert.deepEqual(result.powerBalance.actions.map(row => row.type), ['genset_exit', 'genset_off', 'load_shed', 'genset_started',
     'genset_ready', 'genset_online', 'load_restored']);
   // 0.3 MW curtailed from 25.263 min to 60 min.
   near(result.powerBalance.curtailedMWh, 0.3 * (60 - 60 * 0.2 / (0.5 * 0.95)) / 60, 1e-6);
-  // S1 (0.3 MW) is out from 60 to 76 min.
-  near(result.totals.physicalENSMWh, 0.3 * 16 / 60, 1e-9);
-  // Storage: 0.5 MW for 2 min, 0.4 MW for 14 min, 0.5 MW for 44 min, at 95%.
-  near(result.energyMWh.ESS1, 1 - (0.5 * 2 + 0.4 * 14 + 0.5 * 44) / 60 / 0.95, 1e-6);
-  // DG1: 0.2 MW to 25.263 min, 0.1 MW from 62 to 76 min, 0.3 MW from 76 to 120 min.
-  near(result.totals.dieselMWh, (0.2 * 60 * 0.2 / (0.5 * 0.95) + 0.1 * 14 + 0.3 * 44) / 60, 1e-6);
+  // S1 (0.3 MW) is out from 60 to 63 min: DG1 closes at 62 min and the 1 min T_rest follows.
+  near(result.totals.physicalENSMWh, 0.3 * 3 / 60, 1e-9);
+  // DG1 carries base load at 0.75 × 0.5 = 0.375 MW from 62 min.
+  // Storage: 0.5 MW for 2 min, 0.125 MW for 1 min, 0.425 MW for 57 min, at 95%.
+  near(result.energyMWh.ESS1, 1 - (0.5 * 2 + 0.125 * 1 + 0.425 * 57) / 60 / 0.95, 1e-6);
+  near(result.totals.dieselMWh, (0.2 * 60 * 0.2 / (0.5 * 0.95) + 0.375 * 58) / 60, 1e-6);
 });
 
 // V1.16 ---------------------------------------------------------------------------------------------------------
@@ -359,10 +359,11 @@ test('sequence: a requested genset is started, warmed, closed, and the load come
   input.config.soc.start = 0.3;
   const result = replay(input);
   assert.equal(result.status, 'completed');
-  assert.deepEqual(rules(result), [['L01', 0], ['U01', 0], ['U02', 1], ['U03', 2], ['U04', 2], ['F01', 2], ['L02', 16]]);
-  // After restoration the storage is at its 0.5 MW limit and DG1 carries the remaining 0.3 MW.
-  near(storageMW(result, 20), 0.5);
-  near(at(result, 20).unitMW.DG1, 0.3);
+  // V1.17: restoration waits only for T_rest (1 min) after the genset has closed at 2 min.
+  assert.deepEqual(rules(result), [['L01', 0], ['U01', 0], ['U02', 1], ['U03', 2], ['U04', 2], ['F01', 2], ['L02', 3]]);
+  // DG1 carries base load at 0.75 × 0.5 MW, the storage the remaining 0.425 MW.
+  near(at(result, 20).unitMW.DG1, 0.375);
+  near(storageMW(result, 20), 0.425);
   const manual = structuredClone(input);
   manual.config.powerBalance = { autoSequence: false };
   assert.deepEqual(rules(replay(manual)), [['L01', 0], ['U01', 0]]);
@@ -372,15 +373,76 @@ test('sequence: a checkpoint inside the start sequence resumes to the same resul
   const input = island({ demandMW: { CRIT: 0.5, S1: 0.3 }, endMin: 30, unitRanges: { DG1: { minMW: 0.1, maxMW: 0.5 } },
     config: { startUnit: 'DG1', autoStartPermitted: true, restMs: 60000 } });
   input.config.soc.start = 0.3;
-  const { checkpoints, ...full } = runScenario(structuredClone(input), { checkpointTimes: [1, 2, 15, 16] });
-  for (const timeMin of [1, 2, 15, 16]) {
+  const { checkpoints, ...full } = runScenario(structuredClone(input), { checkpointTimes: [1, 2, 3, 15] });
+  for (const timeMin of [1, 2, 3, 15]) {
     const { checkpoints: ignored, ...resumed } = runScenario(structuredClone(input), { resume: checkpoints.get(timeMin) });
     assert.deepStrictEqual(resumed, full);
   }
 });
 
+// V1.17 ---------------------------------------------------------------------------------------------------------
+
+const baseLoad = (demandMW, powerBalance = {}) => {
+  const overrides = withGenset(0, { powerBalance });
+  overrides.supply = { balanceBy: 'ESS1' };
+  overrides.demandMW = demandMW;
+  overrides.endMin = 15;
+  return island(overrides);
+};
+
+test('base load: a genset without a host setpoint follows the load up to the economic ratio', () => {
+  // DG1 0.1–0.5 MW, ratio 0.75 → 0.375 MW. Load 0.3 MW: DG1 carries it all, the storage idles.
+  const light = replay(baseLoad({ CRIT: 0.2, S1: 0.1 }));
+  near(at(light, 0).unitMW.DG1, 0.3);
+  near(storageMW(light, 0), 0);
+  // Load 0.6 MW: DG1 0.375 MW, storage 0.225 MW.
+  const medium = replay(baseLoad({ CRIT: 0.4, S1: 0.2 }));
+  near(at(medium, 0).unitMW.DG1, 0.375);
+  near(storageMW(medium, 0), 0.225);
+  // Load 0.95 MW: storage at its 0.5 MW limit, DG1 goes above the economic ratio to 0.45 MW; nothing is shed.
+  const heavy = replay(baseLoad({ CRIT: 0.6, S1: 0.35 }));
+  near(at(heavy, 0).unitMW.DG1, 0.45);
+  near(storageMW(heavy, 0), 0.5);
+  assert.deepEqual(rules(heavy), []);
+  assert.ok(light.parameterDefaults.some(row => row.parameter === 'powerBalance.gensetLoadRatio' && row.value === 0.75));
+});
+
+test('base load: gensetLoadRatio is configurable and a host setpoint is kept', () => {
+  const half = replay(baseLoad({ CRIT: 0.4, S1: 0.2 }, { gensetLoadRatio: 0.5 }));
+  near(at(half, 0).unitMW.DG1, 0.25);
+  near(storageMW(half, 0), 0.35);
+  const input = baseLoad({ CRIT: 0.4, S1: 0.2 });
+  input.supply.unitMW = { DG1: 0.15 };
+  const host = replay(input);
+  near(at(host, 0).unitMW.DG1, 0.15);
+  near(storageMW(host, 0), 0.45);
+  assert.equal(host.powerBalance.redispatchEpisodes.length, 0);
+  assert.throws(() => runScenario(baseLoad({ CRIT: 0.2, S1: 0.1 }, { gensetLoadRatio: 1.2 })), /gensetLoadRatio/);
+});
+
+test('base load: below the minimum output the genset stays at minimum and the storage absorbs the rest', () => {
+  const result = replay(baseLoad({ CRIT: 0.05, S1: 0 }));
+  near(at(result, 0).unitMW.DG1, 0.1);
+  near(storageMW(result, 0), -0.05);
+});
+
+test('restoration is not held by the step lock: shed and restore can fall in the same step', () => {
+  const input = restorable();
+  input.events[0].timeMin = 5;
+  const result = replay(input);
+  // Shed at 0, load falls at 5 min, T_rest 1 min: restored at 6 min, all inside step 0.
+  assert.deepEqual(rules(result), [['L01', 0], ['L02', 6]]);
+  // A host L02 in the step of a shed is still locked.
+  const host = island({ demandMW: { CRIT: 0.5, S1: 0.3 }, endMin: 15, config: { restMs: 0, powerBalance: { autoRestore: false } } });
+  host.events = [{ id: 'light', timeMin: 5, demandMW: { CRIT: 0.3, S1: 0.1 },
+    actions: [{ rule: 'L02', ids: ['S1'], actual: true, approved: true, token: 'r1' }] }];
+  const locked = replay(host);
+  assert.deepEqual(rules(locked), [['L01', 0]]);
+  assert.ok(codes(locked).includes('RESTORE_LOCKED'));
+});
+
 test('the rule table lists V1.15 and its runtime note', () => {
   const table = JSON.parse(readFileSync(path.join(__dirname, '..', 'engine', 'model', 'transition_rules.json'), 'utf8'));
-  assert.equal(table.version, '1.16');
+  assert.equal(table.version, '1.17');
   assert.ok(table.runtime.power_balance.includes('powerBalance'));
 });

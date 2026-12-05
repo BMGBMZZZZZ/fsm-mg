@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV116" initial="UNINITIALIZED">
+       name="TR4IslandModeV117" initial="UNINITIALIZED">
   <!--
+    V1.17（2026-12-05）相对 V1.16 的改动：转换结构与规则行不变。config.powerBalance 补充如下（用户确认）：
+    宿主未给出力的在线机组优先带基荷，带到经济负载率 gensetLoadRatio 为止，储能留作调节；
+    引擎派生的负荷恢复只等 T_rest，不受“当步已减载或已恢复”的限制（宿主上报的 L02 不变）；exitGuard.coverHours 默认 2 h 经确认。
+
     V1.16（2026-12-05）相对 V1.15 的改动：转换结构与规则行不变。config.powerBalance 的派生动作补充如下（用户确认）：
     机组因盈余退出前须过保护条件（无新能源时其余源带得动负荷、储能电量够 coverHours 小时，可另设 SOC 下限）；
     负荷恢复（L02、L03）与引擎请求起动或令其退出的机组的 U02、U03、U04、U07 由引擎按计时派生；弃电按优先级。

@@ -20,6 +20,7 @@
 // V1.13：燃料改为储油罐与日用油箱两级；保护定值区可按在线源组合（IE、IEG、IG 等）给出，F09 后随之核对；
 // essTakeover.reserveRatio 默认 0.2。
 // V1.15：config.powerBalance，孤网功率缺额与盈余由引擎派生切负荷、机组退出、弃电和源间再分配。
+// V1.17：宿主未给出力的在线机组按经济负载率带基荷；引擎派生的负荷恢复只等 T_rest。
 // V1.16：机组退出加保护条件；负荷恢复与引擎请求起动的机组的并机步序由引擎派生；弃电按优先级。
 // V1.14：输油泵电源可配置，默认独立电源（各运行方式下均可输油）；保护定值区可设为自动切区。
 // 详见 docs/engine-review.md 与 docs/ieee-alignment.md。
@@ -330,6 +331,9 @@ function runScenario(input, options = {}) {
     check(guard === undefined || typeof guard === 'object' && guard !== null && !Array.isArray(guard), 'powerBalance.exitGuard 须为对象');
     if (guard?.coverHours !== undefined) finite(guard.coverHours, 'powerBalance.exitGuard.coverHours', 0);
     if (guard?.minSoc !== undefined) check(finite(guard.minSoc, 'powerBalance.exitGuard.minSoc', 0) <= 1, 'powerBalance.exitGuard.minSoc 须在 0～1 之间');
+    if (config.powerBalance.gensetLoadRatio !== undefined)
+      check(finite(config.powerBalance.gensetLoadRatio, 'powerBalance.gensetLoadRatio', 0) <= 1 && config.powerBalance.gensetLoadRatio > 0,
+        'powerBalance.gensetLoadRatio 须大于 0 且不大于 1');
     const order = config.powerBalance.curtailOrder;
     check(order === undefined || Array.isArray(order) && order.every(x => typeof x === 'string') && new Set(order).size === order.length,
       'powerBalance.curtailOrder 须为不重复的新能源编号或类型（pv、wind、hydro）');
@@ -340,8 +344,13 @@ function runScenario(input, options = {}) {
       autoSequence:config.powerBalance.autoSequence !== false,curtailOrder:config.powerBalance.curtailOrder ?? [],
       exitGuard:{minSoc:config.powerBalance.exitGuard?.minSoc ?? null,
         coverHours:config.powerBalance.exitGuard?.coverHours ?? (config.powerBalance.gensetExit === false ? null :
-          defaulted('powerBalance.exitGuard.coverHours', 2, 'h', '项目默认值，无标准依据，待用户确认',
-            '机组因盈余退出前，储能可用电量须能在无新能源时带当前负荷的小时数'))}};
+          defaulted('powerBalance.exitGuard.coverHours', 2, 'h', '项目默认值（用户确认），可按项目调整',
+            '机组因盈余退出前，储能可用电量须能在无新能源时带当前负荷的小时数'))},
+      // V1.17（用户确认）：宿主未给出力的在线机组优先带基荷，带到经济负载率为止，储能留作调节。
+      gensetLoadRatio:config.powerBalance.gensetLoadRatio ?? (!(config.units ?? []).length ? null :
+        defaulted('powerBalance.gensetLoadRatio', 0.75, '比例', '典型假设，无标准依据，待用户确认',
+          '宿主未给出力的在线机组带基荷的上限，按可达上限 maxMW 的比例'))};
+  let waiveStepLock = false;
   let balanceProbe = false, balanceInfo = null;
   let balanceState = {actions:[],curtailedMWh:0,curtailedBySourceMWh:{},curtailmentEpisodes:[],redispatchEpisodes:[],
     autoUnits:[],knownRanges:{},noted:[],restorePending:null,exitHeld:false};
@@ -748,7 +757,7 @@ function runScenario(input, options = {}) {
   }
   function applyLayer(action, currentDemand = demand) {
     const before = summary();
-    const context = {timeMs:Math.round(now*60000),step:step(),mode:layers.mode,
+    const context = {timeMs:Math.round(now*60000),step:step(),mode:layers.mode,stepLockWaived:waiveStepLock,
       economicShedPermitted:action.rule==='L01' && action.cause==='economic' && options.economicShedGuard?.(action,now)===true,
       socSeq:seq,shedEdge:sample !== null && model.context.socSampleValid && model.context.shedEdge};
     let startGuard;
@@ -949,12 +958,15 @@ function runScenario(input, options = {}) {
     for (const id of layers.units.keys()) {
       if (!layers.online(id) || layers.masked(id)) continue;
       const v = probe.unitMW[id] ?? 0, range = unitRanges[id];
+      // V1.17：宿主未给出力（supply.unitMW 无此键）且可达范围已知的非平衡机组，由引擎按基荷分配。
+      const auto = Boolean(range) && id !== bal && powerBalance.gensetLoadRatio !== null && !Object.hasOwn(supply.unitMW ?? {}, id);
       items.push({id,kind:'genset',v,lo:range ? range.minMW : id === bal ? 0 : v,hi:range ? range.maxMW : id === bal ? Infinity : v,
-        softLo:range && lowLoadLimits.has(id) ? 0 : null});
+        softLo:range && lowLoadLimits.has(id) ? 0 : null,
+        ...(auto ? {auto,baseMW:Math.max(range.minMW, powerBalance.gensetLoadRatio * range.maxMW)} : {})});
     }
     const sum = key => items.reduce((total,x) => total + x[key], 0);
     return {items,requiredMW:sum('v'),lowerMW:sum('lo'),upperMW:sum('hi'),
-      violated:items.some(x => x.v > x.hi + eps || x.v < (x.softLo ?? x.lo) - eps)};
+      violated:items.some(x => x.auto || x.v > x.hi + eps || x.v < (x.softLo ?? x.lo) - eps)};
   }
   const balanceNote = (code, key, detail) => {
     if (balanceState.noted.includes(code + '/' + key)) return;
@@ -1023,10 +1035,12 @@ function runScenario(input, options = {}) {
       balanceNote('POWER_BALANCE_RESTORE_UNAVAILABLE', 'restMs', {required:'config.restMs',ids});
       return false;
     }
-    if (layers.restoreStep === step() || layers.safetyStep === step() || (pending && now < pending.dueMin - eps)) return false;
+    if (pending && now < pending.dueMin - eps) return false;
     seq++;
     sample = null;
-    advance({id:'power-restore@' + now, timeMin:now, actions:[act('L02', ids)]});
+    // V1.17（用户确认）：引擎派生的恢复只等 T_rest，不受“当步已减载或已恢复”的限制。
+    waiveStepLock = true;
+    try { advance({id:'power-restore@' + now, timeMin:now, actions:[act('L02', ids)]}); } finally { waiveStepLock = false; }
     if (!ids.every(id => layers.loads.get(id).served)) {
       balanceState.restorePending = {ids,dueMin:now + (pending ? Math.max(layers.restMs/60000, stepMin) : layers.restMs/60000)};
       return false;
@@ -1148,7 +1162,7 @@ function runScenario(input, options = {}) {
           seq++;
           sample = null;
           advance({id:'power-surplus-unload@' + now + '/' + exit.id, timeMin:now, actions:[act('U05')],
-            supply:{...supply,unitMW:{...supply.unitMW,[exit.id]:0}}});
+            supply:{...supply,unitMW:Object.fromEntries(Object.entries(supply.unitMW ?? {}).filter(([id]) => id !== exit.id))}});
           seq++;
           advance({id:'power-surplus-open@' + now + '/' + exit.id, timeMin:now, actions:[act('U06')]});
           const detail = {...base,surplusMW,unitId:exit.id,minMW:exit.lo,maxMW:exit.hi,guard:guardFor(exit)};
@@ -1181,9 +1195,19 @@ function runScenario(input, options = {}) {
         else overlay.pvMW = probe.pvMW - (curtailed.pv ?? 0);
         targetMW = lowerMW;
       }
-      // 分担：各源先取宿主给定值并限在范围内，差额依次由平衡源、其他储能、参考机组、其他机组承担。
-      const clamp = x => Math.min(x.hi, Math.max(x.lo, x.v));
-      const output = new Map(items.map(x => [x.id, clamp(x)]));
+      // 分担：各源先取宿主给定值并限在范围内（平衡源从 0 起，未给出力的机组从下限起）。
+      // 差额为正时先由未给出力的机组带到经济负载率，再依次由平衡源、其他储能、参考机组、其他机组承担；为负时按后一次序下调。
+      const clamp = (x, v) => Math.min(x.hi, Math.max(x.lo, v));
+      const output = new Map(items.map(x => [x.id, clamp(x, x.id === supply.balanceBy || x.auto ? 0 : x.v)]));
+      const preload = () => {
+        let rest = targetMW - [...output.values()].reduce((total,mw) => total + mw, 0);
+        for (const x of items.filter(x => x.auto).sort((a,b) => a.id.localeCompare(b.id,'en'))) {
+          const take = Math.max(0, Math.min(rest, x.baseMW - output.get(x.id)));
+          output.set(x.id, output.get(x.id) + take);
+          rest -= take;
+        }
+      };
+      preload();
       const rank = x => x.id === supply.balanceBy ? 0 : x.kind === 'ess' ? 1 :
         layers.reference.kind === 'genset' && layers.reference.id === x.id ? 2 : 3;
       const order = [...items].sort((a,b) => rank(a) - rank(b) || a.id.localeCompare(b.id,'en'));
