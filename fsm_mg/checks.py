@@ -4,7 +4,7 @@ Runs on a written directory only (no engine state), so it can re-check any packa
     python -m fsm_mg check out/pkg/<scenario_id>
 
 C01-C10 are the ten items of the requirement; any failure disqualifies the package.
-X1-X4 are report-only extras. Two interpretations of the requirement text are applied and
+X1-X5 are report-only extras. Every comparison is written so that NaN / inf fail it (v0.18). Two interpretations of the requirement text are applied and
 written into checks.json (D exemption of C07, plant-wide SOC in C03).
 """
 from __future__ import annotations
@@ -43,6 +43,28 @@ def _num(v: str):
         return float(v)
 
 
+def _over(x, lim: float) -> bool:
+    """True unless |x| <= lim; NaN, inf and missing values count as over (a NaN compares False everywhere)."""
+    return not (isinstance(x, (int, float)) and abs(x) <= lim)
+
+
+def _residual_by_kind(r: dict, els: dict) -> float | None:
+    """Residual recomputed from elements.json kinds (independent of package.residual): sources - loads - loss.
+    None if a P__ column names no element."""
+    tot = 0.0
+    for k, v in r.items():
+        if not (k.startswith("P__") and k.endswith("__MW")):
+            continue
+        x = k[3:-4]
+        if x == "LOSS":
+            tot -= v
+        elif x not in els:
+            return None
+        else:
+            tot += -v if els[x]["kind"] == "load" else v
+    return tot
+
+
 def _types(ts_cols, prefix: str, suffix: str = "__MW") -> list[str]:
     return [c[len(prefix):-len(suffix)] for c in ts_cols if c.startswith(prefix) and c.endswith(suffix)]
 
@@ -66,20 +88,23 @@ def check_dir(d: str | Path, write: bool = False) -> dict:
     cols = list(ts[0]) if ts else []
     items, extras = [], []
 
-    # C01 residual
-    from .package import residual
-    bad = [r["interval_id"] for r in ts if abs(r["residual_MW"]) > TOL_P
-           or abs(residual({k: v for k, v in r.items() if k.startswith("P__")}) - r["residual_MW"]) > TOL_P]
+    # C01 residual (recomputed from the columns by element kind, not with the exporter's own function)
+    bad = []
+    for r in ts:
+        rr = _residual_by_kind(r, els)
+        if _over(r["residual_MW"], TOL_P) or rr is None or _over(rr - r["residual_MW"], TOL_P):
+            bad.append(r["interval_id"])
     items.append(_item("C01", "每个区间 |residual_MW| ≤ 1e-6（并按定义式由各列重算核对）", bad))
 
     # C02 duration sum (+ contiguity)
     tot = sum(r["duration_h"] for r in ts)
-    bad = [] if abs(tot - man["horizon_min"] / 60) <= TOL_P else [f"sum={tot} vs {man['horizon_min'] / 60}"]
-    gaps = [r["interval_id"] for p, r in zip(ts, ts[1:]) if abs(r["t_start_min"] - p["t_end_min"]) > 1e-6]
-    if ts and abs(ts[0]["t_start_min"]) > 1e-6:
+    bad = [] if not _over(tot - man["horizon_min"] / 60, TOL_P) else [f"sum={tot} vs {man['horizon_min'] / 60}"]
+    gaps = [r["interval_id"] for p, r in zip(ts, ts[1:]) if _over(r["t_start_min"] - p["t_end_min"], 1e-6)]
+    if ts and _over(ts[0]["t_start_min"], 1e-6):
         gaps.insert(0, "start != 0")
     bad += [f"gap at interval {g}" for g in gaps]
-    bad += [r["interval_id"] for r in ts if abs((r["t_end_min"] - r["t_start_min"]) / 60 - r["duration_h"]) > 1e-6]
+    bad += [r["interval_id"] for r in ts if _over((r["t_end_min"] - r["t_start_min"]) / 60 - r["duration_h"], 1e-6)
+            or not r["duration_h"] > 0]
     items.append(_item("C02", "duration_h 合计 = horizon_min / 60（并核对区间首尾相接）", bad))
 
     # C03 SOC window
@@ -102,9 +127,9 @@ def check_dir(d: str | Path, write: bool = False) -> dict:
         on = f"on__{x}"
         for r in ts:
             p = r[f"P__{x}__MW"]
-            if on in r and r[on] == 0 and abs(p) > TOL_P:
+            if on in r and r[on] == 0 and _over(p, TOL_P):
                 bad.append((r["interval_id"], x, "on=0, P!=0", p))
-            if abs(p) > rated + TOL_P:
+            if _over(p, rated + TOL_P):
                 bad.append((r["interval_id"], x, "|P|>rated", p, rated))
     items.append(_item("C04", "on__X = 0 时 P__X__MW = 0；|P__X__MW| ≤ rated_MW", bad))
 
@@ -112,17 +137,17 @@ def check_dir(d: str | Path, write: bool = False) -> dict:
     bad = []
     for l in _types(cols, "Pdem__"):
         bad += [(r["interval_id"], l) for r in ts
-                if abs(r[f"P__{l}__MW"] + r[f"Pshed__{l}__MW"] - r[f"Pdem__{l}__MW"]) > TOL_P
-                or r[f"Pshed__{l}__MW"] < -TOL_P or r[f"P__{l}__MW"] < -TOL_P]
+                if _over(r[f"P__{l}__MW"] + r[f"Pshed__{l}__MW"] - r[f"Pdem__{l}__MW"], TOL_P)
+                or not r[f"Pshed__{l}__MW"] >= -TOL_P or not r[f"P__{l}__MW"] >= -TOL_P]
     for x in _types(cols, "Pavail__"):
         bad += [(r["interval_id"], x) for r in ts
-                if abs(r[f"P__{x}__MW"] + r[f"Pcurt__{x}__MW"] - r[f"Pavail__{x}__MW"]) > TOL_P
-                or r[f"Pcurt__{x}__MW"] < -TOL_P or r[f"P__{x}__MW"] < -TOL_P]
+                if _over(r[f"P__{x}__MW"] + r[f"Pcurt__{x}__MW"] - r[f"Pavail__{x}__MW"], TOL_P)
+                or not r[f"Pcurt__{x}__MW"] >= -TOL_P or not r[f"P__{x}__MW"] >= -TOL_P]
     items.append(_item("C05", "P__L + Pshed__L = Pdem__L；P__X + Pcurt__X = Pavail__X（且各项非负）", bad))
 
     # C06 off-grid intervals
     bad = [r["interval_id"] for r in ts if r["grid_connected"] == 0
-           and (abs(r["P__GRID__MW"]) > TOL_P or r["reference_source"] == "GRID")]
+           and (_over(r["P__GRID__MW"], TOL_P) or r["reference_source"] == "GRID")]
     items.append(_item("C06", "grid_connected = false 时 P__GRID__MW = 0，且 reference_source 不为 GRID", bad))
 
     # C07 reference source online (D exempt)
@@ -205,20 +230,46 @@ def check_dir(d: str | Path, write: bool = False) -> dict:
         for r in ts:
             p, h = r["P__ESS__MW"], r["duration_h"]
             de = -p / ext["eta_dis"] * h if p >= 0 else -p * ext["eta_ch"] * h
-            res_max = max(res_max, abs(r["E__ESS__MWh"] - e_prev - de))
+            d_e = abs(r["E__ESS__MWh"] - e_prev - de)
+            res_max = d_e if not d_e <= res_max else res_max     # NaN propagates (and fails below)
             e_prev = r["E__ESS__MWh"]
     extras.append({"id": "X2", "name": "储能能量账残差（逐区间 max |ΔE − 充放电折算|，MWh）",
-                   "passed": None if res_max is None else res_max < 1e-6, "value": res_max})
+                   "passed": None if res_max is None else bool(res_max < 1e-6), "value": res_max})
     bad = [r["interval_id"] for r in ts if r["state"] not in states
            or bool(states[r["state"]]["grid_connected"]) != bool(r["grid_connected"])]
     bad += [e["event_id"] for e in evs if e["state_before"] not in states or e["state_after"] not in states]
     extras.append({"id": "X3", "name": "state / state_before / state_after 均在 states.json 中，grid_connected 与状态码一致",
                    "passed": not bad, "value": len(bad), "first_fail": bad[:5]})
-    cnt = {}
+    cnt: dict[str, list[str]] = {}
     for s in snaps:
-        cnt.setdefault(s["event_id"], set()).add(s["kind"])
-    bad = [e["event_id"] for e in evs if cnt.get(e["event_id"]) != {"PRE", "POST"}]
-    extras.append({"id": "X4", "name": "每个事件恰有 PRE / POST 两个快照", "passed": not bad, "first_fail": bad[:5]})
+        cnt.setdefault(s["event_id"], []).append(s["kind"])
+    bad = [e["event_id"] for e in evs if sorted(cnt.get(e["event_id"], [])) != ["POST", "PRE"]]
+    eids = [e["event_id"] for e in evs]
+    sids = [s["snapshot_id"] for s in snaps]
+    bad += [f"duplicate event_id {x}" for x in sorted({x for x in eids if eids.count(x) > 1})]
+    bad += [f"duplicate snapshot_id {x}" for x in sorted({x for x in sids if sids.count(x) > 1})]
+    hz = man["horizon_min"]
+    bad += [(e["event_id"], "t_min outside [0, horizon_min]", e["t_min"]) for e in evs
+            if not (-1e-6 <= e["t_min"] <= hz + 1e-6)]
+    t_ev = {e["event_id"]: e["t_min"] for e in evs}
+    bad += [(s["snapshot_id"], "t_min != event t_min") for s in snaps
+            if s["event_id"] in t_ev and _over(s["t_min"] - t_ev[s["event_id"]], 1e-6)]
+    extras.append({"id": "X4", "name": "每个事件恰有 PRE / POST 两个快照；event_id、snapshot_id 唯一；"
+                                       "事件时刻在 [0, horizon_min] 内，快照时刻与事件一致",
+                   "passed": not bad, "first_fail": bad[:5]})
+    # X5: PCC limits by direction (C04 only checks |P| <= rated_MW = max(import, export))
+    g = els.get("GRID", {})
+    imp, exp = g.get("pcc_import_limit_MW"), g.get("pcc_export_limit_MW")
+    if imp is None or exp is None or "P__GRID__MW" not in cols:
+        extras.append({"id": "X5", "name": "并网点功率分方向不越限", "passed": None, "value": None})
+    else:
+        bad = [(r["interval_id"], "import", r["P__GRID__MW"], imp) for r in ts
+               if not r["P__GRID__MW"] <= imp + TOL_P]
+        bad += [(r["interval_id"], "export", r["P__GRID__MW"], exp) for r in ts
+                if not -r["P__GRID__MW"] <= exp + TOL_P]
+        extras.append({"id": "X5", "name": "并网点功率分方向不越限：P__GRID ≤ pcc_import_limit_MW，"
+                                           "−P__GRID ≤ pcc_export_limit_MW",
+                       "passed": not bad, "value": len(bad), "first_fail": bad[:5]})
 
     out = {"schema": man.get("schema"), "scenario_id": man.get("scenario_id"),
            "passed": all(i["passed"] for i in items), "items": items, "extras": extras,

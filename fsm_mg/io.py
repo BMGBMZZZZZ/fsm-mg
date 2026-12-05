@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 
 PROFILE_COLUMNS = ("pv_mw", "wt_mw", "load_imp_mw", "load_non_mw")
@@ -15,7 +16,11 @@ def read_profiles(path: str | Path) -> list[dict]:
             missing = [c for c in PROFILE_COLUMNS if c not in r]
             if missing:
                 raise ValueError(f"profiles row {i}: missing columns {missing}")
-            rows.append({c: float(r[c]) for c in PROFILE_COLUMNS})
+            vals = {c: float(r[c]) for c in PROFILE_COLUMNS}
+            bad = [c for c, v in vals.items() if not math.isfinite(v)]
+            if bad:
+                raise ValueError(f"profiles row {i}: non-finite value in {bad} (NaN / inf not allowed)")
+            rows.append(vals)
     return rows
 
 

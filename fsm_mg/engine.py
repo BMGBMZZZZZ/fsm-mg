@@ -27,13 +27,13 @@ from dataclasses import dataclass, field, fields
 
 from .balance import (Allocation, Bounds, Segment, _allocate_blackstart, allocate_segment, bess_discharge_cap,
                       template_limits)
-from .config import Case
-from .events import Event, check_stacking, parse_events
+from .config import Case, ConfigError
+from .events import T_TOL, Event, check_stacking, parse_events
 from .modes import Mode, ModeMachine
 from .templates import Template, resolve_template, with_reserve
 
 EPS = 1e-9
-T_MIN = 1e-7          # h; shorter cuts are ignored (0.36 ms)
+T_MIN = T_TOL         # h; shorter cuts are ignored (0.36 ms); also the tolerance of every time comparison
 PROBE_H = 1e-6        # h; probe length for power-limited (not energy-limited) allocation
 
 
@@ -105,7 +105,15 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
     events = parse_events(case.events)
     check_stacking(events, case.max_device_events)
     dt = case.horizon.step_h
-    n_steps = min(len(profiles), int(round(case.horizon.hours / dt)))
+    n_steps = int(round(case.horizon.hours / dt))
+    if len(profiles) < n_steps:
+        raise ConfigError(f"profiles have {len(profiles)} rows, horizon needs {n_steps} "
+                          f"({case.horizon.hours:g} h at step {dt:g} h)")
+    tpl_policy = _policy(case, tpl)
+    if tpl_policy == "cycle_charging" and case.gen.n_duty + case.gen.n_standby > 0 \
+            and "bess.charge" not in tpl.actions("I", "surplus"):
+        raise ConfigError(f"template {tpl.id!r}: cycle_charging needs bess.charge in I.surplus "
+                          "(otherwise the committed gen output is curtailed against RE)")
     horizon = n_steps * dt
     bc, gc = case.bess, case.gen
 
@@ -139,9 +147,9 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         codes, carry = carry, []
         n_hist = len(fsm.history)
         key = round(t, 9)
-        step = min(int((t + EPS) // dt), n_steps - 1)
+        step = min(int((t + T_MIN) // dt), n_steps - 1)
         prof = profiles[step]
-        active = [e for e in events if e.active(t)]
+        active = [e for e in events if e.on(t)]
         idx = {id(e): i for i, e in enumerate(events)}
 
         # ---- BESS derating: energy-conserving repartition (frozen pools per event)
@@ -172,7 +180,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                 i = idx[id(ev)]
                 if i in handled or ev.kind not in ("unplanned_islanding", "planned_islanding"):
                     continue
-                if not (ev.t_h - EPS <= t < ev.t_end - EPS):
+                if not (ev.t_h - T_MIN <= t < ev.t_end - T_MIN):
                     continue
                 if ev.kind == "planned_islanding" and ev.grid_available_during:
                     if soc >= bc.soc_isl - 1e-9 and fsm.can("M02"):
@@ -211,7 +219,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             # deferred planned islanding whose window has closed
             for ev in events:
                 i = idx[id(ev)]
-                if plan_state.get(i) == "pending" and t >= ev.t_end - EPS:
+                if plan_state.get(i) == "pending" and t >= ev.t_end - T_MIN:
                     plan_state[i] = "cancelled"
                     handled.add(i)
                     codes.append("PLAN_ISLAND_CANCELLED")
@@ -221,10 +229,10 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             t_ret = _return_time(case, src, Mode.B, None)
             t_done = bs.t0 + bsc.duration_h
             dyn.update({t_ret, t_done})
-            if t >= t_ret - EPS and fsm.can("M10"):
+            if t >= t_ret - T_MIN and fsm.can("M10"):
                 fsm.fire("M10", t, "grid available during black start")
                 src, t_dead, bs = None, None, _BsState()
-            elif t >= t_done - EPS and fsm.can("M08"):
+            elif t >= t_done - T_MIN and fsm.can("M08"):
                 fsm.fire("M08", t, "black-start fixed duration completed")
                 t_dead = None
                 bs.restored = True
@@ -232,7 +240,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         if fsm.mode in (Mode.I, Mode.D) and src is not None:
             t_ret = _return_time(case, src, fsm.mode, t_dead)
             dyn.add(t_ret)
-            if t >= t_ret - EPS:
+            if t >= t_ret - T_MIN:
                 rule = "M04" if fsm.mode == Mode.I else "M06"
                 if fsm.can(rule):
                     fsm.fire(rule, t, "grid available" + ("" if _is_planned_soft(src) and rule == "M04"
@@ -242,13 +250,13 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                     src, t_dead, bs = None, None, _BsState()
         # ---- black start entry (M07): M06 has priority; only while the grid is still down
         if fsm.mode == Mode.D and bsc.enabled and src is not None and len(fsm.history) == n_hist:
-            grid_down = not _is_planned_soft(src) and t < src.t_end - EPS
+            grid_down = not _is_planned_soft(src) and t < src.t_end - T_MIN
             wait = None
             if not grid_down or not fsm.can("M07"):
                 wait = "GRID_RESTORE_PRIORITY" if not grid_down else None
             elif bs.attempts >= bsc.max_attempts:
                 wait = "RETRY_LIMIT_REACHED"
-            elif bs.t_fail is not None and t < bs.t_fail + bsc.retry_interval_h - EPS:
+            elif bs.t_fail is not None and t < bs.t_fail + bsc.retry_interval_h - T_MIN:
                 wait = "RETRY_INTERVAL_PENDING"
                 dyn.add(bs.t_fail + bsc.retry_interval_h)
             elif soc <= case.bs_soc_min + 1e-9:
@@ -274,9 +282,11 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         # reserve threshold: SOC_bs; blackstart.soc_min after a successful black start of this outage (v0.9)
         # or while a gen unit holds the island (v0.13)
         rsv = _reserve(case, bs, fsm.mode, gen, n_avail)
-        # M11 may follow M08 at the same instant (B ended at / below the reserve); v0.7 fix
+        # M11 may follow M08 at the same instant (B ended at / below the reserve; v0.7 fix) and, v0.18, also
+        # M01 / M02: islanding with the SOC already at the reserve (e.g. parked at SOC_bs by storage_first in G)
+        # is a controlled shutdown (M11, K16 entry check), not M05 at the first segment
         if fsm.mode == Mode.I and case.blackstart.enabled and soc <= rsv + 1e-9 \
-                and (len(fsm.history) == n_hist or fsm.history[-1]["rule"] == "M08"):
+                and (len(fsm.history) == n_hist or fsm.history[-1]["rule"] in ("M08", "M01", "M02")):
             p_need = max(0.0, prof["load_imp_mw"] - (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor)
             gen_ready = gen.state == "ON" or gc.t_start_h <= EPS
             if gen_ready and n_avail > 0 and n_avail * gc.p_unit_mw >= p_need - EPS:
@@ -310,12 +320,12 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                 codes.append("GEN_STOP_MODE")
             gen = _GenState()
         else:
-            if gen.state == "STARTING" and t >= gen.t_ready - EPS:
+            if gen.state == "STARTING" and t >= gen.t_ready - T_MIN:
                 gen.state, gen.t_on = "ON", t
                 codes.append("GEN_READY")
             if gen.state == "ON":
-                stop_thr = gc.soc_set if _policy(case, tpl) == "cycle_charging" else gc.stop_soc
-                if t - gen.t_on >= gc.min_run_h - EPS and soc >= stop_thr - 1e-9:
+                stop_thr = gc.soc_set if tpl_policy == "cycle_charging" else gc.stop_soc
+                if t - gen.t_on >= gc.min_run_h - T_MIN and soc >= stop_thr - 1e-9:
                     gen = _GenState()
                     codes.append("GEN_STOP_SOC")
                 else:
@@ -330,7 +340,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                 non_on = True
                 codes.append("RESTORE_NON_CRITICAL")
             elif fsm.mode == Mode.I and t_shed is not None:
-                if t - t_shed >= case.loads.t_off_min_h - EPS:
+                if t - t_shed >= case.loads.t_off_min_h - T_MIN:
                     b = _bounds(case, fsm.mode, active, non_on, gen, f_now)
                     margin = (bess_discharge_cap(case, b, soc, bc.soc_min, PROBE_H)
                               + b.gen_units_avail * gc.p_unit_mw
@@ -345,12 +355,12 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             n = bsc.stages
             k = min(n - 1, max(0, int((t - bs.t0) / (bsc.duration_h / n) + 1e-6)))
             b.bs_restore_frac = (k + 0.5) / n
-            b.re_available = t >= bs.t0 + case.grid.t_enter_h - EPS
+            b.re_available = t >= bs.t0 + case.grid.t_enter_h - T_MIN
 
         # template in force: reserve overlay inside a planned-islanding prep window / deferral
         reserve = fsm.mode == Mode.G and any(
             ev.kind == "planned_islanding" and idx[id(ev)] not in handled
-            and ev.t_h - ev.prep_h - EPS <= t < ev.t_end - EPS for ev in events)
+            and ev.t_h - ev.prep_h - T_MIN <= t < ev.t_end - T_MIN for ev in events)
         tpl_now = tpl_res if reserve else tpl
 
         # ---- segment end: next static cut or dynamic deadline
@@ -539,9 +549,9 @@ def _threshold_crossing(case, tpl, mode, gen, non_on, t_shed, events, plan_state
     if mode == Mode.I:
         if gen.state == "OFF" and n_avail > 0:
             th.append((gc.start_soc, -1))
-        if gen.state == "ON" and t0 - gen.t_on >= gc.min_run_h - EPS:
+        if gen.state == "ON" and t0 - gen.t_on >= gc.min_run_h - T_MIN:
             th.append((gc.soc_set if _policy(case, tpl) == "cycle_charging" else gc.stop_soc, +1))
-        if not non_on and t_shed is not None and t0 - t_shed >= case.loads.t_off_min_h - EPS:
+        if not non_on and t_shed is not None and t0 - t_shed >= case.loads.t_off_min_h - T_MIN:
             th.append((case.loads.soc_restore, +1))
     if mode == Mode.G and any(plan_state.get(idx[id(e)]) == "pending" for e in events):
         th.append((case.bess.soc_isl, +1))
@@ -600,14 +610,14 @@ def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: 
     n = bsc.stages
     t_end = min(t + bsc.duration_h, n_steps * dt)
     cuts = {t_end, t + case.grid.t_enter_h} | {t + k * bsc.duration_h / n for k in range(1, n)}
-    k0 = int((t + EPS) // dt) + 1
+    k0 = int((t + T_MIN) // dt) + 1
     cuts |= {i * dt for i in range(k0, n_steps + 1)}
     pts = [t] + sorted(c for c in cuts if t + T_MIN < c < t_end - T_MIN) + [t_end]
     for t0, t1 in zip(pts, pts[1:]):
-        pr = profiles[min(int((t0 + EPS) // dt), n_steps - 1)]
+        pr = profiles[min(int((t0 + T_MIN) // dt), n_steps - 1)]
         k = min(n - 1, max(0, int((t0 - t) / (bsc.duration_h / n) + 1e-6)))
         b.bs_restore_frac = (k + 0.5) / n
-        b.re_available = t0 >= t + case.grid.t_enter_h - EPS
+        b.re_available = t0 >= t + case.grid.t_enter_h - T_MIN
         seg = Segment(pr["pv_mw"], pr["wt_mw"], pr["load_imp_mw"], pr["load_non_mw"], t1 - t0)
         p_re = (pr["pv_mw"] + pr["wt_mw"]) * b.re_factor
         a = _allocate_blackstart(case, b, seg, soc, p_re, Allocation(soc_end=soc))
@@ -621,13 +631,13 @@ def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: 
     hold_end = min(t_end + case.bs_hold_h, n_steps * dt)
     g = case.gen
     gen_cap = b.gen_units_total * g.p_unit_mw if g.t_start_h <= EPS else 0.0
-    pts = [t_end] + sorted({i * dt for i in range(int((t_end + EPS) // dt) + 1, n_steps + 1)
+    pts = [t_end] + sorted({i * dt for i in range(int((t_end + T_MIN) // dt) + 1, n_steps + 1)
                             if t_end + T_MIN < i * dt < hold_end - T_MIN}) + [hold_end]
     e = b.bess_e_mwh
     for t0, t1 in zip(pts, pts[1:]):
         if t1 - t0 <= T_MIN:
             continue
-        pr = profiles[min(int((t0 + EPS) // dt), n_steps - 1)]
+        pr = profiles[min(int((t0 + T_MIN) // dt), n_steps - 1)]
         net = pr["load_imp_mw"] - (pr["pv_mw"] + pr["wt_mw"]) * b.re_factor - gen_cap
         h = t1 - t0
         if net > EPS:

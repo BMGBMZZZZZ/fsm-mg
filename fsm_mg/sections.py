@@ -1,7 +1,8 @@
 """Section tags handed to Step 2 (load flow / short circuit): the extreme operating instants of
 the run set, each as a full power snapshot of all elements. docs/step1-design.md §9.2.
 
-Tags (score maximised; ties go to the earlier instant, then the earlier combination):
+Tags (score maximised; on a tie the first one found is kept: per pair the base run, then the event plans
+in run order, within one run the earlier instant; across pairs the pair order of the batch):
   peak_load        max served load P_imp + P_non - shed - unserved
   max_import       max P_grid (G)            max_export   max -P_grid (G)
   re_high_load_low max P_RE - served load (光大荷小)

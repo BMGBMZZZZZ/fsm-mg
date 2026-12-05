@@ -1079,6 +1079,42 @@
      "top": 3
     }
    }
+  },
+  {
+   "name": "case: boolean is not a number in enum (step_h = true)",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": true,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
+  },
+  {
+   "name": "case: 1.0 equals 1 in enum",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1.0,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    }
+   }
   }
  ]
 }
