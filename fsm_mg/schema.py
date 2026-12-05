@@ -42,6 +42,9 @@ RETIRED = {
         lambda v: {"k16_mode": "simple" if v else "off"}),
 }
 
+# required fields without a default: the error carries the field's description as a hint
+REQUIRED_HINT = {"grid_available_during"}
+
 
 class SchemaError(ValueError):
     def __init__(self, errors: list[str]):
@@ -165,7 +168,9 @@ def _errors(inst, sch, root: dict, path: str) -> list[dict]:
     if isinstance(inst, dict):
         for k in sch.get("required", []):
             if k not in inst:
-                out.append(_err(path, f"missing required {k!r}", sch))
+                hint = (sch.get("properties", {}).get(k) or {}).get("description")
+                msg = f"missing required {k!r}" + (f"（{hint}）" if hint and k in REQUIRED_HINT else "")
+                out.append(_err(path, msg, sch))
         props = sch.get("properties", {})
         pats = sch.get("patternProperties", {})
         for k, v in inst.items():

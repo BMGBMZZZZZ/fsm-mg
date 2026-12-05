@@ -527,8 +527,8 @@
     },
     "grid_available_during": {
      "type": "boolean",
-     "title": "窗口内电网可用",
-     "default": true
+     "title": "窗口内电网可用（必填）",
+     "description": "true：主动离网、电网健康（可推迟/取消，t_end 即回并，不计 T_enter）；false：上级计划停电，t_h 强制离网，t_end + T_enter 回并"
     }
    },
    "patternProperties": {
@@ -539,7 +539,8 @@
    "additionalProperties": false,
    "required": [
     "kind",
-    "dur_h"
+    "dur_h",
+    "grid_available_during"
    ]
   },
   "spec_gen_unit_failure": {

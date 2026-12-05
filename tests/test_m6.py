@@ -146,7 +146,7 @@ def test_case24_cross_field_rules_pass_schema_but_fail_python():
     with pytest.raises(TemplateError, match="slack"):
         resolve_template(t)
     # events: two islandings overlap
-    ev = [{"kind": "unplanned_islanding", "t_h": 1, "dur_h": 4}, {"kind": "planned_islanding", "t_h": 3, "dur_h": 2}]
+    ev = [{"kind": "unplanned_islanding", "t_h": 1, "dur_h": 4}, {"kind": "planned_islanding", "t_h": 3, "dur_h": 2, "grid_available_during": True}]
     raw = _with("events", ev)
     assert errors(raw, "case") == []
     c = case_from_dict(raw)
@@ -259,3 +259,16 @@ def test_case27f_bom_and_integer_float(tmp_path):
     c = load_case(tmp_path / "case.json")
     assert c.gen.n_duty == 3 and isinstance(c.gen.n_duty, int)
     assert read_profiles(tmp_path / "p.csv") == read_profiles(src / "profiles.csv")
+
+
+# ------------------------------------------------------------------ 例 30 planned islanding: grid_available_during required (v0.11)
+def test_case30_planned_islanding_requires_grid_available_during():
+    from fsm_mg.events import EventError, parse_events
+    ev = {"kind": "planned_islanding", "t_h": 3, "dur_h": 2}
+    (e,) = errors(_with("events", [ev]), "case")
+    assert e.startswith("/events/0: missing required 'grid_available_during'") and "T_enter" in e
+    with pytest.raises(EventError, match="grid_available_during"):
+        parse_events([ev])                                   # Python path without schema check also refuses
+    for v in (True, False):
+        assert errors(_with("events", [{**ev, "grid_available_during": v}]), "case") == []
+        assert parse_events([{**ev, "grid_available_during": v}])[0].grid_available_during is v

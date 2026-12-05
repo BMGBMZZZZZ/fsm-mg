@@ -131,7 +131,8 @@ def _planned_case(import_max):
     return _case(horizon={"hours": 8}, bess={"p_mw": 1.2},
                  grid={"p_import_max_mw": import_max}, gen={"n_duty": 0},
                  template="grid_first__load_following",
-                 events=[{"kind": "planned_islanding", "t_h": 4.0, "dur_h": 3.0, "prep_h": 2.0}])
+                 events=[{"kind": "planned_islanding", "t_h": 4.0, "dur_h": 3.0, "prep_h": 2.0,
+                                 "grid_available_during": True}])
 
 
 def test_case7a_planned_islanding_deferred_then_m02_at_soc_isl():
@@ -218,7 +219,8 @@ def test_case9b_m11_disabled_holds_reserve_then_m05():
     res = run(_bs_case(disabled_rules=["M11", "M07"]), _flat(3))
     rules = [x["rule"] for x in res.transitions]
     assert rules[:2] == ["M01", "M05"]
-    assert res.transitions[1]["t_h"] == pytest.approx(1.0)
+    # v0.11: M05 at the instant the shortfall starts (reserve held at SOC_bs from 0.19 h), not at the hour end
+    assert res.transitions[1]["t_h"] == pytest.approx(0.05 * 4 * ETA / 1.0)
     assert any("BLACKSTART_RESERVE_HELD" in s["codes"] for s in res.snapshots)
     assert res.summary()["eens_mwh"] == pytest.approx(2.0 + 300 / 3600 - 0.19)
 

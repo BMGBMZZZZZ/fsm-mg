@@ -47,15 +47,20 @@ def _at(reg, t):
 def test_case15_storage_first_violates_backward_band():
     c = _case("storage_first__load_following")
     res = run(c, _prof(0.8, 0.2))
-    assert [x["rule"] for x in res.transitions] == ["M01", "M05", "M06"]   # island collapses at 2 h
+    # v0.11: M05 at the instant the BESS reaches SOC_min (1.52 h), not at the end of the hour
+    t_m05 = 1.0 + (2.0 - 1.0 / ETA - 0.4) * ETA / 1.0          # E(1) = 2 - 1/0.95 = 0.947368 MWh -> 1.52 h
+    assert [(x["rule"], round(x["t_h"], 6)) for x in res.transitions] == \
+        [("M01", 1.0), ("M05", round(t_m05, 6)), ("M06", round(3.0 + TE, 6))]
     reg = check_run(c, res.rows)
-    # island hour [1, 2) on A's trajectory forces >= 0.8 MW discharge: E(1) >= 0.4 + 0.8 / 0.95
-    e1_lo = 0.4 + 0.8 / ETA                                   # 1.242105 MWh
-    assert _at(reg, 1.0)["soc_total_lo"] == pytest.approx(e1_lo / 4)          # 0.310526
-    assert _at(reg, 0.0)["p_bess_max"] == pytest.approx((2.0 - e1_lo) * ETA)  # 0.72 MW
-    bad = {(round(v["t_h"], 6), v["element"]) for v in reg.violations}
-    assert (0.0, "p_bess") in bad and (1.0, "soc_total") in bad
-    assert (1.52, "p_bess") in bad                            # BESS at floor while critical load unserved
+    # B along A's modes has no obligation in D: the break itself is flagged at the M05 instant
+    assert [(round(v["t_h"], 6), v["element"], v.get("rule")) for v in reg.violations] == \
+        [(round(t_m05, 6), "obligation_break", "M05")]
+    # the event-window requirement (§9.3) states what was missing at the islanding instant
+    (ev,) = res.summary()["event_soc"]
+    soc_req = (0.4 + 0.8 * (2.0 + TE) / ETA) / 4.0             # 0.538596: critical only, 2.0833 h
+    assert ev["status"] == "OK" and ev["soc_req"] == pytest.approx(soc_req)
+    assert ev["soc_start"] == pytest.approx((2.0 - 1.0 / ETA) / 4.0)          # 0.236842
+    assert ev["margin"] == pytest.approx((2.0 - 1.0 / ETA) / 4.0 - soc_req)   # -0.301754
 
 
 # 例 16: reserve_first keeps SOC_isl -> A inside B, and B gives the margin
@@ -69,10 +74,15 @@ def test_case16_reserve_first_inside_band():
     assert _at(reg, 1.0)["soc_total_lo"] == pytest.approx(e1_lo / 4)          # 0.374123
     assert _at(reg, 0.0)["p_bess_max"] == pytest.approx((2.0 - e1_lo) * ETA)  # 0.478333 MW
     assert _at(reg, 0.0)["p_bess_min"] == pytest.approx(-1.0)                 # free to charge from grid
+    (ev,) = res.event_soc                                      # §9.3 gives the same number at the island start
+    assert ev["soc_req"] == pytest.approx(e1_lo / 4) and ev["soc_start"] == pytest.approx(0.5)
 
 
 def _a_is_valid(res):
-    """No physical obligation broken by A itself: no critical shortfall in I, none beyond the ramp in B."""
+    """No physical obligation broken by A itself: no critical shortfall in I, none beyond the ramp in B,
+    no drop to D by M03 / M05 / M09 (v0.11: these are committed at the failing instant)."""
+    if any(x["rule"] in ("M03", "M05", "M09") for x in res.transitions):
+        return False
     for r in res.rows:
         if r["mode"] == "I" and r["p_unserved_imp"] > 1e-9:
             return False

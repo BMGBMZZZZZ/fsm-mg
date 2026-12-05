@@ -44,7 +44,8 @@
       "kind": "planned_islanding",
       "t_h": 10,
       "dur_h": 2,
-      "prep_h": 3
+      "prep_h": 3,
+      "grid_available_during": true
      }
     ]
    }
@@ -925,6 +926,72 @@
     "scenarios": [
      "P90wind"
     ]
+   }
+  },
+  {
+   "name": "bad planned_islanding without grid_available_during (v0.11 required)",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "events": [
+     {
+      "kind": "planned_islanding",
+      "t_h": 10,
+      "dur_h": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "planned_islanding grid_available_during=false",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "bess": {
+     "p_mw": 1,
+     "e_mwh": 4
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "events": [
+     {
+      "kind": "planned_islanding",
+      "t_h": 10,
+      "dur_h": 2,
+      "grid_available_during": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "bad batch planned islanding without grid_available_during",
+   "schema": "batch",
+   "valid": false,
+   "data": {
+    "case": "case.json",
+    "events": {
+     "mode": "sweep",
+     "islanding": {
+      "kind": "planned_islanding",
+      "dur_h": 4
+     }
+    }
    }
   }
  ]

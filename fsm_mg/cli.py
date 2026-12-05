@@ -66,7 +66,9 @@ def main(argv=None) -> int:
     s = res.summary()
     print(json.dumps({"out": str(out), "eens_mwh": s["eens_mwh"], "island_hours": s["island_hours"],
                       "max_balance_error_mw": s["max_balance_error_mw"],
-                      "feasibility_violations": len(reg.violations)}, ensure_ascii=False))
+                      "feasibility_violations": len(reg.violations),
+                      "event_soc": [{k: x[k] for k in ("kind", "t_h", "soc_req", "soc_start", "margin", "status")}
+                                    for x in s["event_soc"]]}, ensure_ascii=False))
     return 0
 
 

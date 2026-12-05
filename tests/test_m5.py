@@ -96,7 +96,7 @@ def test_case20_window_splice_equals_full_run(tid):
     rnd = random.Random(tid)
     plans = [({"kind": "unplanned_islanding", "dur_h": 10},
               {"kind": "gen_unit_failure", "units": 1, "offset_h": 2, "dur_h": 3}),
-             ({"kind": "planned_islanding", "dur_h": 6, "prep_h": 5}, None),
+             ({"kind": "planned_islanding", "dur_h": 6, "prep_h": 5, "grid_available_during": True}, None),
              ({"kind": "unplanned_islanding", "dur_h": 30}, {"kind": "bess_derate", "fraction": 0.3, "dur_h": 5})]
     for isl, dev in plans:
         t = float(rnd.randrange(10, 600))
@@ -107,6 +107,10 @@ def test_case20_window_splice_equals_full_run(tid):
         a, b = _metrics(sp), _metrics(full.rows)
         assert max(abs(a[k] - b[k]) for k in a) < 1e-9
         assert sp[-1]["soc_end"] == pytest.approx(full.rows[-1]["soc_end"], abs=1e-9)
+        # v0.11 §9.3: the window run gives the same event-window requirement and start SOC as the full run
+        (x,), (y,) = w.event_soc, full.event_soc
+        assert (x["t_h"], x["status"]) == (y["t_h"], y["status"])
+        assert abs(x["soc_req"] - y["soc_req"]) < 1e-9 and abs(x["soc_start"] - y["soc_start"]) < 1e-9
 
 
 # ------------------------------------------------------------------ 例 21 sweep, envelope, sections, cap
@@ -127,6 +131,11 @@ def test_case21a_coarse_then_fine_sweep_matches_brute_force(tmp_path):
             "events": {"mode": "sweep", "islanding": isl, "sweep": {"coarse_step_h": 24, "fine_step_h": 1,
                                                                     "refine_top": 2}}}
     res = run_batch(spec, tmp_path)
+    ev = [c for c in res.combos if c["plan"] != "base"]
+    assert ev and all(c["soc_margin"] == pytest.approx(c["soc_start"] - c["soc_req"]) for c in ev)
+    assert all(c["soc_req"] is None for c in res.combos if c["plan"] == "base")
+    d = res.distributions()["soc_margin"]
+    assert d["n"] == len(ev) and d["min"] <= d["p10"] <= d["p50"] <= d["max"]
     brute = run_batch({**spec, "events": {**spec["events"], "sweep": {"coarse_step_h": 1, "refine_top": 0}}},
                       tmp_path)
     worst = max(x["eens_mwh"] for x in res.combos)

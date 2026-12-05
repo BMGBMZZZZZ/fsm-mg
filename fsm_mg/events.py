@@ -53,6 +53,10 @@ def parse_events(raw: list[dict]) -> list[Event]:
             raise EventError(f"event[{i}]: {exc}") from None
         if kind == "bess_derate" and not (0 < ev.fraction < 1):
             raise EventError(f"event[{i}]: bess_derate.fraction must be in (0, 1)")
+        if kind == "planned_islanding" and "grid_available_during" not in r:
+            raise EventError(f"event[{i}]: planned_islanding requires 'grid_available_during' "
+                             "(true: grid healthy, deferrable, return at t_end; "
+                             "false: planned upstream outage, forced at t_h, return at t_end + T_enter)")
         if kind == "planned_islanding" and ev.prep_h < 0:
             raise EventError(f"event[{i}]: prep_h must be >= 0")
         out.append(ev)

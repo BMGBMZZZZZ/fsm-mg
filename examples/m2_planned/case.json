@@ -56,7 +56,8 @@
    "kind": "planned_islanding",
    "t_h": 20.0,
    "dur_h": 6.0,
-   "prep_h": 6.0
+   "prep_h": 6.0,
+   "grid_available_during": true
   },
   {
    "kind": "gen_unit_failure",

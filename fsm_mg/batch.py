@@ -99,6 +99,7 @@ class Window:
     t0: float
     t_conv: float
     runs: int = 1
+    event_soc: list[dict] = field(default_factory=list)   # §9.3, absolute times
 
 
 def _soc_at_boundaries(case: Case, base_rows: list[dict]) -> dict[float, float]:
@@ -127,15 +128,17 @@ def run_window(case: Case, profiles: list[dict], tpl: Template, events: list[dic
         res = run(cw, profiles[i0:i0 + n], tpl)
         runs += 1
         rows = [{**r, "t_h": r["t_h"] + t0} for r in res.rows]
+        ev_soc = [{**x, "t_h": x["t_h"] + t0, "t_back_h": x["t_back_h"] + t0,
+                   "short_at_h": None if x["short_at_h"] is None else x["short_at_h"] + t0} for x in res.event_soc]
         for k, r in enumerate(rows):
             t_end = r["t_h"] + r["dt_h"]
             if t_end < last_end - 1e-9 or abs(t_end / dt - round(t_end / dt)) > 1e-9:
                 continue
             if r["mode"] == "G" and not r["events"] and r["gen_state"] == "OFF" \
                     and abs(r["soc_end"] - soc_at.get(round(t_end, 9), math.nan)) < 1e-9:
-                return Window(rows[:k + 1], t0, round(t_end, 9), runs)
+                return Window(rows[:k + 1], t0, round(t_end, 9), runs, ev_soc)
         if t0 + n * dt >= horizon - 1e-9:
-            return Window(rows, t0, horizon, runs)
+            return Window(rows, t0, horizon, runs, ev_soc)
         w *= 2
 
 
@@ -146,6 +149,20 @@ def splice(base_rows: list[dict], win: Window) -> list[dict]:
 
 
 # ------------------------------------------------------------------ one (scenario, template) pair
+EVENT_SOC_KEYS = ("soc_req", "soc_start", "soc_margin", "event_status")
+EVENT_SOC_NONE = {k: None for k in EVENT_SOC_KEYS}
+
+
+def _event_soc_cols(ev_soc: list[dict]) -> dict:
+    """§9.3 for the plan's (single) islanding event; the worst margin if a plan held several."""
+    if not ev_soc:
+        return dict(EVENT_SOC_NONE)
+    x = min(ev_soc, key=lambda r: r["margin"])
+    return {"soc_req": x["soc_req"], "soc_start": x["soc_start"], "soc_margin": x["margin"],
+            "event_status": x["status"]}
+
+
+
 def _templates(spec) -> list[Template]:
     if spec in (None, "*"):
         return [PRESETS[k] for k in sorted(PRESETS)]
@@ -172,7 +189,8 @@ def _run_pair(args) -> dict:
     secs = tag_sections(base_rows, f"{scen_name}|{tpl.id}|base")
     base_m = _metrics(base_rows)
     base_min_soc = min(r["soc_total_end"] for r in base_rows)
-    combos = [{"scenario": scen_name, "template": tpl.id, "plan": "base", **base_m, "min_soc": base_min_soc}]
+    combos = [{"scenario": scen_name, "template": tpl.id, "plan": "base", **base_m, "min_soc": base_min_soc,
+               **EVENT_SOC_NONE}]
     mode = ev_spec.get("mode", "none")
     win_runs, win_time = 0, 0.0
 
@@ -192,7 +210,7 @@ def _run_pair(args) -> dict:
         combo = f"{scen_name}|{tpl.id}|{label}"
         tag_sections(w.rows, combo, secs)
         c = {"scenario": scen_name, "template": tpl.id, "plan": label, **m, "min_soc": min_soc,
-             "window_h": [w.t0, w.t_conv]}
+             "window_h": [w.t0, w.t_conv], **_event_soc_cols(w.event_soc)}
         combos.append(c)
         return c
 
@@ -281,6 +299,15 @@ class BatchResult:
         for k in METRICS + ("min_soc",):
             v = sorted(c[k] for c in self.combos)
             out[k] = {"min": v[0], "p50": quantile(v, 0.5), "p90": quantile(v, 0.9), "max": v[-1]}
+        ev = [c for c in self.combos if c.get("soc_req") is not None]
+        if ev:   # event plans only; p10 of the margin is the low tail that matters
+            v = sorted(c["soc_margin"] for c in ev)
+            out["soc_margin"] = {"min": v[0], "p10": quantile(v, 0.1), "p50": quantile(v, 0.5), "max": v[-1],
+                                 "n": len(v), "n_negative": sum(x < 0 for x in v)}
+            st: dict[str, int] = {}
+            for c in ev:
+                st[c["event_status"]] = st.get(c["event_status"], 0) + 1
+            out["event_status"] = st
         return out
 
 
@@ -318,7 +345,7 @@ def write_batch(res: BatchResult, out_dir: str | Path) -> Path:
     import csv
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    keys = ["scenario", "template", "plan", *METRICS, "min_soc"]
+    keys = ["scenario", "template", "plan", *METRICS, "min_soc", *EVENT_SOC_KEYS]
     with open(out / "combos.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
         w.writeheader()

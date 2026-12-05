@@ -84,8 +84,11 @@ def template_def() -> dict:
 KIND_FIELDS = {
     "unplanned_islanding": ({}, []),
     "planned_islanding": ({"prep_h": num("预充窗口长度", "h", 4.0, minimum=0),
-                           "grid_available_during": {"type": "boolean", "title": "窗口内电网可用",
-                                                     "default": True}}, []),
+                           "grid_available_during": {
+                               "type": "boolean", "title": "窗口内电网可用（必填）",
+                               "description": "true：主动离网、电网健康（可推迟/取消，t_end 即回并，不计 T_enter）；"
+                                              "false：上级计划停电，t_h 强制离网，t_end + T_enter 回并"}},
+                          ["grid_available_during"]),
     "gen_unit_failure": ({"units": {"type": "integer", "minimum": 1, "title": "故障台数", "x-unit": "台",
                                     "default": 1}}, []),
     "bess_derate": ({"fraction": num("退出比例（P、E 同比）", "pu", exclusiveMinimum=0, exclusiveMaximum=1)},

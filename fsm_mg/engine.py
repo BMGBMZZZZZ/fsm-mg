@@ -17,6 +17,9 @@ v0.9: after a successful black start (M08) of an outage the reserve threshold (d
 and M11) is blackstart.soc_min instead of SOC_bs; gen units too small to take over the critical load
 keep running (partial takeover, GEN_PARTIAL_TAKEOVER) and while a unit is online a critical
 shortfall is recorded (GEN_PARTIAL_SUPPLY) without M05.
+v0.11: M05 is committed at the instant the critical shortfall starts (segment start), the I allocation
+is dropped and the same instant is evaluated again in D (M06 / M07 may follow at once). Each run also
+reports the event-window required SOC per islanding event (RunResult.event_soc, docs §9.3).
 """
 from __future__ import annotations
 
@@ -42,6 +45,7 @@ class RunResult:
     e_stored0_mwh: float = 0.0
     eta_ch: float = 1.0
     eta_dis: float = 1.0
+    event_soc: list[dict] = field(default_factory=list)   # event-window required SOC (v0.11, §9.3)
 
     def summary(self) -> dict:
         def e(key):
@@ -70,6 +74,7 @@ class RunResult:
             # stored-energy ledger: E_end - E_0 - (eta_ch*charge - discharge/eta_dis), must be ~0
             "bess_energy_residual_mwh": e_end - self.e_stored0_mwh - (self.eta_ch * ch - dis / self.eta_dis),
             "transitions": len(self.transitions),
+            "event_soc": self.event_soc,
         }
 
 
@@ -128,9 +133,10 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
     dyn: set[float] = set()
     t = 0.0
     si = 0
+    carry: list[str] = []             # L2 codes of a same-instant re-evaluation (M05, v0.11)
 
     while t < horizon - T_MIN:
-        codes: list[str] = []
+        codes, carry = carry, []
         n_hist = len(fsm.history)
         key = round(t, 9)
         step = min(int((t + EPS) // dt), n_steps - 1)
@@ -207,7 +213,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                     plan_state[i] = "cancelled"
                     handled.add(i)
                     codes.append("PLAN_ISLAND_CANCELLED")
-        # ---- black start: B exits (M10 > M09 > M08; M09 is committed at the end of a segment)
+        # ---- black start: B exits (M10 > M09 > M08; M09 is committed at the same instant, below)
         bsc = case.blackstart
         if fsm.mode == Mode.B and len(fsm.history) == n_hist:
             t_ret = _return_time(case, src, Mode.B, None)
@@ -402,12 +408,15 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         if "SHED_NON_CRITICAL" in a.flags and non_on:
             non_on, t_shed = False, t
         mode_seg = b.mode
-        # M05 only when no gen unit holds the island (v0.9: with units online the shortfall is recorded)
+        # M05 only when no gen unit holds the island (v0.9: with units online the shortfall is recorded).
+        # v0.11: committed at the instant the shortfall starts (segment start t, not t1), then the same
+        # instant is evaluated again in D so that M06 / M07 can follow at once; the I allocation is dropped.
         if "CRITICAL_UNSERVED" in a.flags and fsm.mode == Mode.I and "GEN_PARTIAL_SUPPLY" not in a.flags \
                 and fsm.can("M05"):
-            fsm.fire("M05", t1, "critical unserved after shedding")
-            t_dead = t1
-            post.append("M05@segment_end")
+            fsm.fire("M05", t, "critical unserved after shedding")
+            t_dead = t
+            carry = [c for c in codes + post if c not in ("SOC_LIMIT_CUT", "SOC_THRESHOLD_CUT")] + ["M05"]
+            continue
 
         all_codes = codes + post
         if key in event_instants or all_codes:
@@ -442,7 +451,22 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         t = t1
 
     res.transitions = fsm.history
+    res.event_soc = _event_soc(case, profiles[:n_steps], events, res)
     return res
+
+
+def _event_soc(case: Case, profiles: list[dict], events: list[Event], res: RunResult) -> list[dict]:
+    """Required SOC per islanding window (§9.3) next to the SOC A actually had at the event start."""
+    from .feasibility import event_soc_requirement
+    out = []
+    for r in event_soc_requirement(case, profiles, events):
+        e0 = res.e_stored0_mwh
+        for row in res.rows:
+            if row["t_h"] + row["dt_h"] <= r["t_h"] + EPS:
+                e0 = row["e_stored_mwh"]
+        soc_start = e0 / case.bess.e_mwh
+        out.append({**r, "soc_start": soc_start, "margin": soc_start - r["soc_req"]})
+    return out
 
 
 def _e_stored(case: Case, soc: float, f: float, pools: dict[int, float]) -> float:
