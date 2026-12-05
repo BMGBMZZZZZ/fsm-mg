@@ -21,7 +21,16 @@ from .io import read_profiles, write_outputs
 from .templates import PRESETS, resolve_template
 
 
+def _utf8_stdio() -> None:
+    # Reports carry Chinese text (ensure_ascii=False). On Windows a redirected stdout defaults to the ANSI
+    # code page (cp1252 on CI runners), which cannot encode it; always emit UTF-8.
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure") and (s.encoding or "").lower().replace("-", "") != "utf8":
+            s.reconfigure(encoding="utf-8")
+
+
 def main(argv=None) -> int:
+    _utf8_stdio()
     p = argparse.ArgumentParser(prog="fsm_mg")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run one case")

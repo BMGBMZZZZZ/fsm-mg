@@ -59,8 +59,8 @@ def test_31a_sample_group_passes(pkg):
             ["manifest.json", "elements.json", "states.json", "timeseries.csv", "events.csv",
              "snapshots.csv", "checks.json"])
     # one registry for the group
-    assert (out / YEAR / "elements.json").read_text() == (out / WIN / "elements.json").read_text()
-    assert (out / YEAR / "states.json").read_text() == (out / WIN / "states.json").read_text()
+    assert (out / YEAR / "elements.json").read_text(encoding="utf-8") == (out / WIN / "elements.json").read_text(encoding="utf-8")
+    assert (out / YEAR / "states.json").read_text(encoding="utf-8") == (out / WIN / "states.json").read_text(encoding="utf-8")
 
 
 def test_31b_manifest_and_recovery(pkg):
@@ -225,3 +225,16 @@ def test_cli_package_and_check(tmp_path):
     assert main(["run", str(ROOT / "examples" / "day2" / "case.json"), "--out", str(tmp_path / "r2"),
                  "--package", str(tmp_path / "pk")]) == 0
     assert (tmp_path / "pk" / "day2" / "checks.json").exists()
+
+
+def test_cli_stdout_utf8_under_ansi_codepage(tmp_path):
+    # Windows CI: a redirected stdout defaults to cp1252; the package report (Chinese text) must still print
+    import os
+    import subprocess
+    import sys
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252:strict"}
+    r = subprocess.run([sys.executable, "-m", "fsm_mg", "package", str(SPEC), "--out", str(tmp_path)],
+                       cwd=ROOT, env=env, capture_output=True, timeout=300)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    rep = json.loads(r.stdout.decode("utf-8"))
+    assert rep and all(x["passed"] for x in rep)

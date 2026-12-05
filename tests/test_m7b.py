@@ -102,7 +102,7 @@ def test_33c_classes_windows_and_probability(batch):
             ws = x["windows"]
             assert all(a["recovery_end_min"] <= b["start_min"] + 1e-6 for a, b in zip(ws, ws[1:]))
     # elements.json: one registry for the whole batch
-    reg = {(p / sid / "elements.json").read_text() for sid in _ids(res)}
+    reg = {(p / sid / "elements.json").read_text(encoding="utf-8") for sid in _ids(res)}
     assert len(reg) == 1
 
 
