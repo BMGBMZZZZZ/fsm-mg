@@ -92,24 +92,27 @@ def test_case26d_end_soc_low_and_m11_at_m08():
     assert not [x for x in off.rows if x["mode"] == "I" and x["t_h"] >= 3.0 - 1e-9]   # no idle step in I
 
 
-# 例 28: gen units too small for the critical load keep the island alive at the reserve (v0.9)
+# 例 28: gen units too small for the critical load keep the island alive (v0.9); while a unit is online
+# the storage may go down to blackstart.soc_min instead of holding SOC_bs (v0.13)
 def _gen_case(**over):
     return _case(gen={"p_unit_mw": 0.6, "n_duty": 1, "p_min_pu": 0.3, "t_start_h": 0.0}, **over)
 
 
 def test_case28a_partial_gen_takeover_instead_of_m11():
     res = run(_gen_case(), _prof(pv_from=99))
-    t_floor = 1.0 + 0.15 * E * ETA / 0.9                                # BESS 1.5 - 0.6 = 0.9 MW down to SOC_bs
-    assert t_floor == pytest.approx(1.633333, abs=1e-6)
+    # SOC0 = 0.3 <= start_soc: the unit starts at the islanding instant, so the floor is SOC_min = 0.1 at once
+    t_floor = 1.0 + (0.3 - 0.1) * E * ETA / 0.9                         # BESS 1.5 - 0.6 = 0.9 MW down to SOC_min
+    assert t_floor == pytest.approx(1.844444, abs=1e-6)
     assert _rules(res) == [("M01", 1.0), ("M04", round(5.0 + TE, 6))]   # no M11, no M05
     codes = [c for s in res.snapshots for c in s["codes"]]
     assert "GEN_PARTIAL_TAKEOVER" in codes
+    assert min(r["soc_end"] for r in res.rows) == pytest.approx(0.1)
     held = [r for r in res.rows if r["t_h"] >= t_floor - 1e-9 and r["mode"] == "I"]
     assert all(r["p_gen"] == pytest.approx(0.6) and r["p_bess"] == pytest.approx(0.0) for r in held)
     assert all(r["p_unserved_imp"] == pytest.approx(0.4) and "GEN_PARTIAL_SUPPLY" in r["flags"] for r in held)
-    assert res.summary()["eens_mwh"] == pytest.approx(0.4 * (5.0 + TE - t_floor))          # 1.38
-    v08 = 1.0 * (5.0 + TE - t_floor)                                    # v0.8: M11 -> D until M06: 3.45
-    assert v08 - res.summary()["eens_mwh"] == pytest.approx(2.07)
+    assert res.summary()["eens_mwh"] == pytest.approx(0.4 * (5.0 + TE - t_floor))          # 1.295556
+    v012 = 0.4 * (5.0 + TE - (1.0 + 0.15 * E * ETA / 0.9))              # v0.9-v0.12: held at SOC_bs from 1.6333 h
+    assert v012 - res.summary()["eens_mwh"] == pytest.approx(0.4 * (0.15 - 0.1) * E * ETA / 0.9)   # 0.084444
     from fsm_mg.feasibility import check_run
     assert check_run(_gen_case(), res.rows).violations == []
 
@@ -118,6 +121,24 @@ def test_case28b_last_unit_fails_then_m11():
     ev = [{"kind": "unplanned_islanding", "t_h": 1.0, "dur_h": 4.0},
           {"kind": "gen_unit_failure", "t_h": 3.0, "dur_h": 1.0, "units": 1}]
     res = run(_gen_case(events=ev), _prof(pv_from=99))
-    t_floor = 1.0 + 0.15 * E * ETA / 0.9
+    t_floor = 1.0 + (0.3 - 0.1) * E * ETA / 0.9
+    # unit gone at 3 h: reserve back to SOC_bs, SOC 0.1 <= 0.15 and no unit -> M11; nothing left for B
     assert _rules(res) == [("M01", 1.0), ("M11", 3.0), ("M06", round(5.0 + TE, 6))]
-    assert res.summary()["eens_mwh"] == pytest.approx(0.4 * (3.0 - t_floor) + 1.0 * (5.0 + TE - 3.0))  # 2.63
+    assert any("BLACKSTART_WAITING:BLACKSTART_RESERVE_INSUFFICIENT" in s["codes"] for s in res.snapshots)
+    assert res.summary()["eens_mwh"] == pytest.approx(0.4 * (3.0 - t_floor) + 1.0 * (5.0 + TE - 3.0))  # 2.545556
+
+
+def test_case28c_cost_reserve_spent_while_unit_online():
+    """The price of v0.13: with SOC_bs = 0.25 the held reserve (v0.12) would have carried a black start
+    after the last unit trips; spent while the unit was online, it is not there any more."""
+    ev = [{"kind": "unplanned_islanding", "t_h": 1.0, "dur_h": 4.0},
+          {"kind": "gen_unit_failure", "t_h": 3.0, "dur_h": 2.0, "units": 1}]
+    res = run(_gen_case(events=ev, bess={"soc_bs": 0.25}, blackstart={"k16_mode": "off"}), _prof(pv_from=99))
+    t_floor = 1.0 + (0.3 - 0.1) * E * ETA / 0.9
+    assert _rules(res) == [("M01", 1.0), ("M11", 3.0), ("M06", round(5.0 + TE, 6))]
+    eens = 0.4 * (3.0 - t_floor) + 1.0 * (5.0 + TE - 3.0)               # 2.545556
+    assert res.summary()["eens_mwh"] == pytest.approx(eens)
+    # v0.12 (hand): held at 0.25 from 1.211111 h; M11 3 h; M07 at the next segment start 4 h; B [4, 5) -> 0.5;
+    # unit back at 5 h, M08 5 h, M04 5.0833 h fully supplied: 0.4 x 1.788889 + 1.0 + 0.5 = 2.215556
+    v012 = 0.4 * (3.0 - (1.0 + (0.3 - 0.25) * E * ETA / 0.9)) + 1.0 + 0.5
+    assert eens - v012 == pytest.approx(0.33, abs=1e-6)

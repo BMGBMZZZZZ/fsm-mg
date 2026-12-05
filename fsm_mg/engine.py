@@ -269,8 +269,9 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             if wait is not None and wait != bs.wait:
                 codes.append("BLACKSTART_WAITING:" + wait)
             bs.wait = wait
-        # reserve threshold: SOC_bs; after a successful black start of this outage blackstart.soc_min (v0.9)
-        rsv = case.bs_soc_min if bs.restored else bc.soc_bs
+        # reserve threshold: SOC_bs; blackstart.soc_min after a successful black start of this outage (v0.9)
+        # or while a gen unit holds the island (v0.13)
+        rsv = _reserve(case, bs, fsm.mode, gen, n_avail)
         # M11 may follow M08 at the same instant (B ended at / below the reserve); v0.7 fix
         if fsm.mode == Mode.I and case.blackstart.enabled and soc <= rsv + 1e-9 \
                 and (len(fsm.history) == n_hist or fsm.history[-1]["rule"] == "M08"):
@@ -355,28 +356,38 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         dyn = {x for x in dyn if x > t + T_MIN}
 
         # ---- L1: allocate, then cut at SOC-limit hits and guard-threshold crossings
-        rsv = case.bs_soc_min if bs.restored else bc.soc_bs
-        lk = (id(tpl_now), fsm.mode, rsv)
-        if lk not in lim_cache:
-            lim_cache[lk] = template_limits(case, tpl_now, fsm.mode, rsv)
-        b.lim = lim_cache[lk]
+        def set_limits() -> float:
+            r = _reserve(case, bs, fsm.mode, gen, n_avail)
+            lk = (id(tpl_now), fsm.mode, r)
+            if lk not in lim_cache:
+                lim_cache[lk] = template_limits(case, tpl_now, fsm.mode, r)
+            b.lim = lim_cache[lk]
+            return r
 
         def alloc(dt_seg: float) -> Allocation:
             seg = Segment(prof["pv_mw"], prof["wt_mw"], prof["load_imp_mw"], prof["load_non_mw"], dt_seg)
             return allocate_segment(case, tpl_now, b, seg, soc)
 
+        def alloc_cut(t_end: float) -> tuple[float, Allocation, bool]:
+            a_ = alloc(t_end - t)
+            if a_.bess_energy_limited or a_.tau_limit_h <= (t_end - t) + EPS:
+                # energy-limited over the whole segment: run at the power-limited set-point until the limit
+                tau = alloc(PROBE_H).tau_limit_h
+                if T_MIN < tau < (t_end - t) - T_MIN:
+                    return t + tau, alloc(tau), True
+            return t_end, a_, False
+
+        rsv = set_limits()
         t1_seg = t1
-        a = alloc(t1 - t)
-        if a.bess_energy_limited or a.tau_limit_h <= (t1 - t) + EPS:
-            # energy-limited over the whole segment: run at the power-limited set-point until the limit
-            tau = alloc(PROBE_H).tau_limit_h
-            if T_MIN < tau < (t1 - t) - T_MIN:
-                t1 = t + tau
-                a = alloc(t1 - t)
-                codes.append("SOC_LIMIT_CUT")
+        t1, a, cut = alloc_cut(t1_seg)
         if fsm.mode == Mode.I and gen.state == "OFF" and a.p_gen > EPS:
             gen.state, gen.t_on = "ON", t           # on-demand emergency start (t_start = 0)
             codes.append("GEN_START_DEFICIT")
+            if set_limits() != rsv:                 # v0.13: unit online -> reserve lowered at the same instant
+                rsv = _reserve(case, bs, fsm.mode, gen, n_avail)
+                t1, a, cut = alloc_cut(t1_seg)
+        if cut:
+            codes.append("SOC_LIMIT_CUT")
         tx = _threshold_crossing(case, tpl, fsm.mode, gen, non_on, t_shed, events, plan_state, idx,
                                  n_avail, soc, a.soc_end, t, t1)
         if tx is not None:
@@ -467,6 +478,16 @@ def _event_soc(case: Case, profiles: list[dict], events: list[Event], res: RunRe
         soc_start = e0 / case.bess.e_mwh
         out.append({**r, "soc_start": soc_start, "margin": soc_start - r["soc_req"]})
     return out
+
+
+def _reserve(case: Case, bs: _BsState, mode: Mode, gen: _GenState, n_units: int) -> float:
+    """Reserve threshold (discharge floor in G / I and the M11 threshold), used when black start is enabled:
+    SOC_bs normally; blackstart.soc_min after a successful black start of this outage (v0.9) or, in I,
+    while a gen unit is online (v0.13: the island cannot go dark while a unit holds it; if the units
+    trip later, M11 at SOC_bs applies again and the black start may find too little energy)."""
+    if bs.restored or (mode == Mode.I and gen.state == "ON" and n_units > 0):
+        return case.bs_soc_min
+    return case.bess.soc_bs
 
 
 def _e_stored(case: Case, soc: float, f: float, pools: dict[int, float]) -> float:
