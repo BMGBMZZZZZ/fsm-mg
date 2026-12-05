@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV113" initial="UNINITIALIZED">
+       name="TR4IslandModeV114" initial="UNINITIALIZED">
   <!--
+    V1.14（2026-12-05）相对 V1.13 的改动：转换结构与规则行不变。以下由回放引擎执行：
+    输油泵由不间断电源或应急段供电（用户确认），储油罐的 transferSupply 默认 independent，D、B 态照常输油；取 bus 时与 V1.13 相同。
+    输油泵流量按理想条件处理（用户确认）。settingGroups.autoSwitch 为真时保护定值区随运行方式自动切换并逐次记录，不再记不一致。
+
     V1.13（2026-12-05）相对 V1.12 的改动：转换结构与规则行不变。以下由回放引擎执行，未配置时结果不变：
     燃料改为储油罐与日用油箱两级，母线带电且储油罐有油时日用油箱保持在设定油位，否则机组只消耗日用油箱；
     保护定值区可按在线源组合（IE、IEG、IG 等）给出，F09 之后随之核对；essTakeover.reserveRatio 的默认值由 0 改为 0.2（用户确认）。

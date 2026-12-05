@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.13
+# 单岛状态机模型 V1.14
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -92,7 +92,13 @@
 - **定值区按在线源组合。** `settingGroups.required` 的键可为 G0、GG、IE、IEG、IG，优先于按 G、I、B、D 给出的。F09 的留痕中列出接管后要求的定值区，切换收讫前的时段记为不一致。
 - **F09 的功率裕度。** `essTakeover.reserveRatio` 默认 0.2（用户确认），用到时列入 `parameterDefaults`。
 
-[岛级模型原文](../engine/model/TR4_V1_13.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.14（2026-12-05）。** 转换结构与规则行不变，三项均由用户确认。
+
+- **输油泵电源。** 储油罐的 `transferSupply` 默认 `independent`（不间断电源或应急段供电），D、B 态照常输油；取 `bus` 时输油泵由本岛母线供电，与 V1.13 相同。这是行为变化：配置了日用油箱而未写 `transferSupply` 的项目，失电期间日用油箱不再只出不进。
+- **输油泵流量。** 按理想条件处理，补油瞬时完成。
+- **自动切区。** `settingGroups.autoSwitch` 为真时，定值区随运行方式自动切换，逐次记入 `result.settingGroups.switches`，不再记不一致。未配置时仍按宿主回传核对。
+
+[岛级模型原文](../engine/model/TR4_V1_14.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -121,6 +127,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.14 可选参数 | `config.fuelTanks[].transferSupply`（`independent` 或 `bus`）；`config.settingGroups.autoSwitch`（布尔） | 输油泵电源；保护定值区自动切换。默认分别为 `independent` 与不自动切区 |
 | V1.13 可选参数 | `config.units[].fuel.dayTank`（`tankL`、`levelL`、`unusableL`、`holdL` 升，`lowHours` 小时）；`settingGroups.required` 的键可为 G0、GG、IE、IEG、IG | 日用油箱；按在线源组合给定值区。`essTakeover.reserveRatio` 默认 0.2 |
 | V1.12 可选参数 | 动作 `F09`（`id` 为储能）、`config.essTakeover`（`enabled`、`storageIds`、`reserveRatio`）、`config.fuelTanks`（`id`、`tankL`、`levelL`、`unusableL`、`lowHours`）与 `config.units[].fuel.tank` | 参考机组失去后的储能接管；共用储油罐。未配置 `essTakeover` 时引擎不派生 F09 |
 | V1.11 可选参数 | 动作 `F04`（`id` 为机组，配 `unitRanges`）、`config.units[].fuel`（`tankL`、`levelL`、`unusableL` 升，`curve` 为 `{mw, lph}` 数组，`lowHours` 小时）、事件帧 `fuel`（`addL` 或 `levelL`）、`config.blackstart.genset.fuelBasisMW`（MW）、`config.units[].lowLoad.maxMin`（分钟） | F04 直接接替、燃料核减与低负荷时限。未配置时不核燃料，低于 `minMW` 即停算 |

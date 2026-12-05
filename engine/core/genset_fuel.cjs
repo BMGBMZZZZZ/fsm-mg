@@ -42,7 +42,10 @@ function fuelSystem(config) {
   if (!Array.isArray(shared)) fail('config.fuelTanks 须为数组');
   for (const row of shared) {
     if (typeof row?.id !== 'string' || !row.id || tanks.has(row.id)) fail('储油罐编号无效或重复 ' + row?.id);
-    tanks.set(row.id, {id:row.id, shared:true, ...tankModel(row, '储油罐 ' + row.id), unitIds:[]});
+    // V1.14：输油泵电源。independent（默认）为不间断电源或应急段供电，各运行方式下均可输油；bus 为取自本岛母线，失电时停止。
+    const transferSupply = row.transferSupply ?? 'independent';
+    if (!['independent','bus'].includes(transferSupply)) fail('储油罐 ' + row.id + ' transferSupply 须为 independent 或 bus');
+    tanks.set(row.id, {id:row.id, shared:true, ...tankModel(row, '储油罐 ' + row.id), transferSupply, unitIds:[]});
   }
   for (const row of config.units ?? []) {
     const fuel = row.fuel;

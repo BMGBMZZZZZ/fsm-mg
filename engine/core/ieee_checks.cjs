@@ -183,7 +183,9 @@ function settingGroupPolicy(config) {
   check(modes.length && modes.every(mode => ['G','I','B','D','G0','GG','IE','IEG','IG'].includes(mode) &&
     typeof s.required[mode] === 'string' && s.required[mode].trim()), 'settingGroups.required 的运行方式或定值区无效');
   check(s.initial === undefined || typeof s.initial === 'string' && s.initial.trim(), 'settingGroups.initial 无效');
-  return {required:{...s.required}, initial:s.initial ?? null};
+  // V1.14：autoSwitch 为真时，保护装置随运行方式自动切区，回放按要求的定值区更新并记录每次切换。
+  check(s.autoSwitch === undefined || typeof s.autoSwitch === 'boolean', 'settingGroups.autoSwitch 须为布尔值');
+  return {required:{...s.required}, initial:s.initial ?? null, autoSwitch:s.autoSwitch === true};
 }
 
 // 相邻且关键字段相同的区间合并为一个时段。

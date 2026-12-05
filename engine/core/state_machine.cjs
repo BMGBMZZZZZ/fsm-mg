@@ -19,6 +19,7 @@
 // 多台机组可共用储油罐（config.fuelTanks）。
 // V1.13：燃料改为储油罐与日用油箱两级；保护定值区可按在线源组合（IE、IEG、IG 等）给出，F09 后随之核对；
 // essTakeover.reserveRatio 默认 0.2。
+// V1.14：输油泵电源可配置，默认独立电源（各运行方式下均可输油）；保护定值区可设为自动切区。
 // 详见 docs/engine-review.md 与 docs/ieee-alignment.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -293,7 +294,7 @@ function runScenario(input, options = {}) {
   const edoPolicy = ieee.edoPolicy(config, init.projectType);
   const settingPolicy = ieee.settingGroupPolicy(config);
   let reserveEpisodes = [], reserveUnknown = null, edoEpisodes = [], edoOutcomes = [], lastEdo = null;
-  let activeSettingGroup = settingPolicy?.initial ?? null, settingEpisodes = [];
+  let activeSettingGroup = settingPolicy?.initial ?? null, settingEpisodes = [], settingSwitches = [];
   let transitions = [], findings = [], steps = [], transferChecks = [];
   let supply = structuredClone(input.supply);
   let demand = { ...input.demandMW };
@@ -390,6 +391,7 @@ function runScenario(input, options = {}) {
       ...(reservePolicy ? {reserveEpisodes,reserveUnknown} : {}),
       ...(edoPolicy ? {edoEpisodes,edoOutcomes,lastEdo} : {}),
       ...(settingPolicy ? {activeSettingGroup,settingEpisodes} : {}),
+      ...(settingPolicy?.autoSwitch ? {settingSwitches} : {}),
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
       ...(efficiencyChanges.length ? {efficiencyChanges} : {}),
@@ -420,6 +422,7 @@ function runScenario(input, options = {}) {
     if (reservePolicy) ({reserveEpisodes,reserveUnknown} = s);
     if (edoPolicy) ({edoEpisodes,edoOutcomes,lastEdo} = s);
     if (settingPolicy) ({activeSettingGroup,settingEpisodes} = s);
+    if (settingPolicy?.autoSwitch) settingSwitches = s.settingSwitches;
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
@@ -537,6 +540,10 @@ function runScenario(input, options = {}) {
       const byF = settingPolicy.required[flows.sourceMode] !== undefined;
       const required = byF ? settingPolicy.required[flows.sourceMode] : settingPolicy.required[flows.mode];
       const scope = byF ? {mode:flows.mode,sourceMode:flows.sourceMode} : {mode:flows.mode};
+      if (required !== undefined && activeSettingGroup !== required && settingPolicy.autoSwitch) {
+        settingSwitches.push({timeMin:interval.startMin,...scope,from:activeSettingGroup,to:required});
+        activeSettingGroup = required;
+      }
       if (required !== undefined && activeSettingGroup !== required) {
         const created = ieee.extendEpisode(settingEpisodes, interval,
           (byF ? flows.sourceMode : flows.mode) + '|' + required + '|' + activeSettingGroup,
@@ -902,11 +909,13 @@ function runScenario(input, options = {}) {
     if (['ONLINE','UNLOADING'].includes(unit.phase) && !unit.needsOnlineFeedback) return {mw:layers.online(id) ? unitMW?.[id] ?? 0 : 0};
     return null;
   }
-  // V1.13：储油罐向日用油箱输油的条件：母线带电（G 或 I，输油泵有电）且储油罐有可用油量。
+  // V1.13：储油罐向日用油箱输油的条件：输油泵有电且储油罐有可用油量。V1.14：输油泵为独立电源（默认）时各运行方式下均有电，
+  // 取自本岛母线时只在 G、I 下有电。
   // 条件成立时日用油箱保持在 holdL，机组耗油等效为从储油罐取用；不成立时机组只消耗日用油箱。
   const tankUsable = id => fuelState.tanks[id].levelL - fuelTanks.get(id).unusableL;
   const dayUsable = id => fuelState.dayTanks[id].levelL - fuelModels.get(id).dayTank.unusableL;
-  const transferActive = tankId => ['G','I'].includes(layers.mode) && tankUsable(tankId) > fuelSnap;
+  const transferActive = tankId => (fuelTanks.get(tankId).transferSupply === 'independent' || ['G','I'].includes(layers.mode)) &&
+    tankUsable(tankId) > fuelSnap;
   const drawsFromTank = id => !fuelModels.get(id).dayTank || transferActive(fuelModels.get(id).tankId);
   // 某油箱上正在耗油的机组；lph 为其中直接取自该油箱的合计油耗（L/h）。
   function tankBurn(tank, unitMW) {
@@ -1250,7 +1259,7 @@ function runScenario(input, options = {}) {
       renewableAvailableMW = frame.renewableAvailableMW;
     }
     if (frame?.pvAvailability !== undefined) pvAvailability = frame.pvAvailability;
-    if (frame?.fuel !== undefined) applyRefuel(frame.fuel);
+    if (frame?.fuel !== undefined) { applyRefuel(frame.fuel); if (hasDayTanks) transferFuel(); }
     const f = frame?.facts ?? {};
     const before = summary();
     const hadNetwork = network != null;
@@ -1725,7 +1734,8 @@ function runScenario(input, options = {}) {
         const requiredGroup = settingPolicy ? settingPolicy.required[layers.F] ?? settingPolicy.required.I : undefined;
         finding('REFERENCE_GENSET_LOST_STORAGE_TAKEOVER',{reference:{kind:'genset',id:lostId},...essPlan.detail,F:layers.F,
           ...(requiredGroup !== undefined ? {requiredSettingGroup:requiredGroup,activeSettingGroup,
-            settingGroupSwitchRequired:activeSettingGroup !== requiredGroup} : {})});
+            settingGroupSwitchRequired:activeSettingGroup !== requiredGroup,
+            ...(settingPolicy.autoSwitch ? {autoSwitch:true} : {})} : {})});
       }
     }
     // 孤网参考源跳闸或退出后，若本帧既无 F03/F05/F09 接管也无 M05 失电事实，稳态断面无法成立。
@@ -1919,6 +1929,7 @@ function runScenario(input, options = {}) {
         [statusName,edoEpisodes.filter(e=>e.status === statusName).reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0)]))}}} : {}),
     ...(settingPolicy ? {settingGroups:{status:settingEpisodes.length ? 'mismatch' : 'consistent',required:settingPolicy.required,
       active:activeSettingGroup,episodes:ieee.withoutKey(settingEpisodes),
+      ...(settingPolicy.autoSwitch ? {autoSwitch:true,switches:settingSwitches} : {}),
       totals:{mismatchHours:settingEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0)}}} : {}),
     ...(fuelModels.size ? {fuel:{
       tanks:Object.fromEntries([...fuelTanks].map(([id,t]) => {

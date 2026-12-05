@@ -84,23 +84,55 @@ test('without a capable storage the reference genset running dry leaves the outc
   assert.deepEqual(result.stop.detail.onlineGensets, ['DG2']);
 });
 
-test('on a dead bus the transfer pump is off: black start needs fuel in the day tank itself', () => {
-  // DG1 alone: 0.5 MW (140 L/h). Storage tank dry at 116/140 h = 49.71 min, day tank 30 min later, then M05.
+// Same single-genset blackout, with the pump either on the island bus or on an independent supply.
+function singleGensetBlackout(transferSupply) {
   const input = example('day-tank-endurance.json');
   delete input.config.essTakeover;
   delete input.config.settingGroups;
   input.config.units.pop();
   delete input.unitRanges.DG2;
+  if (transferSupply) input.config.fuelTanks[0].transferSupply = transferSupply;
   input.demandMW = { CRIT: 0.4, S1: 0 };
   input.supply = { balanceBy: 'DG1', storageMW: { ESS1: -0.1 } };
   input.endMin = 100;
-  const dry = 116 / 140 * 60 + 30;
   input.events = [
     { id: 'reset', timeMin: 84, actions: [{ rule: 'U09', id: 'DG1', token: 'u09', actual: true, approved: true, manualReset: true }] },
     { id: 'permit', timeMin: 85, recovery: { k11Genset: true }, supply: { balanceBy: 'ESS1' } },
     { id: 'refuel-storage', timeMin: 88, fuel: { TANK1: { addL: 500 } } },
-    { id: 'refuel-day-tank', timeMin: 90, fuel: { DG1: { addL: 20 } } },
   ];
+  return input;
+}
+
+test('V1.14: with an independent pump supply (default) refuelling the storage tank is enough for black start', () => {
+  const result = replay(singleGensetBlackout());
+  assert.equal(result.status, 'completed');
+  // The day tank is topped up in D as soon as the storage tank is refilled at 88 min.
+  assert.deepEqual(rules(result).filter(row => row[0] === 'M07'), [['M07', 88]]);
+  assert.deepEqual(result.fuel.events.filter(row => row.kind === 'transfer').map(row => [row.timeMin, row.litres]), [[88, 70]]);
+  const bad = singleGensetBlackout('battery');
+  assert.throws(() => runScenario(bad), { code: 'UNIT_FUEL_INVALID' });
+});
+
+test('V1.14: setting groups that switch automatically follow the source mode and list each switch', () => {
+  const input = example('day-tank-endurance.json');
+  input.config.settingGroups.autoSwitch = true;
+  input.events = input.events.filter(event => event.id !== 'daytank/setting-group');
+  const result = replay(input);
+  assert.equal(result.status, 'completed');
+  assert.ok(!result.findings.some(row => row.code === 'SETTING_GROUP_MISMATCH'));
+  assert.deepEqual(result.settingGroups.episodes, []);
+  assert.deepEqual(result.settingGroups.switches,
+    [{ timeMin: 60, mode: 'I', sourceMode: 'IEG', from: 'SG-GENSET', to: 'SG-ESS' }]);
+  assert.equal(result.settingGroups.active, 'SG-ESS');
+  const takeover = result.findings.find(row => row.code === 'REFERENCE_GENSET_LOST_STORAGE_TAKEOVER').detail;
+  assert.deepEqual([takeover.requiredSettingGroup, takeover.autoSwitch], ['SG-ESS', true]);
+});
+
+test('with the pump on the island bus a dead bus stops the transfer: black start needs fuel in the day tank itself', () => {
+  // DG1 alone: 0.5 MW (140 L/h). Storage tank dry at 116/140 h = 49.71 min, day tank 30 min later, then M05.
+  const input = singleGensetBlackout('bus');
+  const dry = 116 / 140 * 60 + 30;
+  input.events.push({ id: 'refuel-day-tank', timeMin: 90, fuel: { DG1: { addL: 20 } } });
   const result = replay(input);
   assert.equal(result.status, 'completed');
   assert.deepEqual(rules(result).filter(row => row[0] !== 'U09'), [['U10', round(dry)], ['M05', round(dry)], ['M07', 90]]);
