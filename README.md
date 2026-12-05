@@ -29,11 +29,29 @@ $r.transitions | Select-Object timeMin, rule, status
 
 命令行默认使用预编译表达式。添加 `--strict` 可使用严格执行器，按冻结语法树逐项解释。退出码 0 表示回放完成，2 表示事件未决并返回已核轨迹，1 表示输入、模型校验或读写出错。引用模块时可用 `const { runScenario } = require('./')`，调用 `runScenario(scenario, { strictScxml: true })` 可返回同一结果结构。
 
+## 自治闭环与全年电力电量平衡（V1.9）
+
+不写事件也能推演：给出源荷曲线、设备参数和 EMS 策略，由设备响应模型与规则型 EMS 在每个时刻向状态机下发反馈和调度指令，守卫照常裁决。每个区间做有功平衡，全程流式做自洽核验，并按小时、日、月汇总电量与指标。
+
+```powershell
+node bin/fsm-mg.cjs examples/auto-grid-tied-year.json --output year.result.json --hourly-csv year.csv
+```
+
+| 输入 | 工况 | 可核对的结果 |
+| --- | --- | --- |
+| [验算案例](examples/auto-verify-2h.json) | 纯离网 2 h，按 SOC 预测提前启机 | 第 18.9 分钟启机、第 24.9 分钟带载；柴发 1.585 MWh（手算过程见文档第 6 节） |
+| [并离网冬季压力工况](examples/auto-grid-tied-stress.json) | 4 天，长短两次停电，其间黑启动储能退出 | M01 → M04 → M03 → M07 → M08 → M04 |
+| [纯离网月度](examples/auto-off-grid-month.json) | 30 天，柴发欠配置，检修，黑启动首次失败 | 4 次受控停机均经黑启动恢复 |
+| [并网全年](examples/auto-grid-tied-year.json) | 8760 h，停电、计划离网、检修 | 约 5 s；核验通过；必保负荷缺供为 0 |
+
+退出码 0 表示完成且核验通过，2 表示未决，3 表示核验失败。输入格式、参数默认值、指标定义、核验项、假设与限制见[自治闭环说明](docs/autonomy.md)。
+
 ## 查模型与维护
 
 - [模型说明](docs/model.md)按 G/I/D/B 和 M/F/U/X/L 五层解释 39 条规则、16 个守卫及主要输入输出字段。
 - [SCXML 源模型](engine/model/TR4_V1_8.scxml)定义岛级转换，逐条提交条件和首期启用范围见[转换规则表](engine/model/transition_rules.json)。
 - [来源与版本](docs/provenance.md)列出 EL-grid 中的对应位置、历史实现与本仓库的关系、示例取材和复验办法。
+- [自治闭环说明](docs/autonomy.md)给出 V1.9 闭环推演的架构、输入输出、验算案例和适用范围。
 - [引擎修订记录](docs/engine-review.md)列出 2026-11 修复的 9 项问题、V1.3～V1.8 模型修订及其标准依据、复现条件和回归测试。
 
 ```powershell

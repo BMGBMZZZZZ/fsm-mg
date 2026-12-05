@@ -1,0 +1,205 @@
+{
+  "format": "fsm-mg/autonomous@1",
+  "description": "合成全年算例：并离网矿区微电网，15 min 主步、逐时合成源荷（种子 7，2027 年）。含两次公网停电（8 h、36 h）、一次计划离网、柴发检修与光伏检修窗口。用于检验自治闭环在 8760 h 上的电力电量平衡与自洽核验。",
+  "scenario": {
+    "islandId": "MG-AUTO-YEAR",
+    "stepMin": 15,
+    "endMin": 525600,
+    "init": {
+      "projectType": "grid_tied",
+      "initialMode": "G",
+      "approved": true
+    },
+    "config": {
+      "reference": {
+        "kind": "grid",
+        "id": "PCC"
+      },
+      "pccSwitchId": "PCC",
+      "switches": [
+        {
+          "id": "PCC",
+          "closed": true
+        }
+      ],
+      "sources": [
+        {
+          "id": "ESS1",
+          "kind": "ess",
+          "online": true
+        },
+        {
+          "id": "PV1",
+          "kind": "pv",
+          "online": true
+        }
+      ],
+      "storage": [
+        {
+          "id": "ESS1",
+          "baseMWh": 8,
+          "energyMWh": 4.8,
+          "minMWh": 0.4,
+          "maxMWh": 7.6,
+          "chargeEfficiency": 0.95,
+          "dischargeEfficiency": 0.95,
+          "chargeMaxMW": 2,
+          "dischargeMaxMW": 2
+        }
+      ],
+      "soc": {
+        "ids": [
+          "ESS1"
+        ],
+        "bs": 0.15,
+        "shed": 0.25,
+        "start": 0.4,
+        "isl": 0.5,
+        "delta": 0.02
+      },
+      "blackstart": {
+        "storageId": "ESS1",
+        "budgetMWh": 0.6,
+        "pvStableMin": 15,
+        "requiredPvMW": 0.5,
+        "steps": [
+          {
+            "id": "BS-ESS-VOLTAGE",
+            "dynamic_required": true,
+            "hold_s": 30,
+            "timeout_s": 120
+          },
+          {
+            "id": "BS-AUX",
+            "dynamic_required": false,
+            "hold_s": 30,
+            "timeout_s": 120
+          },
+          {
+            "id": "BS-PICKUP",
+            "dynamic_required": true,
+            "hold_s": 60,
+            "timeout_s": 180
+          }
+        ]
+      },
+      "units": [
+        {
+          "id": "DG1",
+          "phase": "OFF",
+          "offSinceMs": -3600000,
+          "minOffMs": 1800000,
+          "minOnMs": 1800000,
+          "startMs": 120000,
+          "warmMs": 180000,
+          "coolMs": 300000
+        }
+      ],
+      "loads": [
+        {
+          "id": "CRIT",
+          "stage": "never",
+          "served": true
+        },
+        {
+          "id": "PROC",
+          "stage": 2,
+          "served": true
+        },
+        {
+          "id": "AUXL",
+          "stage": 1,
+          "served": true
+        }
+      ],
+      "pcc": {
+        "renewableInstalledMW": 3,
+        "contractedCapacityMVA": 10,
+        "maxImportRatio": 0.4,
+        "maxExportRatio": 0.2
+      },
+      "gridStableMin": 5
+    }
+  },
+  "profiles": {
+    "stepMin": 60,
+    "lossRatio": 0.02,
+    "synthetic": {
+      "seed": 7,
+      "startDate": "2027-01-01",
+      "latitudeDeg": 38,
+      "pv": {
+        "PV1": {
+          "acMW": 3
+        }
+      },
+      "loads": {
+        "CRIT": {
+          "peakMW": 0.8,
+          "shape": "flat",
+          "noise": 0.02
+        },
+        "PROC": {
+          "peakMW": 1.6,
+          "shape": "day",
+          "weekendRatio": 0.6,
+          "noise": 0.05
+        },
+        "AUXL": {
+          "peakMW": 0.6,
+          "shape": "office",
+          "noise": 0.05
+        }
+      }
+    }
+  },
+  "events": {
+    "gridOutages": [
+      {
+        "id": "G1",
+        "startMin": 44400,
+        "endMin": 44880
+      },
+      {
+        "id": "G2",
+        "startMin": 288600,
+        "endMin": 290760
+      }
+    ],
+    "plannedIslands": [
+      {
+        "id": "PI",
+        "startMin": 144600,
+        "endMin": 144960
+      }
+    ],
+    "outages": [
+      {
+        "id": "DGM",
+        "element": "DG1",
+        "startMin": 216000,
+        "endMin": 218880
+      },
+      {
+        "id": "PVM",
+        "element": "PV1",
+        "startMin": 360000,
+        "endMin": 361440
+      }
+    ]
+  },
+  "plant": {
+    "units": {
+      "DG1": {
+        "ratedMW": 1.5
+      }
+    }
+  },
+  "ems": {
+    "units": {
+      "DG1": {
+        "strategy": "LF"
+      }
+    }
+  }
+}

@@ -98,3 +98,8 @@
 本模型服务于离线事件回放和电力电量核账。实际设备发令、并列许可、保护整定及动态稳定校核由外部系统与工程专业完成。状态机使用其反馈和核验结果。
 
 [能量账本](../engine/core/ledger.cjs) · [潮流与短路断面索引](../engine/core/mode_index.cjs)
+
+## 闭环控制（引擎 V1.9）
+
+`runScenario(scenario, {controller})` 可接入外部控制器：`beforeFrame(view, authored)` 在每帧提交前给出设备事实与快速判定（P1/P2），`afterFrame(view)` 在帧后给出设备时序反馈与调度（P4～P6），`nextMin(now)` 给出下一唤醒时刻。控制器返回的动作仍逐条经守卫裁决，不能绕过规则表。控制器不与检查点、续算和规划游标同时使用。仓库自带的实现（源荷曲线、设备响应模型、规则型 EMS、自洽核验和日历平衡表）见[自治闭环说明](autonomy.md)。
+

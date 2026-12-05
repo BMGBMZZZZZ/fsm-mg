@@ -1,0 +1,30 @@
+{
+  "format": "fsm-mg/autonomous@1",
+  "description": "验算案例：纯离网 2 h，恒定负荷 1.0 MW、无光伏。EMS 按 SOC 预测提前启动柴发，柴发并机后跟踪负荷。各时刻与电量可手算核对，见 docs/autonomy.md 第 6 节。",
+  "scenario": {
+    "islandId": "MG-VERIFY",
+    "stepMin": 15,
+    "endMin": 120,
+    "init": {"projectType": "off_grid", "initialMode": "I", "approved": true},
+    "config": {
+      "reference": {"kind": "ess", "id": "ESS1"},
+      "switches": [],
+      "sources": [{"id": "ESS1", "kind": "ess", "online": true}, {"id": "PV1", "kind": "pv", "online": true}],
+      "storage": [{"id": "ESS1", "baseMWh": 2, "energyMWh": 1.2, "minMWh": 0.1, "maxMWh": 1.9,
+        "chargeEfficiency": 0.95, "dischargeEfficiency": 0.95, "chargeMaxMW": 1, "dischargeMaxMW": 1.5}],
+      "soc": {"ids": ["ESS1"], "bs": 0.15, "shed": 0.25, "start": 0.4, "delta": 0.02},
+      "blackstart": {"storageId": "ESS1", "budgetMWh": 0.15, "pvStableMin": 15, "minChargeMW": 0.2,
+        "steps": [{"id": "BS-1", "dynamic_required": false, "hold_s": 30, "timeout_s": 120}]},
+      "units": [{"id": "DG1", "phase": "OFF", "offSinceMs": -3600000, "minOffMs": 600000, "minOnMs": 1800000,
+        "startMs": 120000, "warmMs": 180000, "coolMs": 300000}],
+      "loads": [{"id": "CRIT", "stage": "never", "served": true}, {"id": "FLEX", "stage": 1, "served": true}]
+    }
+  },
+  "profiles": {
+    "stepMin": 60,
+    "demandMW": {"CRIT": 0.6, "FLEX": 0.4},
+    "renewableAvailableMW": {"PV1": 0}
+  },
+  "plant": {"units": {"DG1": {"ratedMW": 1.5, "minLoadRatio": 0.3, "syncMs": 60000, "unloadMs": 60000}}},
+  "ems": {"units": {"DG1": {"strategy": "LF"}}}
+}

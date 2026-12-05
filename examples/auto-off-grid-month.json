@@ -1,0 +1,175 @@
+{
+  "format": "fsm-mg/autonomous@1",
+  "description": "合成 30 天纯离网算例（2027-09-20 起）：柴发 0.8 MW 循环充电，第 6～9 天柴发检修。检修期间夜间储能降至 SOC_bs 受控停机（M11），次日光伏满足 K16 接续窗口后黑启动；每次停电的第 1 次黑启动在末步校核注入失败（M09），间隔 10 min 重试成功（M08）。",
+  "scenario": {
+    "islandId": "MG-AUTO-OFFGRID",
+    "stepMin": 15,
+    "endMin": 43200,
+    "init": {
+      "projectType": "off_grid",
+      "initialMode": "I",
+      "approved": true
+    },
+    "config": {
+      "reference": {
+        "kind": "ess",
+        "id": "ESS1"
+      },
+      "switches": [],
+      "sources": [
+        {
+          "id": "ESS1",
+          "kind": "ess",
+          "online": true
+        },
+        {
+          "id": "PV1",
+          "kind": "pv",
+          "online": true
+        }
+      ],
+      "storage": [
+        {
+          "id": "ESS1",
+          "baseMWh": 6,
+          "energyMWh": 3.6,
+          "minMWh": 0.3,
+          "maxMWh": 5.7,
+          "chargeEfficiency": 0.95,
+          "dischargeEfficiency": 0.95,
+          "chargeMaxMW": 2,
+          "dischargeMaxMW": 2
+        }
+      ],
+      "soc": {
+        "ids": [
+          "ESS1"
+        ],
+        "bs": 0.15,
+        "shed": 0.25,
+        "start": 0.4,
+        "delta": 0.02
+      },
+      "blackstart": {
+        "storageId": "ESS1",
+        "budgetMWh": 0.5,
+        "pvStableMin": 30,
+        "minChargeMW": 0.3,
+        "steps": [
+          {
+            "id": "BS-ESS-VOLTAGE",
+            "dynamic_required": true,
+            "hold_s": 30,
+            "timeout_s": 120
+          },
+          {
+            "id": "BS-PICKUP",
+            "dynamic_required": true,
+            "hold_s": 60,
+            "timeout_s": 180
+          }
+        ]
+      },
+      "units": [
+        {
+          "id": "DG1",
+          "phase": "OFF",
+          "offSinceMs": -3600000,
+          "minOffMs": 1800000,
+          "minOnMs": 3600000,
+          "startMs": 120000,
+          "warmMs": 180000,
+          "coolMs": 300000,
+          "maxAttempts": 3
+        }
+      ],
+      "loads": [
+        {
+          "id": "CRIT",
+          "stage": "never",
+          "served": true
+        },
+        {
+          "id": "PROC",
+          "stage": 2,
+          "served": true,
+          "restoreHoldMin": 60
+        },
+        {
+          "id": "AUXL",
+          "stage": 1,
+          "served": true
+        }
+      ]
+    }
+  },
+  "profiles": {
+    "stepMin": 60,
+    "lossRatio": 0.02,
+    "synthetic": {
+      "seed": 21,
+      "startDate": "2027-09-20",
+      "latitudeDeg": 42,
+      "clearness": {
+        "mean": 0.55,
+        "sd": 0.28,
+        "rho": 0.75
+      },
+      "pv": {
+        "PV1": {
+          "acMW": 4
+        }
+      },
+      "loads": {
+        "CRIT": {
+          "peakMW": 0.5,
+          "shape": "flat",
+          "noise": 0.02
+        },
+        "PROC": {
+          "peakMW": 1,
+          "shape": "day",
+          "weekendRatio": 0.6,
+          "noise": 0.05
+        },
+        "AUXL": {
+          "peakMW": 0.4,
+          "shape": "office",
+          "noise": 0.05
+        }
+      }
+    }
+  },
+  "events": {
+    "outages": [
+      {
+        "id": "DG-MAINT",
+        "element": "DG1",
+        "startMin": 8640,
+        "endMin": 12960
+      }
+    ]
+  },
+  "plant": {
+    "units": {
+      "DG1": {
+        "ratedMW": 0.8,
+        "startFailures": [
+          2
+        ]
+      }
+    },
+    "blackstart": {
+      "failAttempts": [
+        1
+      ]
+    }
+  },
+  "ems": {
+    "units": {
+      "DG1": {
+        "strategy": "CC"
+      }
+    }
+  }
+}

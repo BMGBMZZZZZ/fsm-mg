@@ -1,0 +1,197 @@
+{
+  "format": "fsm-mg/autonomous@1",
+  "description": "合成 4 天冬季算例：10(6)～35 kV 调度逐次许可（许可延时 10 min）、T_stab=5 min。30 h 长停电中柴发桥接与 F03/F05 参考交接；储能故障退出期间再次失网导致 M03 全岛失电，储能修复后黑启动（M07→M08），公网恢复后再并网。",
+  "scenario": {
+    "islandId": "MG-AUTO-STRESS",
+    "stepMin": 15,
+    "endMin": 5760,
+    "init": {
+      "projectType": "grid_tied",
+      "initialMode": "G",
+      "approved": true
+    },
+    "config": {
+      "reference": {
+        "kind": "grid",
+        "id": "PCC"
+      },
+      "pccSwitchId": "PCC",
+      "switches": [
+        {
+          "id": "PCC",
+          "closed": true
+        }
+      ],
+      "sources": [
+        {
+          "id": "ESS1",
+          "kind": "ess",
+          "online": true
+        },
+        {
+          "id": "PV1",
+          "kind": "pv",
+          "online": true
+        }
+      ],
+      "storage": [
+        {
+          "id": "ESS1",
+          "baseMWh": 8,
+          "energyMWh": 3,
+          "minMWh": 0.4,
+          "maxMWh": 7.6,
+          "chargeEfficiency": 0.95,
+          "dischargeEfficiency": 0.95,
+          "chargeMaxMW": 2,
+          "dischargeMaxMW": 2
+        }
+      ],
+      "soc": {
+        "ids": [
+          "ESS1"
+        ],
+        "bs": 0.15,
+        "shed": 0.25,
+        "start": 0.4,
+        "isl": 0.5,
+        "delta": 0.02
+      },
+      "blackstart": {
+        "storageId": "ESS1",
+        "budgetMWh": 0.6,
+        "pvStableMin": 15,
+        "requiredPvMW": 0.5,
+        "steps": [
+          {
+            "id": "BS-ESS-VOLTAGE",
+            "dynamic_required": true,
+            "hold_s": 30,
+            "timeout_s": 120
+          },
+          {
+            "id": "BS-AUX",
+            "dynamic_required": false,
+            "hold_s": 30,
+            "timeout_s": 120
+          },
+          {
+            "id": "BS-PICKUP",
+            "dynamic_required": true,
+            "hold_s": 60,
+            "timeout_s": 180
+          }
+        ]
+      },
+      "units": [
+        {
+          "id": "DG1",
+          "phase": "OFF",
+          "offSinceMs": -3600000,
+          "minOffMs": 1800000,
+          "minOnMs": 1800000,
+          "startMs": 120000,
+          "warmMs": 180000,
+          "coolMs": 300000
+        }
+      ],
+      "loads": [
+        {
+          "id": "CRIT",
+          "stage": "never",
+          "served": true
+        },
+        {
+          "id": "PROC",
+          "stage": 2,
+          "served": true
+        },
+        {
+          "id": "AUXL",
+          "stage": 1,
+          "served": true
+        }
+      ],
+      "pcc": {
+        "renewableInstalledMW": 3,
+        "contractedCapacityMVA": 10,
+        "maxImportRatio": 0.4,
+        "maxExportRatio": 0.2
+      },
+      "gridStableMin": 5,
+      "dispatchPermitRequired": true
+    }
+  },
+  "profiles": {
+    "stepMin": 60,
+    "lossRatio": 0.02,
+    "synthetic": {
+      "seed": 7,
+      "startDate": "2027-12-01",
+      "latitudeDeg": 38,
+      "pv": {
+        "PV1": {
+          "acMW": 3
+        }
+      },
+      "loads": {
+        "CRIT": {
+          "peakMW": 0.8,
+          "shape": "flat",
+          "noise": 0.02
+        },
+        "PROC": {
+          "peakMW": 1.6,
+          "shape": "day",
+          "weekendRatio": 0.6,
+          "noise": 0.05
+        },
+        "AUXL": {
+          "peakMW": 0.6,
+          "shape": "office",
+          "noise": 0.05
+        }
+      }
+    }
+  },
+  "events": {
+    "gridOutages": [
+      {
+        "id": "LONG",
+        "startMin": 1080,
+        "endMin": 2880
+      },
+      {
+        "id": "SHORT",
+        "startMin": 3600,
+        "endMin": 3900
+      }
+    ],
+    "outages": [
+      {
+        "id": "ESS-TRIP",
+        "element": "ESS1",
+        "startMin": 3590,
+        "endMin": 3700
+      }
+    ]
+  },
+  "plant": {
+    "units": {
+      "DG1": {
+        "ratedMW": 1.5
+      }
+    }
+  },
+  "ems": {
+    "units": {
+      "DG1": {
+        "strategy": "LF"
+      }
+    },
+    "dispatchPermit": {
+      "delayMin": 10,
+      "validityMin": 30
+    }
+  }
+}

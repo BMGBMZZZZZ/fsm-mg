@@ -9,7 +9,8 @@
 // V1.6：最大下网功率以报装容量（视在功率）为基数，按功率因数折算为有功。
 // V1.7：解析边界吸附相邻自然边界；平衡储能到放电下限且无在线机组时派生 M05；恢复类事实可带有效期。
 // V1.8：平衡储能到放电下限且有在线机组时，按简化 K14 自动派生 F03（由参考机组平衡）或 M05。
-// 详见 docs/engine-review.md。
+// V1.9：闭环控制钩子 options.controller（外部事实与设备反馈 → 引擎判定 → EMS 调度）与长时间轴精简留档
+// options.history='compact'。未传这两项时行为与 V1.8 相同。详见 docs/engine-review.md、docs/autonomy.md。
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -60,6 +61,17 @@ function runScenario(input, options = {}) {
   const windowMainStep = options.windowMainStep;
   const ensSlackMode = options.ensSlackMode === true;
   const planning = options[privateCursor];
+  // V1.9：闭环控制。controller.beforeFrame(view, frame) 在每个断面消费前补充外部事实与设备反馈（P1、P2），
+  // controller.afterFrame(view) 在引擎判定后给出调度命令与区间出力（P4～P6），controller.nextMin(now) 给出下一个控制断面。
+  const controller = options.controller;
+  const compact = options.history === 'compact';
+  check(options.history === undefined || ['full','compact'].includes(options.history), "options.history 须为 'full' 或 'compact'");
+  if (controller) {
+    check(typeof controller.beforeFrame === 'function' && typeof controller.afterFrame === 'function',
+      '闭环控制器须提供 beforeFrame 与 afterFrame');
+    check(!planning && !options.resume && !(options.checkpointTimes ?? []).length && !options.captureTail,
+      '闭环控制不与检查点、断点续算或规划游标同时使用');
+  }
   if (gensetStartGuard) check(typeof gensetStartGuard === 'function' && typeof gensetStartGuard.fingerprint === 'string' &&
     gensetStartGuard.fingerprint.length, '柴发启动许可需要可核的计划指纹');
   const { init, config, endMin, stepMin, islandId } = input;
@@ -335,9 +347,12 @@ function runScenario(input, options = {}) {
   const soc = group => group.length ? roundSoc(Math.min(...group.map(s => ledger.energy(s.id) / s.baseMWh))) : null;
   const step = () => selectiveClock?.(now).index ?? Math.floor((now + eps) / stepMin);
   const finding = (code, detail) => findings.push({ islandId, timeMin:now, eventId:parent, code, detail });
-  const record = (rule, before, after, extra = {}) => transitions.push({
-    islandId, timeMin:now, eventId:parent, rule, before, after, ...extra
-  });
+  let lastModeTransition = null;
+  const record = (rule, before, after, extra = {}) => {
+    const row = {islandId, timeMin:now, eventId:parent, rule, before, after, ...extra};
+    if (row.status === 'committed' && /^M\d\d$/.test(rule)) lastModeTransition = row;
+    transitions.push(row);
+  };
   const summary = () => ({ mode:layers.mode, F:layers.F, L:layers.L, reference:{...layers.reference} });
   const reserveRelease = () => reserveEvidence.status === 'unknown' ? null : reserveEvidence.status === 'approved';
   function pccClosed() {
@@ -519,10 +534,26 @@ function runScenario(input, options = {}) {
     if (remaining > 0) result[reference] = (result[reference] ?? 0) + sign * remaining;
     return result;
   }
-  const snap = (kind, fields = {}) => ledger.snapshot({
-    timeMin:now, kind, mode:layers.mode, sourceMode:layers.F, islandId, eventId:parent,
-    actual:layers.snapshot(), network, ...fields
-  }, false);
+  // V1.9 精简留档：只保留实况变化的稳态断面及事件派生断面；S_PRE 与相同实况的重复稳态断面不入档。
+  let lastSnapKey = null;
+  const snapKey = actual => JSON.stringify([actual.mode,actual.F,actual.L,actual.reference,
+    actual.units.map(u => [u.id,u.phase,u.online]),actual.sources.map(x => [x.id,x.online]),
+    actual.switches.map(x => [x.id,x.closed]),actual.loads.map(g => [g.id,g.served,g.stage]),actual.outages]);
+  const snap = (kind, fields = {}) => {
+    const actual = fields.actual ?? layers.snapshot();
+    if (compact) {
+      if (kind === 'S_PRE') return;
+      if (kind === 'S_STEADY') {
+        const key = snapKey(actual);
+        if (key === lastSnapKey) return;
+        lastSnapKey = key;
+      }
+    }
+    return ledger.snapshot({
+      timeMin:now, kind, mode:layers.mode, sourceMode:layers.F, islandId, eventId:parent,
+      actual, network, ...fields
+    }, false);
+  };
   function loadInjection(g, currentDemand = demand, ensSlackMW = 0) {
     const demandMW = finite(currentDemand[g.id],g.id,0);
     check(!ensSlackMW || g.served && ensSlackMW <= demandMW, '缺供松弛批次的负荷分配无效 ' + g.id);
@@ -1210,6 +1241,72 @@ function runScenario(input, options = {}) {
       finding('DEGRADED_RESERVE','有效孤网参考仍在，备用容量低于要求');
     }
   }
+  // V1.9 闭环控制：只读观测、同刻帧合并与 EMS 命令执行。
+  let controlWakeMin = null, controlFrames = 0;
+  const controlLog = {frames:0, rounds:0};
+  function dischargeFloor(s) {
+    return policy.bs !== null && policy.ids.includes(s.id) &&
+      (layers.mode === 'G' || layers.mode === 'I' && reserveRelease() !== true) ? policy.bs * s.baseMWh : s.minMWh;
+  }
+  function view() {
+    const actual = layers.snapshot();
+    return {islandId, timeMin:now, step:step(), stepMin, endMin, projectType:model.context.projectType,
+      mode:layers.mode, F:layers.F, L:layers.L, reference:{...layers.reference}, actual,
+      energyMWh:ledger.energy(), soc:soc(activeStores()), socArmed:{bs:model.context.bsArmed,shed:model.context.shedArmed},
+      dischargeFloorMWh:Object.fromEntries(stores.map(s => [s.id, dischargeFloor(s)])),
+      storageEfficiencies:Object.fromEntries(stores.map(s => [s.id, activeEfficiencies.get(s.id) ?? storageEfficiencies({},s)])),
+      unitRanges:structuredClone(unitRanges), demandMW:{...demand},
+      renewableAvailableMW:renewableAvailableMW === undefined ? undefined : {...renewableAvailableMW},
+      supply:structuredClone(supply), reserveRelease:reserveRelease(), controlledShutdown:model.context.controlledShutdown,
+      blackstart:bs ? {status:bsStatus ? {...bsStatus} : null, attempts:bsAttempts, lastFailureMin:lastBsFailureMin,
+        retry:retryPolicy, energyOK:ledger.energy(bs.storageId) - storageById.get(bs.storageId).minMWh + eps >= bs.budgetMWh,
+        k16:recovery.dieselContinuation === true || (pvSince !== null && now - pvSince + eps >= bs.pvStableMin),
+        pvSinceMin:pvSince, k16ThresholdMW:k16Threshold().mw} : null,
+      recovery:{...recovery}, gridAvailability:{...gridAvailability}, usedDispatchPermits:[...usedDispatchPermits],
+      pccLimits:pccLimits ? {...pccLimits} : null, pccId:pccId ?? null, pccClosed:pccClosed(),
+      transitionCount:transitions.length, lastModeTransition:lastModeTransition && structuredClone(lastModeTransition)};
+  }
+  // 同刻的作者事件与控制器补充合并为一帧：动作与送电清单拼接，事实类对象逐项合并，其余字段不得冲突。
+  function mergeFrames(authored, extra) {
+    if (!extra || !Object.keys(extra).length) return authored;
+    check(typeof extra === 'object' && !Array.isArray(extra), '控制器帧须为对象');
+    const merged = authored ? structuredClone(authored) : {id:'plant@' + now, timeMin:now};
+    for (const [key, value] of Object.entries(extra)) {
+      if (['id','timeMin'].includes(key) || value === undefined) continue;
+      if (!Object.hasOwn(merged, key)) merged[key] = structuredClone(value);
+      else if (['actions','service'].includes(key)) merged[key] = [...merged[key], ...structuredClone(value)];
+      else if (['facts','demandMW','renewableAvailableMW','recovery','unitRanges'].includes(key)) {
+        for (const [k, v] of Object.entries(value)) {
+          if (Object.hasOwn(merged[key], k) && !isDeepStrictEqual(merged[key][k], v)) {
+            throw unresolved('CONTROL_FRAME_CONFLICT','控制器补充与同刻事件冲突',{key:key + '.' + k,authored:merged[key][k],controller:v});
+          }
+          merged[key][k] = structuredClone(v);
+        }
+      } else if (!isDeepStrictEqual(merged[key], value)) {
+        throw unresolved('CONTROL_FRAME_CONFLICT','控制器补充与同刻事件冲突',{key,authored:merged[key],controller:value});
+      }
+    }
+    return merged;
+  }
+  // P4～P6：EMS 读取本断面的实况，下发命令（同刻另占新帧号执行）或给出本区间出力。命令执行后重新观测，直至只剩出力。
+  function control() {
+    for (let round = 0; ; round++) {
+      check(round < 16, 'CONTROL_NOT_CONVERGED：同一时刻控制命令超过 16 轮');
+      const out = controller.afterFrame(view()) ?? {};
+      controlLog.rounds++;
+      const {frame:commands, supply:dispatch, wakeMin} = out;
+      if (commands && Object.keys(commands).length) {
+        seq++;
+        sample = null;
+        controlLog.frames++;
+        advance({...structuredClone(commands), id:'ems@' + now + '#' + (controlFrames++), timeMin:now});
+        continue;
+      }
+      if (dispatch) supply = structuredClone(dispatch);
+      controlWakeMin = Number.isFinite(wakeMin) && wakeMin > now + eps ? wakeMin : null;
+      return;
+    }
+  }
   // 本区间若止于某个 SOC 阈值的解析时刻，记下该阈值。时间轴很长时 now+minutes 的舍入会让区间末 SOC
   // 与阈值差约 1e-12，取整后可能仍在阈值之上，下穿边沿要拖到下一个边界才出现。采样时把这种差值吸附到阈值。
   let socTarget = null, carriedSoc = null;
@@ -1217,6 +1314,10 @@ function runScenario(input, options = {}) {
   function nextTime(flows) {
     let end = Math.min(endMin,events[cursor]?.timeMin ?? Infinity,selectiveClock?.(now).nextMin ?? (step()+1)*stepMin,
       approvalTimes.find(t=>t > now) ?? Infinity,pendingGensetStart?.timeMin ?? Infinity);
+    // V1.9：控制器的设备计时、曲线变化点与 EMS 唤醒时刻同属自然边界。
+    if (controller) for (const due of [controller.nextMin?.(now), controlWakeMin]) {
+      if (Number.isFinite(due) && due > now+eps) end = Math.min(end,due);
+    }
     const windowDue = pvSince === null ? null : pvSince + bs.pvStableMin;
     const retryDue = layers.mode === 'D' && lastBsFailureMin !== null ? lastBsFailureMin + retryPolicy.minIntervalMin : null;
     for (const due of [windowDue,retryDue,bsStatus?.nextDue_s == null ? null : bsStatus.nextDue_s/60]) {
@@ -1266,9 +1367,11 @@ function runScenario(input, options = {}) {
       if (checkpointTimes.includes(now)) checkpoints.set(now,checkpoint);
       if (captureBoundary && now === endMin) endCheckpoint = checkpoint ?? saveCheckpoint();
       if (planning && now === saveAt) planning.saved = saveCheckpoint(true);
-      const frame = events[cursor]?.timeMin === now ? events[cursor++] : null;
+      let frame = events[cursor]?.timeMin === now ? events[cursor++] : null;
+      if (controller) frame = mergeFrames(frame, controller.beforeFrame(view(), frame && structuredClone(frame)));
       advance(frame);
       if (now >= endMin) break;
+      if (controller) control();
       let flows = injections();
       const instant = instantSocSample(flows);
       if (instant) {
@@ -1277,6 +1380,7 @@ function runScenario(input, options = {}) {
         sample = instant;
         const f03Ready = frame?.facts?.f03Ready;
         advance({id:'soc-instant@' + now, timeMin:now, ...(f03Ready === undefined ? {} : {facts:{f03Ready}})});
+        if (controller) control();
         flows = injections();
       }
       // V1.7：平衡储能到放电下限后停止交流输出（soc_policy.enforcement）。无在线机组可接管即物理失电，
@@ -1307,6 +1411,7 @@ function runScenario(input, options = {}) {
           finding('STORAGE_EXHAUSTED_BLACKOUT',{...exhausted,
             reason:takeover ? 'UNIT_CAPACITY_INSUFFICIENT' : 'NO_ONLINE_UNIT',...takeover?.detail});
         }
+        if (controller) control();
         flows = injections();
       }
       const group = activeStores();
@@ -1330,6 +1435,11 @@ function runScenario(input, options = {}) {
         ledger.append({...flows,startMin:now,endMin:end}, false);
       }
       if (pccLimits && flows.mode === 'G') checkPccExchange(ledger.intervals.at(-1));
+      // V1.9 精简留档：上一区间已不再被引用，去掉设备实况、网络与可达范围副本，只留功率、电量与负荷行。
+      if (compact && ledger.intervals.length > 1) {
+        const previous = ledger.intervals.at(-2);
+        delete previous.actual; delete previous.network; delete previous.unitRanges;
+      }
       let current = soc(group);
       if (socTarget && socTarget.endMin === end && current !== null && current !== socTarget.soc &&
           Math.abs(current-socTarget.soc) <= socSnapTol) {
@@ -1371,7 +1481,8 @@ function runScenario(input, options = {}) {
     ...(activeEfficiencies.size ? {storageEfficiencies:Object.fromEntries(activeEfficiencies)} : {}),
     ...(efficiencyChanges.length ? {storageEfficiencyChanges:efficiencyChanges} : {}),
     ...(loadStageChanges.length ? {loadStageChanges} : {}),...ledger.result(!!planning)};
-  if (!planning) finalizeIndexes(result);
+  if (controller) result.control = {...controlLog, history:compact ? 'compact' : 'full'};
+  if (!planning) finalizeIndexes(result, compact);
   if (checkpointTimes.length) result.checkpoints = checkpoints;
   if (endCheckpoint) result.endCheckpoint = endCheckpoint;
   if (options.captureTail) {
@@ -1380,8 +1491,13 @@ function runScenario(input, options = {}) {
   return result;
 }
 
-function finalizeIndexes(result) {
+function finalizeIndexes(result, compact = false) {
   result.loadRestoration = summarizeLoadRestoration(result.transitions);
+  // 精简留档不保留逐区间实况，潮流与短路断面索引须用完整留档重算对应时段。
+  if (compact) {
+    result.modeIndex = {status:'skipped', reason:'COMPACT_HISTORY', required:"options.history='full'"};
+    return;
+  }
   result.modeIndex = buildModeIndex(result);
   for (const f of result.findings.filter(f => f.code === 'TRIP_RAW_EVIDENCE_REQUIRED')) {
     result.modeIndex.missing.push({type:'sc',timeMin:f.timeMin,kind:'S_RAW',eventId:f.eventId,fields:[f.detail.required]});

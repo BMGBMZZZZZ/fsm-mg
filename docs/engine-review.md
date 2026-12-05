@@ -436,6 +436,8 @@ node history/ems/verify.cjs
 | `engine/core/blackstart.cjs` | 第 3 节第 3、4 项；V1.3 的入口、校核和总时长时限 |
 | `engine/core/layers.cjs` | 第 3 节第 6 项 |
 | `tests/rules.test.cjs` | 15 个合成算例另加 V1.7、V1.8 的储能耗尽工况，51 项测试 |
+| `engine/core/state_machine.cjs`（V1.9） | 闭环控制挂钩与精简留档，见版本记录定稿 v1.4 |
+| `engine/autonomy/*.cjs`、`index.cjs`、`bin/fsm-mg.cjs`、`examples/auto-*.json`、`tests/autonomy.test.cjs`、`docs/autonomy.md` | V1.9 自治闭环推演（曲线、设备响应、规则型 EMS、自洽核验、日历平衡表），12 项测试 |
 | `examples/blackstart.json` | `soc.bs` 由 null 改为 0.2，即 (minMWh + budgetMWh)/baseMWh |
 | `docs/model.md`、`docs/provenance.md`、`README.md`、`history/README.md`、`history/current/README.md`、`history/current/receipt.json`、`history/index.json` | 同步版本、行为说明、来源声明、测试数量与回执版本号 |
 
@@ -443,6 +445,7 @@ node history/ems/verify.cjs
 
 | 文件版本 | 日期 | 模型版本 | 内容 |
 | --- | --- | --- | --- |
+| 定稿 v1.4 | 2026-12-05 | V1.8（未改模型），引擎 V1.9 | 新增闭环控制挂钩：`runScenario(scenario, {controller, history})`。控制器在每个时刻前后读取状态机视图，返回设备反馈与调度指令，作为同刻派生帧提交，由守卫裁决；同刻控制帧与作者事件的字段冲突时停算（`CONTROL_FRAME_CONFLICT`），16 轮不收敛时停算（`CONTROL_NOT_CONVERGED`）；控制器唤醒时刻纳入积分边界；`history:'compact'` 跳过重复稳态快照。不传控制器时行为与 V1.8 逐字节相同（原 67 项测试与验收回执不变）。自治闭环模块见 [autonomy.md](autonomy.md) |
 | 定稿 v1.3 | 2026-12-02 | V1.8（未改模型） | 修复长时间轴下 SOC 阈值下穿被推迟：区间止于 SOC 阈值的解析时刻时，区间末 SOC 与阈值之差不超过 1e-9 即取阈值（`state_machine.cjs` 的 `socTarget`）。修复前，时间轴到数十万分钟后 `now+minutes` 的舍入会使区间末 SOC 比阈值高约 1e-12，下穿边沿拖到下一个边界才出现；复现算例中柴发启动令晚 11.4 min，储能放空后失电。回归测试 `tests/soc_edge_precision.test.cjs`（3 项），全年回放由 el-banlance-mg 的 8760 h 算例覆盖 |
 | 定稿 v1.2 | 2026-12-01 | V1.8 | 平衡储能耗尽且有在线机组时按可达出力自动判定 F03 或 M05，孤网可由参考机组平衡；柴发黑启动与 F04 列入扩展阶段（第 8.1 节）|
 | 定稿 v1.1 | 2026-12-01 | V1.7 | 新能源装机容量按交流侧额定功率；浮点时刻吸附、储能耗尽派生 M05、恢复类事实有效期，均按简化思路处理；更新第 1、4、5、7～10 节 |
