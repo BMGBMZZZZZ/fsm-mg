@@ -5,7 +5,8 @@
 | 适用版本 | 引擎 V1.9（模型仍为 TR4 V1.8，转换结构不变） |
 | 入口 | `runAutonomous(spec, options)`（`require('./')`）；命令行 `node bin/fsm-mg.cjs <spec.json>` 自动识别 |
 | 输入 / 输出格式 | `fsm-mg/autonomous@1` → `fsm-mg/autonomous-result@1` |
-| 本版更新 | v1.1（2026-12-05）：随机压力测试发现并修复 11 项闭环缺陷（第 11 节）；柴发最小负载率改为运行约束；EMS 增加前瞻启机、复载启机、多机低载停机、计划离网功率校核与提前结束、黑启动可持续判据；新增第 11 节与 `tools/fuzz_autonomy.cjs`。更新处：第 1、2.3、3.3、5.1、7、8、11 节 |
+| 本版更新 | 【v1.2】v1.2（2026-12-05）：柴发黑启动（`blackstart.sourceKind:'genset'`）；计划停运与强迫停运区分（`planned:true`，EMS 提前准备、顺延与强制执行）；公网计划停电转计划离网；下网限值按“超限即切负荷”严格执行并纳入随机测试。更新处：第 1、3.3、3.4、7、8、10 节，新增第 12 节 |
+| 上版 | v1.1（2026-12-05）：随机压力测试发现并修复 11 项闭环缺陷（第 11 节）；柴发最小负载率改为运行约束；EMS 增加前瞻启机、复载启机、多机低载停机、计划离网功率校核与提前结束、黑启动可持续判据；新增第 11 节与 `tools/fuzz_autonomy.cjs`。更新处：第 1、2.3、3.3、5.1、7、8、11 节 |
 
 ## 1 结论
 
@@ -24,7 +25,7 @@
 6. **主要限制**（第 8 节）。
    - 设备反馈是确定性的合成模型，不是实测数据。
    - 只做稳态功率与电量平衡，不含潮流、短路或机电暂态。
-   - 没有柴发黑启动，所以纯离网系统在 K16 门槛不满足时会停在 D。
+   - 【v1.2】黑启动源只能配置一个：储能或柴发二选一，不能按优先级互为后备（第 12.1 节）。
    - EMS 是规则型策略，不是优化调度。
 
 ## 2 问题定义与架构
@@ -171,10 +172,12 @@
 | `retryMs` | 600 000 | 典型假设 | 启动失败后的重试间隔 |
 | `startFailures` | [] | 注入 | 第 n 次启动失败（U08） |
 | `blackstart.failAttempts` | [] | 注入 | 每次黑启动过程中第 n 次尝试的潮流校核失败（M09）；尝试次数在黑启动成功后复位，所以 `[1]` 表示每次失电后的首次尝试都失败 |
+| `scenario.config.blackstart.sourceKind` | `ess` | 项目 | 【v1.2】黑启动源类型：`ess`（`storageId`、`budgetMWh` 等）或 `genset`（`unitId`，不配 `storageId`），见第 12.1 节 |
+| `plannedOutageRetryMin` | 5 | 项目默认 | 【v1.2】计划停运未获许可时的再判间隔（min） |
 | `blackstart.sustainMin` | 60 | 项目默认 | 【v1.1】黑启动首批带载与可持续判据中，新能源按此时长内的最小可用功率计（min） |
 | `sourceReconnectMin` | 5 | 典型假设 | G/I 态电源离线后重新上线的时间 |
-| `events.gridOutages[]` | — | 场景 | `{startMin, endMin}`；开始时 PCC 跳开并给出 `gridLost`，结束时可重新合闸 |
-| `events.outages[]` | — | 场景 | `{id, element, startMin, endMin}`；设备退出，运行中的机组同时 U10 |
+| `events.gridOutages[]` | — | 场景 | `{startMin, endMin, planned?}`；开始时 PCC 跳开并给出 `gridLost`，结束时可重新合闸。【v1.2】`planned:true` 时 EMS 提前计划离网（第 12.2 节） |
+| `events.outages[]` | — | 场景 | `{id, element, startMin, endMin, planned?, maxDeferMin?}`；设备退出，运行中的机组同时 U10。【v1.2】`planned:true` 为计划停运：EMS 提前准备，未就绪时整窗顺延，最多 `maxDeferMin`（默认 240 min）后强制执行（第 12.2 节）；未标注按强迫停运 |
 | `events.plannedIslands[]` | — | 场景 | 计划离网窗口 |
 
 ### 3.4 `ems`
@@ -184,7 +187,7 @@
 | `gridMode` | `self_consumption` | 并网储能策略：`self_consumption`（自发自用）、`peak_shaving`（削峰，配合 `respectImportLimit`）、`backup`（只保底不放） |
 | `reserveSoc` | `soc.isl` ?? `soc.start` | 并网态储能放电下限（计划/非计划离网的预留） |
 | `gridCharge` | `{enabled:true, targetSoc:reserveSoc, hours:null}` | 并网态 SOC 低于离网备用时从公网充电；`hours` 为 `[[起, 止], …]` 时段（时，可跨零点） |
-| `respectImportLimit` | true | 调度遵守 PCC 下网限值，不足部分依次由储能、并网柴发和减载承担（引擎对越限只记录不停算，见 V1.6） |
+| `respectImportLimit` | true | 调度遵守 PCC 下网限值，不足部分依次由储能、并网柴发和减载承担（引擎对越限只记录不停算，见 V1.6）。【v1.2】按“超限即切负荷”执行：只有不可切负荷（0 级、`never`）可使下网越限 |
 | `importLimitMW` / `exportLimitMW` | 引擎 PCC 限值 | 覆盖调度用的交换限值 |
 | `allowShed` | true | 是否允许 EMS 主动切负荷 |
 | `startSoc` / `stopSoc` | `soc.start` / min(0.9, start + 0.3) | 机组按 SOC 启停的阈值 |
@@ -197,6 +200,7 @@
 | `plannedIslandPrecharge` | `{leadMin:360, marginSoc:0.1}` | 计划离网前的预充 |
 | `units.<id>.strategy` | `LF` | `LF` 负荷跟踪；`CC` 以 `ccLoadRatio`（0.8）恒定出力，余量给储能充电 |
 | `units.<id>.allowGrid` | false | 并网态是否允许机组运行 |
+| `plannedOutage` | `{leadMin:60, gridLeadMin:15}` | 【v1.2】计划停运的准备提前量；公网计划停电提前计划离网的时间 |
 
 每次运行实际采用的默认值，以及引擎原有的默认值，都列在结果的 `parameterDefaults` 中，并标注依据（`typical_assumption` / `project_default`）。
 
@@ -298,6 +302,7 @@ node bin/fsm-mg.cjs examples/auto-grid-tied-year.json --output year.json --hourl
 | `auto-verify-2h` | 2 h | 第 6 节 | ENS 0；柴发 1.585 MWh | ≈ 25 ms |
 | `auto-grid-tied-stress` | 96 h（12 月） | 长停电 30 h，短停电 5 h，短停电期间黑启动储能退出；许可延时 10 min | M01@1080 → M04@2895 → M03@3600 → M07@3700 → M08 → M04@3915；ENS 17.7 MWh【v1.1：前瞻启机使柴发提前并入，原为 19.5】；必保 1.35 MWh，发生在 D | ≈ 0.2 s |
 | `auto-off-grid-month` | 720 h（9～10 月） | 纯离网，光伏 4 MW，柴发 0.8 MW 小于峰荷约 1.9 MW，柴发检修 3 天，每次失电后的首次黑启动均注入失败 | 4 次 M11 受控停机，每次都经 M07 → M09 → M07 → M08 恢复；LPSP 0.26 | ≈ 1 s |
+| `auto-off-grid-genset-bs`【v1.2】 | 720 h | 同离网月度算例，黑启动源改为 DG1 | M11@8738 后柴发检修中等待，检修结束即 M07@12960 → U01～U04 → M08@12968（F=IG）；1 次 M11（储能黑启动版为 4 次 M11、4 次 M09）；LPSP 0.268（储能版 0.263） | ≈ 1.2 s |
 | `auto-grid-tied-year` | 8760 h | 两次停电（8 h、36 h），计划离网 1 次，柴发和光伏检修 | LPSP 3.6e-4，必保 ENS 0，无失电；M01×2、M02×1、M04×3；B03 误差约 1e-10 MWh | ≈ 5 s |
 
 离网月度算例刻意按欠配置设计，用来验证受控停机、黑启动失败重试和恢复链。LPSP 0.26 反映的是容量配置不足，不是控制缺陷。工程上应先用该工具做容量扫描。
@@ -309,11 +314,11 @@ node bin/fsm-mg.cjs examples/auto-grid-tied-year.json --output year.json --hourl
 | 设备模型 | Plant 是确定性时序模型：启动、暖机、同期和卸载都是固定时长，故障按注入发生 | 不反映随机故障率；可靠性评估需要另做蒙特卡洛（扩展计划） |
 | 物理层级 | 稳态功率平衡，区间内功率恒定；无潮流、电压、频率和暂态 | 失网转移是否成功只核功率与能量。需要另做 VSG/下垂的暂态校核（DIgSILENT/ETAP），K01～K03 结果按事实输入 |
 | 储能 | 恒定充放电效率；无衰减、温度和 SOC 相关功率限值 | EFC 可用于寿命评估输入；长期容量衰减需外部更新参数 |
-| 柴发 | 最小负载率为软约束，低载计时；燃油为线性两系数模型；无柴发黑启动 | 纯离网系统在 K16 门槛或黑启动可持续判据不满足时会停在 D，例如冬季夜间失电 |
+| 柴发 | 最小负载率为软约束，低载计时；燃油为线性两系数模型；【v1.2】柴发黑启动燃料按充足计 | 储能黑启动时，纯离网系统在 K16 门槛或可持续判据不满足时会停在 D；柴发黑启动时，黑启动机组检修或闭锁期间停在 D（第 12.1 节） |
 | IG 参考丢失 | 判失电，不由储能接管（V1.8 预留） | IG 下柴发跳闸会被高估为失电 |
 | EMS | 规则型；前瞻只用于启机和黑启动判据（完美预测曲线），SOC 预测只用当前净负荷外推 | 经济性不是最优，可作为基准策略与优化结果对比；曲线即预测，未计预测误差，结果偏乐观 |
-| 下网限值 | `respectImportLimit` 为真时，超限部分由储能、并网柴发承担，仍超限则切负荷 | 负荷组粒度粗时，可能为很小的超限切掉整组（随机测试中见过超限 0.025 MW 切 1.2 MW）。限值是否按切负荷执行需项目确认 |
-| 设备停运 | `events.outages` 一律按非计划退出处理，EMS 事先不知道 | 参考储能计划检修时不会提前启机、转参考，可能失电；计划检修宜由 EMS 预知（待定） |
+| 下网限值 | `respectImportLimit` 为真时，超限部分由储能、并网柴发承担，仍超限则切负荷。【v1.2】已确认按切负荷严格执行 | 负荷组粒度粗时，可能为很小的超限切掉整组（随机测试中见过超限 0.025 MW 切 1.2 MW）。储能放电受并网态离网备用 `reserveSoc` 限制，备用不动用于削减越限（第 12.3 节） |
+| 设备停运 | 【v1.2】`planned:true` 的停运由 EMS 预知并准备；未标注的按强迫停运，EMS 事先不知道 | 准备只考虑功率与参考接管，不做检修期间的电量充裕性校核；顺延到期后强制执行时，运行中的机组按跳闸处理（U10） |
 | 内存 | 转换记录随时长线性增长 | 3 年（157 万 min）约 17 s、堆内存约 600 MB；更长时段宜分段推演 |
 | 曲线 | 逐段恒定，最小粒度由 `stepMin` 决定 | 小时级曲线会低估分钟级波动所需的旋转备用 |
 | 日历 | UTC，无夏令时 | 跨时区项目需自行对齐 |
@@ -338,11 +343,11 @@ node bin/fsm-mg.cjs examples/auto-grid-tied-year.json --output year.json --hourl
 
 ## 10 扩展计划
 
-1. **柴发黑启动与 F04**：与 [修订记录第 8.1 节](engine-review.md) 一致。完成后，纯离网系统可摆脱 K16 门槛的约束。
+1. **F04 与多黑启动源**：【v1.2】柴发黑启动已完成（第 12.1 节）。待做：储能与柴发按优先级互为后备；F04 仍按 [修订记录第 8.1 节](engine-review.md) 停用。
 2. **随机故障与蒙特卡洛。** Plant 增加按 MTBF/MTTR 的种子化故障采样，同时输出 LOLE/EENS 分布。
 3. **优化 EMS 接口。** 保持 `beforeFrame`/`afterFrame` 契约，由外部 MILP 给出日前计划，本工具负责滚动执行和守卫裁决。
 4. **实测曲线导入**：支持 CSV/8760 数组，以及缺测插补的标注。
-5. **【v1.1】计划检修预知**：`events.outages` 增加 `planned:true`，EMS 提前启机并转移参考（F03）或推迟检修，避免参考储能计划检修时失电。
+5. **【v1.2 已完成】计划检修预知**：见第 12.2 节。
 6. **【v1.1】预测误差**：前瞻判据目前用完美预测，可在 Profiles 中加入预测曲线与实际曲线两套数据。
 
 ## 11 稳健性验证与 v1.1 修复【v1.1 新增】
@@ -405,3 +410,52 @@ node tools/fuzz_autonomy.cjs 5001 40 --days 180
 | — | 被切负荷在 M08 后长期不复载 | 无机组启动理由 | 复载启机 `RESTORE_CAPACITY` |
 
 修复后，原有 4 个算例的状态转换序列不变，只有压力工况的缺供量下降（第 7 节）。
+
+## 12 柴发黑启动、计划停运与严格下网限值【v1.2 新增】
+
+### 12.1 柴发黑启动
+
+配置：`scenario.config.blackstart = {sourceKind:'genset', unitId, steps, retry?, maxDuration_s?}`，不配 `storageId`、`budgetMWh`。
+
+| 环节 | 储能黑启动（`ess`） | 柴发黑启动（`genset`） |
+| --- | --- | --- |
+| 源可用判据 | 储能能量高于下限加黑启动预算 | 机组未退出，不在 LOCKED/COOLDOWN/UNLOADING，启动次数未用尽 |
+| K16 | 光伏稳定时长达到 `pvStableMin` 或有柴发后续电源 | 直接成立（机组即后续电源；K16 定义原文已含“存在可用柴发作为后续电源时直接成立”） |
+| 首步动作 | 储能建压 | Plant 在 WAIT 阶段确认机组停机时间已满，给出入口前提并发 U01；EXECUTE 阶段经 U02、U03 后在 B 态 U04 同期合闸（B 态允许 U04，D 态不允许） |
+| 失败 | 潮流或动态校核失败 → M09 | 另有起机失败（U08）或闭锁 → `actionFailed` → M09；按 `retry.minIntervalMin` 重试，次数用尽后停在 D |
+| M08 后参考 | 储能（F=IE） | 柴发（F=IG）；储能可用后由 EMS 的参考交还逻辑 F05 转回 |
+| B 态平衡源 | 黑启动储能 | 黑启动机组；合闸前无平衡源 |
+| 末步首批带载 | 受储能放电能力与新能源最小值限制 | 0.9 × 额定 − 交流辅电 |
+| SOC_bs | 必须配置 | 离网项目仍须配置：模型以其作 M05 有序停运阈值（SCXML `sampleProblem` 要求非空）；不再作黑启动预算校核 |
+
+依据：GB/T 47850-2026 第 5 章的黑启动电源条件须按项目核对；柴发起机、暖机、同期时长取厂家值。
+
+已知限制：只能配置一个黑启动源。离网月度算例的柴发版在 DG1 检修 3 天期间无法黑启动，停在 D 约 70 h；储能版同期可靠光伏恢复。两者 LPSP 接近（0.268 与 0.263），但失电分布不同。
+
+### 12.2 计划停运与强迫停运
+
+| 项 | 强迫停运（默认） | 计划停运（`planned:true`） |
+| --- | --- | --- |
+| EMS 预知 | 无 | 开始前 `ems.plannedOutage.leadMin`（默认 60 min）内准备 |
+| 储能（孤网参考）退出 | 有在线柴发则 F03 同帧接管，否则 M05 失电 | 提前起柴发（`UNIT_START`，`reason:'PLANNED_OUTAGE_PREP'`），到时 F03 接管；准备机组不因 SOC 回升被停 |
+| 在用机组退出 | U10 跳闸，可能切负荷 | 其余电源能带 1.1 倍净负荷峰值时提前 U05 停机；必要时先起其他机组；准备期内不再启动该机组 |
+| 开始许可 | — | 到时由 EMS 判 `outageBlocker`：`UNIT_RUNNING`、`NO_ALTERNATE_REFERENCE`、`POWER`（剩余能力 < 1.1 倍 1 h 净负荷峰值）、`BLACKSTART_IN_PROGRESS`、`BLACKSTART_SOURCE`（柴发黑启动机组在 D/B 态不检修） |
+| 未获许可 | — | 整窗顺延（检修时长不变），每 `plant.plannedOutageRetryMin`（5 min）再判；同一原因只记一条 `PLANNED_OUTAGE_DEFERRED` |
+| 超时 | — | 超过 `maxDeferMin`（默认 240 min）强制执行，记 `PLANNED_OUTAGE_FORCED`，此后按强迫停运处理 |
+| 公网停电 | 失网转换 M01 或失电 M03 | `events.gridOutages[].planned:true`：EMS 在停电前 `gridLeadMin`（15 min）建立计划离网窗口。功率不足时按等级切可切负荷后 M02（`PLANNED_ISLAND_SHED`），准备期内不在并网态复载；停电期间不提前结束离网。仍受 K15 SOC_isl 与调度许可约束，不满足时退化为失网转换 |
+
+验算（回归测试）：孤网储能 90～150 min 检修，负荷 0.5 MW。按计划停运时，30 min 起柴发，90 min F03 接管，ENS 为 0；同一窗口按强迫停运时，90 min M05 失电，ENS > 0。
+
+### 12.3 严格下网限值
+
+- 规则：并网态下网超过限值时，依次由储能放电、并网柴发（`allowGrid`）承担，仍超限则按等级切可切负荷，同一时刻可连切多级。只有不可切负荷（0 级、`never`）可以使下网越限。
+- 随机测试新增软检查 `IMPORT_LIMIT_NOT_ENFORCED`：并网态下网超限时，若仍有可切负荷在供电即报警。
+- 边界工况：`auto-grid-tied-stress` 取 `importLimitMW = 0.5`。严格执行时，越限区间只剩必保负荷（0.77 MW）在供电，ENS 79.3 MWh；放宽（`respectImportLimit:false`）时 ENS 17.7 MWh。
+- 待确认：并网态储能的离网备用（`reserveSoc`）目前不动用于削减越限。若下网限值的考核优先于离网备用，可在越限时允许动用备用。
+
+### 12.4 验证
+
+- 测试 93 项全部通过；新增柴发黑启动 5 项（含黑启动机组计划检修顺延）、计划停运 3 项、严格下网限值 1 项。
+- 随机生成器新增两类抽签，放在最后，不改变原有种子序列：约 30% 有机组的工况改为柴发黑启动；约 40% 的设备停运和公网停电标为计划。
+- 随机工况：40 个 180 天工况全部通过；1 400 个 2～40 天工况中 1 399 个通过，1 个（种子 448）有守卫拒绝：柴发黑启动机组的计划检修在 B 态开始，导致起机被拒（`UNIT_OUTAGE_ACTIVE`）。已修复，黑启动机组在 D/B 态不检修（`BLACKSTART_SOURCE`），修复后种子 1～500 复跑通过。
+

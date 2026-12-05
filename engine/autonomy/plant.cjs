@@ -56,10 +56,19 @@ class Plant {
     this.gridOutages = windows(world.gridOutages, 'events.gridOutages');
     this.outages = windows(world.outages, 'events.outages');
     if (this.gridOutages.length && !this.pccId) fail('公网停电窗口需要可识别的 PCC 开关');
+    // V1.9 计划停运（planned:true）：EMS 提前准备，未就绪时由本层顺延；未标注者按强迫停运即时执行。
+    this.plannedRetryMin = spec.plannedOutageRetryMin ?? 5;
     for (const o of this.outages) {
       if (typeof o.element !== 'string' || !o.element.trim()) fail('events.outages 须给出退出元件 element', o);
       if (o.element === this.pccId) fail('PCC 的退出请写入 events.gridOutages');
+      if ('planned' in o && typeof o.planned !== 'boolean') fail('events.outages.planned 须为布尔', o);
+      if (o.planned === true) {
+        o.plannedStartMin = o.startMin;
+        o.maxDeferMin = o.maxDeferMin ?? 240;
+        if (!(Number.isFinite(o.maxDeferMin) && o.maxDeferMin >= 0)) fail('events.outages.maxDeferMin 须为非负分钟数', o);
+      }
     }
+    for (const o of this.gridOutages) if ('planned' in o && typeof o.planned !== 'boolean') fail('events.gridOutages.planned 须为布尔', o);
     this.emitted = new Set();
     this.bs = {key:null, actioned:new Set(), lastCheckMin:-Infinity, checked:new Set()};
     this.tokens = 0;
@@ -110,6 +119,16 @@ class Plant {
       for (const w of this.outages) {
         const isSwitch = view.actual.switches.some(s => s.id === w.element);
         if (Math.abs(w.startMin - now) < eps && !this.emitted.has('out+' + w.id)) {
+          // V1.9 计划停运：到时向 EMS 取许可；未就绪则整窗顺延（检修时长不变），超过最长推迟时间后强制执行。
+          if (w.planned === true && this.clearance) {
+            const c = this.clearance(w, view);
+            if (!c.ok && now + this.plannedRetryMin <= w.plannedStartMin + w.maxDeferMin + eps) {
+              const dur = w.endMin - w.startMin;
+              w.startMin = now + this.plannedRetryMin;
+              w.endMin = w.startMin + dur;
+              continue;
+            }
+          }
           this.emitted.add('out+' + w.id);
           actions.push({rule:'X01', id:w.element, reason:'OUTAGE/' + w.id, actual:true,
             ...(isSwitch ? {closed:false} : {}), token:this.token('outage/' + w.id)});
@@ -186,17 +205,43 @@ class Plant {
     const index = steps.findIndex(s => s.id === status.stepId);
     const step = steps[index], final = index === steps.length - 1;
     const now = view.timeMin;
-    if (status.phase === 'WAIT' && !this.bs.actioned.has(step.id) && now + eps >= this.bs.lastCheckMin + this.bsGapMin) {
+    const genset = this.blackstart.sourceKind === 'genset';
+    const bsUnitId = genset ? this.blackstart.unitId : null;
+    // 柴发黑启动首步：确认自启动电源后发启动令（进入 EXECUTE），机组按厂家时长启动、暖机，READY 后合闸空母线建压（U04），
+    // 建压完成才回传动作完成；启动失败（U08）回传动作失败，按 M09 退出。
+    if (genset && index === 0 && ['WAIT','EXECUTE'].includes(status.phase) && !this.bs.actioned.has(step.id)) {
+      const u = view.actual.units.find(x => x.id === bsUnitId);
+      const p = this.units.get(bsUnitId);
+      if (status.phase === 'WAIT') {
+        if (this.bs.started || view.actual.outages[u.id]?.length) return {};
+        const readyMs = (u.offSinceMs ?? -Infinity) + (u.minOffMs ?? 0);
+        if (u.phase === 'OFF' && readyMs > msOf(now) + 1) return {};
+        this.bs.started = true;
+        const start = u.phase === 'OFF' ? [{rule:'U01', id:u.id, actual:true, approved:true, token:this.token('bs-start/' + attempt)}] : [];
+        return {bsFeedback:{stepId:step.id, preconditions:true}, ...(start.length ? {actions:start} : {}), source_class:'synthetic_feedback'};
+      }
+      if (u.phase === 'LOCKED' || u.phase === 'OFF' && this.bs.started) {
+        this.bs.actioned.add(step.id);
+        return {bsFeedback:{stepId:step.id, actionFailed:true}, source_class:'synthetic_feedback'};
+      }
+      if (u.phase === 'READY' && msOf(now) + 1 >= u.sinceMs + p.syncMs) {
+        return {actions:[{rule:'U04', id:u.id, actual:true, approved:true, token:this.token('bs-energize/' + attempt)}],
+          unitRanges:{[u.id]:this.range(u.id)}};
+      }
+      if (u.phase !== 'ONLINE' || u.needsOnlineFeedback) return {};
+    }
+    const waitingAction = genset && index === 0 ? status.phase === 'EXECUTE' : status.phase === 'WAIT';
+    if (waitingAction && !this.bs.actioned.has(step.id) && now + eps >= this.bs.lastCheckMin + this.bsGapMin) {
       this.bs.actioned.add(step.id);
       const custom = this.bsStepActions[step.id];
       const masked = id => Boolean(view.actual.outages[id]?.length);
       // 首步投入黑启动储能，末步投入其余电源；单步黑启动两者同步完成。
-      const online = custom?.online ?? [...(index === 0 ? [this.blackstart.storageId] : []),
+      const online = custom?.online ?? [...(index === 0 && !genset ? [this.blackstart.storageId] : []),
         ...(final ? view.actual.sources.filter(s => s.id !== this.blackstart.storageId).map(s => s.id) : [])];
       const service = custom?.service ?? (final ? this.blackstartPickup(view) : []);
       const actions = online.filter(id => !masked(id) && !view.actual.sources.find(s => s.id === id)?.online)
         .map(id => ({rule:'F08', id, online:true, actual:true, approved:true, token:this.token('bs-online/' + attempt + '/' + id)}));
-      return {bsFeedback:{stepId:step.id, preconditions:true, actionComplete:true}, ...(actions.length ? {actions} : {}),
+      return {bsFeedback:{stepId:step.id, ...(genset && index === 0 ? {} : {preconditions:true}), actionComplete:true}, ...(actions.length ? {actions} : {}),
         ...(service.length ? {service} : {}), source_class:'synthetic_feedback'};
     }
     if (status.phase === 'CHECK' && status.reason === 'WAIT_CHECK' && !this.bs.checked.has(step.id)) {
@@ -205,13 +250,26 @@ class Plant {
       const failed = final && this.bsFailAttempts.has(attempt);
       return {bsFeedback:{stepId:step.id, powerflow:!failed, ...(step.dynamic_required ? {dynamicPermit:true} : {}),
         ...(final ? {localReference:true, steadyCapacity:true} : {})},
-        ...(final && !failed ? {reference:{kind:'ess', id:this.blackstart.storageId}} : {}), source_class:'synthetic_feedback'};
+        ...(final && !failed ? {reference:genset ? {kind:'genset', id:bsUnitId} : {kind:'ess', id:this.blackstart.storageId}} : {}),
+        source_class:'synthetic_feedback'};
     }
     return {};
   }
   // 黑启动末步首批带载：0 级（必保）负荷组按需求从小到大选取，合计（含网损、交流辅电）不超过黑启动储能放电能力的 90%。
   // 必保负荷整体超过储能能力时只带其中能带的组，其余待在线机组并入后由 EMS 复载。
   blackstartPickup(view) {
+    if (this.blackstart.sourceKind === 'genset') {
+      // 柴发黑启动：首批负荷不超过黑启动机组额定的 90%（扣交流辅电与网损），M08 后机组为参考（IG）。
+      const p = this.profiles?.at(view.timeMin), loss = this.profiles?.lossRatio ?? 0;
+      let room = 0.9 * this.units.get(this.blackstart.unitId).ratedMW - (p?.acAuxMW ?? 0);
+      const out = [];
+      for (const g of view.actual.loads.filter(g => g.stage === 0 && !g.served && g.reasons.every(r => r === 'WAIT_RESTORE'))
+        .sort((a, b) => (view.demandMW[a.id] ?? 0) - (view.demandMW[b.id] ?? 0) || a.id.localeCompare(b.id))) {
+        const need = (view.demandMW[g.id] ?? 0) * (1 + loss);
+        if (need <= room + 1e-9) { out.push(g.id); room -= need; }
+      }
+      return out;
+    }
     const id = this.blackstart.storageId, s = this.storage.get(id);
     const p = this.profiles?.at(view.timeMin);
     const loss = this.profiles?.lossRatio ?? 0;
@@ -252,6 +310,15 @@ class Plant {
       if (view.mode === 'B') {
         const due = this.bs.lastCheckMin + this.bsGapMin;
         if (due > now + eps) next = Math.min(next, due);
+        const u = this.blackstart?.sourceKind === 'genset' ? view.actual.units.find(x => x.id === this.blackstart.unitId) : null;
+        if (u?.phase === 'OFF' && !this.bs.started) {
+          const ready = ((u.offSinceMs ?? -Infinity) + (u.minOffMs ?? 0)) / 60000;
+          if (ready > now + eps) next = Math.min(next, ready);
+        }
+        if (u?.phase === 'READY') {
+          const sync = (u.sinceMs + this.units.get(u.id).syncMs) / 60000;
+          if (sync > now + eps) next = Math.min(next, sync);
+        }
       }
     }
     return next;

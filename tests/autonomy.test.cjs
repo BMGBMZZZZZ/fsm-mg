@@ -254,6 +254,148 @@ test('计划离网：功率不足时推迟；离网中储能降到启机阈值�
   assert.equal(rb.kpi.energy.ensMWh, 0);
 });
 
+// ---------- V1.9 柴发黑启动 ----------
+
+const gensetBs = failures => {
+  const s = offGridBase();
+  s.scenario.endMin = 240;
+  s.profiles.demandMW = {CRIT:0.3, FLEX:0.2};
+  s.scenario.config.blackstart = {sourceKind:'genset', unitId:'DG1', retry:{minIntervalMin:10, maxAttempts:3},
+    steps:[{id:'DG-VOLT', dynamic_required:true, hold_s:30, timeout_s:900},
+           {id:'PICKUP', dynamic_required:true, hold_s:60, timeout_s:180}]};
+  // 储能 10～200 min 退出：储能黑启动不可用，只能靠柴发。
+  s.events = {outages:[{id:'E1', element:'ESS1', startMin:10, endMin:200}]};
+  if (failures) s.plant.units.DG1.startFailures = failures;
+  return s;
+};
+
+test('柴发黑启动：储能退出时由 DG1 起机同步后作孤网参考（M08，F=IG），储能恢复后交还', () => {
+  const r = runAutonomous(gensetBs());
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.deepEqual(r.kpi.modes.transitions, {M05:1, M07:1, M08:1});
+  const m07 = committed(r, 'M07')[0], m08 = committed(r, 'M08')[0];
+  // B 态内完成 U01→U04；U04 早于 M08。
+  for (const rule of ['U01', 'U02', 'U03', 'U04']) {
+    const u = committed(r, rule).find(t => t.timeMin >= m07.timeMin && t.timeMin <= m08.timeMin);
+    assert.ok(u, rule + ' 须在 M07～M08 之间');
+  }
+  assert.ok(committed(r, 'F05').some(t => t.timeMin >= 200 - 1e-9));
+  assert.equal(r.final.mode, 'I');
+});
+
+test('柴发黑启动：起机失败（U08）记 M09，按重试间隔再试并成功', () => {
+  const r = runAutonomous(gensetBs([1]));
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.deepEqual(r.kpi.modes.transitions, {M05:1, M07:2, M08:1, M09:1});
+  const [f] = committed(r, 'M09'), retry = committed(r, 'M07')[1];
+  assert.ok(retry.timeMin - f.timeMin >= 10 - 1e-9);
+  assert.equal(r.final.mode, 'I');
+});
+
+test('柴发黑启动：重试次数用尽后停在 D，不循环；不可用只记一条', () => {
+  const r = runAutonomous(gensetBs([1, 2, 3, 4, 5]));
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.deepEqual(r.kpi.modes.transitions, {M05:1, M07:3, M09:3});
+  assert.equal(r.final.mode, 'D');
+  assert.ok(decisions(r, 'BLACKSTART_UNIT_UNAVAILABLE').length <= 3);
+});
+
+test('柴发黑启动机组的计划检修在失电恢复期间（D/B）顺延，不打断黑启动', () => {
+  const s = gensetBs();
+  s.events.outages.push({id:'MNT', element:'DG1', startMin:12, endMin:40, planned:true});
+  const r = runAutonomous(s);
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.deepEqual(r.kpi.control.engineRejected, {});
+  assert.deepEqual(r.kpi.modes.transitions, {M05:1, M07:1, M08:1});
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_DEFERRED')[0].reason, 'BLACKSTART_SOURCE');
+});
+
+test('柴发黑启动示例（离网月度变体）闭环完成且核验通过', () => {
+  const r = runAutonomous(load('auto-off-grid-genset-bs'), {hourly:false});
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.equal(committed(r, 'M08').length, committed(r, 'M11').length + committed(r, 'M05').length);
+});
+
+// ---------- V1.9 计划停运与强迫停运区分；严格下网限值 ----------
+
+const islandEssOutage = planned => {
+  const s = offGridBase();
+  s.scenario.config.storage[0].energyMWh = 3.2;
+  s.scenario.endMin = 240;
+  s.profiles.demandMW = {CRIT:0.3, FLEX:0.2};
+  s.events = {outages:[{id:'MNT', element:'ESS1', startMin:90, endMin:150, planned}]};
+  return s;
+};
+
+test('计划停运（孤网参考储能检修）：提前起柴发，到时 F03 同帧接管不失电；同一窗口按强迫停运则 M05 失电', () => {
+  const p = runAutonomous(islandEssOutage(true));
+  assert.equal(p.status, 'completed');
+  assert.equal(p.audit.status, 'passed');
+  assert.deepEqual(p.kpi.modes.transitions, {});
+  assert.equal(decisions(p, 'UNIT_START')[0].reason, 'PLANNED_OUTAGE_PREP');
+  assert.ok(decisions(p, 'UNIT_START')[0].timeMin >= 90 - 60 - 1e-9, '准备不早于提前量');
+  assert.equal(decisions(p, 'PLANNED_OUTAGE_START')[0].timeMin, 90);
+  assert.ok(committed(p, 'F03').some(t => t.timeMin === 90));
+  assert.equal(p.kpi.energy.ensMWh, 0);
+  const f = runAutonomous(islandEssOutage(false));
+  assert.equal(f.audit.status, 'passed');
+  assert.equal(committed(f, 'M05')[0].timeMin, 90);
+  assert.ok(f.kpi.energy.ensMWh > 0);
+});
+
+test('计划停运（在用柴发检修）：无替代电源时顺延，超过 maxDeferMin 后强制执行', () => {
+  const s = load('auto-verify-2h');
+  s.scenario.config.storage[0] = {...s.scenario.config.storage[0], baseMWh:4, energyMWh:3.2, minMWh:0.2, maxMWh:3.8, dischargeMaxMW:0.9};
+  s.scenario.endMin = 300;
+  s.profiles.demandMW = {CRIT:0.6, FLEX:0.6};
+  s.scenario.config.units[0] = {...s.scenario.config.units[0], phase:'ONLINE', onSinceMs:-3600000};
+  s.events = {outages:[{id:'MNT', element:'DG1', startMin:90, endMin:150, planned:true, maxDeferMin:60}]};
+  const r = runAutonomous(s);
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_DEFERRED')[0].reason, 'UNIT_RUNNING');
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_DEFERRED').length, 1, '同一原因只记一次');
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_FORCED')[0].timeMin, 150);
+  // 整窗顺延，检修时长不变：退出 150、恢复 210。
+  assert.deepEqual(r.engine.transitions.filter(t => ['X01','X04'].includes(t.rule) && t.status === 'committed').map(t => [t.rule, t.timeMin]),
+    [['X01', 150], ['X04', 210]]);
+});
+
+test('公网计划停电：提前切可切负荷后计划离网（M02），不经失网转换', () => {
+  const s = load('auto-grid-tied-stress');
+  s.events.gridOutages = s.events.gridOutages.filter(g => g.id === 'LONG').map(g => ({...g, planned:true}));
+  const r = runAutonomous(s, {hourly:false});
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.equal(committed(r, 'M02').length, 1);
+  assert.equal(committed(r, 'M01').length, 0);
+  assert.ok(committed(r, 'M02')[0].timeMin < 1080);
+  assert.ok(decisions(r, 'PLANNED_ISLAND_SHED').length >= 1);
+  assert.equal(decisions(r, 'PLANNED_ISLAND_ABORTED').length, 0, '公网停电期间不提前结束离网');
+});
+
+test('严格下网限值：超限时可切负荷全部切除，仅不可切负荷可越限；放宽后不切', () => {
+  const stage = s => new Map(s.scenario.config.loads.map(g => [g.id, g.stage]));
+  for (const respect of [true, false]) {
+    const s = load('auto-grid-tied-stress');
+    s.ems = {...s.ems, importLimitMW:0.5, respectImportLimit:respect};
+    const r = runAutonomous(s, {hourly:false, intervals:true});
+    assert.equal(r.status, 'completed');
+    assert.equal(r.audit.status, 'passed');
+    const st = stage(s);
+    const over = r.intervals.filter(x => x.mode === 'G' && x.gridMW > 0.5 + 1e-3);
+    assert.ok(over.length > 0);
+    const sheddableServed = over.filter(x => x.loads.some(g => typeof st.get(g.id) === 'number' && st.get(g.id) > 0 && g.servedMW > 1e-6));
+    if (respect) assert.equal(sheddableServed.length, 0);
+    else assert.ok(sheddableServed.length > 0);
+  }
+});
+
 test('随机工况冒烟：闭环完成、核验通过、无守卫拒绝与恢复后立即失电', () => {
   const { generate, classify } = require('../tools/fuzz_autonomy.cjs');
   for (let seed = 1; seed <= 12; seed++) {

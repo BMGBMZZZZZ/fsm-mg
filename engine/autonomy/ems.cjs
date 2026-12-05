@@ -71,6 +71,15 @@ class Ems {
         fail('events.plannedIslands 记录无效', w);
       if (this.projectType !== 'grid_tied') fail('计划离网窗口仅适用于并离网项目');
     }
+    // V1.9 计划停运：EMS 在 leadMin 内准备（起替代机组、停待检机组），到时给出许可；公网计划停电提前转计划离网。
+    this.outagePrep = {leadMin:policy.plannedOutage?.leadMin ?? defaults('ems.plannedOutage.leadMin', 60, 'min', 'project_default',
+      '计划停运开始前 EMS 准备替代电源或停待检机组的提前量'),
+      gridLeadMin:policy.plannedOutage?.gridLeadMin ?? defaults('ems.plannedOutage.gridLeadMin', 15, 'min', 'project_default',
+      '公网计划停电开始前提前计划离网的时间（M02），避免失网转换')};
+    for (const g of world.gridOutages ?? []) if (g?.planned === true && this.projectType === 'grid_tied') {
+      this.plannedIslands.push({id:'PGO/' + g.id, startMin:Math.max(0, g.startMin - this.outagePrep.gridLeadMin), endMin:g.endMin, gridOutage:g.id});
+    }
+    this.outageLogged = new Set();
     this.logLimit = policy.logLimit ?? 5000;
     this.decisions = [];
     this.counts = {};
@@ -248,13 +257,56 @@ class Ems {
     return this.plannedIslands.find(w => w.startMin <= t + eps && t < w.endMin - eps) ?? null;
   }
 
+  // ---------- V1.9 计划停运 ----------
+  plannedOutagesSoon(view) {
+    const t = view.timeMin;
+    return this.plant.outages.filter(w => w.planned === true && !this.plant.emitted.has('out+' + w.id) &&
+      w.startMin <= t + this.outagePrep.leadMin + eps && w.endMin > t + eps);
+  }
+  // 计划停运开始的阻碍；null 表示可以开始。excludeUnit 用于判断某台在线机组是否为准备所需。
+  outageBlocker(w, view, excludeUnit = null) {
+    const id = w.element;
+    const unit = view.actual.units.find(u => u.id === id);
+    // 柴发黑启动机组在失电恢复期间（D/B）不检修。
+    const bsUnit = this.config.blackstart?.sourceKind === 'genset' && this.config.blackstart.unitId === id;
+    if (unit && bsUnit && ['D','B'].includes(view.mode)) return 'BLACKSTART_SOURCE';
+    if (unit) return ['OFF','LOCKED'].includes(unit.phase) ? null : 'UNIT_RUNNING';
+    if (!this.storage.has(id)) return null;
+    if (view.mode === 'B') return 'BLACKSTART_IN_PROGRESS';
+    if (view.mode !== 'I') return null;
+    const rows = this.storages(view).filter(r => r.id !== id);
+    const online = this.unitsOnline(view).filter(u => u.phase === 'ONLINE' && u.id !== id && u.id !== excludeUnit);
+    // 退出的是孤网参考储能时须有在线机组同帧接管参考（F03）。
+    if (view.reference.kind === 'ess' && view.reference.id === id && !online.length) return 'NO_ALTERNATE_REFERENCE';
+    const cap = sum(rows.map(r => r.dcap)) + sum(online.map(u => u.max));
+    const peak = Math.max(this.forecastNetPeak(view, Math.min(w.endMin, view.timeMin + 60)).mw, 0);
+    return cap < 1.1 * peak - tolMW ? 'POWER' : null;
+  }
+  plannedOutageClearance(w, view) {
+    const t = view.timeMin, reason = this.outageBlocker(w, view);
+    if (!reason) {
+      this.log(t, 'PLANNED_OUTAGE_START', {id:w.id, element:w.element, deferredMin:t - w.plannedStartMin});
+      return {ok:true};
+    }
+    const forced = t + this.plant.plannedRetryMin > w.plannedStartMin + w.maxDeferMin + eps;
+    if (forced) this.log(t, 'PLANNED_OUTAGE_FORCED', {id:w.id, element:w.element, reason, deferredMin:t - w.plannedStartMin});
+    else if (!this.outageLogged.has(w.id + '/' + reason)) {
+      this.outageLogged.add(w.id + '/' + reason);
+      this.log(t, 'PLANNED_OUTAGE_DEFERRED', {id:w.id, element:w.element, reason});
+    }
+    return {ok:false, reason};
+  }
+
   // ---------- P4～P6 ----------
   afterFrame(view) {
     const t = view.timeMin;
     if (view.mode === 'D') return this.recover(view);
     if (view.mode === 'B') {
-      return {supply:{balanceBy:this.config.blackstart.storageId, storageMW:{},
-        renewableMW:Object.fromEntries(Object.keys(view.renewableAvailableMW ?? {}).map(id => [id, 0]))}};
+      // B 态由黑启动源平衡：储能黑启动为黑启动储能；柴发黑启动为黑启动机组（建压带载前无平衡源，交流辅电记 0）。
+      const genset = this.config.blackstart.sourceKind === 'genset';
+      const unitOnline = genset && this.unitsOnline(view).some(u => u.id === this.config.blackstart.unitId && u.phase === 'ONLINE');
+      return {supply:{balanceBy:genset ? (unitOnline ? this.config.blackstart.unitId : null) : this.config.blackstart.storageId,
+        storageMW:{}, unitMW:{}, renewableMW:Object.fromEntries(Object.keys(view.renewableAvailableMW ?? {}).map(id => [id, 0]))}};
     }
     const wake = [];
     // 模式命令：并网恢复、计划离网。
@@ -341,6 +393,17 @@ class Ems {
       const capability = sum(rows.map(r => r.dcap)) + sum(this.unitsOnline(view).filter(u => u.phase === 'ONLINE').map(u => u.max));
       const peak = Math.max(this.forecastNetPeak(view, Math.min(win.endMin, t + 60)).mw, 0);
       if (capability < 1.1 * peak - tolMW) {
+        // V1.9 公网计划停电不可推迟：先按等级切可切负荷到离网能力以内再计划离网，不等失网后被动转换。
+        if (win.gridOutage && this.allowShed) {
+          const served = view.actual.loads.filter(g => g.served && g.stage > 0);
+          const stage = served.length ? Math.min(...served.map(g => g.stage)) : null;
+          if (served.length && this.once(t, 'L01/' + stage)) {
+            const ids = served.filter(g => g.stage === stage).map(g => g.id);
+            this.log(t, 'PLANNED_ISLAND_SHED', {window:win.id, ids, stage, capabilityMW:capability, peakMW:peak});
+            this.shedStep = view.step;
+            return {actions:[{rule:'L01', cause:'capacity', ids, actual:true, approved:true, token:this.token('pi-shed/' + stage)}]};
+          }
+        }
         if (this.once(t, 'M02-defer-power')) this.log(t, 'PLANNED_ISLAND_DEFERRED', {window:win.id, reason:'POWER', capabilityMW:capability, peakMW:peak});
         wake.push(this.profiles.nextChange(t));
         return null;
@@ -355,7 +418,7 @@ class Ems {
     }
     // 计划离网期间公网仍可用：储能降到启机阈值且在线机组带不起净负荷时提前结束离网，不走减载或受控停机。
     let abort = false;
-    if (view.mode === 'I' && win && this.islandDone.has(win.id)) {
+    if (view.mode === 'I' && win && !win.gridOutage && this.islandDone.has(win.id)) {
       const soc = this.groupSoc(view, this.storages(view));
       const unitCap = sum(this.unitsOnline(view).filter(u => u.phase === 'ONLINE').map(u => u.max));
       const net = this.loadMW(view) * (1 + this.profiles.lossRatio) - sum(Object.values(this.renewables(view)));
@@ -409,7 +472,7 @@ class Ems {
       // 受控停机后须 K16 接续窗口成立才可能进入 B；窗口未成立时不上报，避免许可反复过期。
       const k16Pending = view.controlledShutdown && !bs.k16;
       // 黑启动储能处于退出中时不是合格黑启动源（K11），修复后再上报。
-      const sourceOut = Boolean(view.actual.outages[this.config.blackstart.storageId]?.length);
+      const sourceOut = Boolean(view.actual.outages[bs.sourceId]?.length);
       // M08 后孤网能否维持：黑启动储能高于孤网放电下限（含 SOC_bs 预留），或在线新能源足以供交流辅电并留出最小充电功率。
       // 两者都不满足时 M08 后会立即失衡再失电，此时不发起黑启动，等曲线下一分段（如日出）再判。
       const sustain = this.blackstartSustainable(view);
@@ -419,19 +482,31 @@ class Ems {
       }
       const ready = !sourceOut && bs.energyOK && sustain.ok && bs.attempts < bs.retry.maxAttempts && retryDue <= t + eps && gridWaitDue <= t + eps && !k16Pending;
       if (k16Pending && bs.pvSinceMin !== null) wake.push(bs.pvSinceMin + this.config.blackstart.pvStableMin);
+      // 柴发黑启动源闭锁时，到复归时刻再判。
+      if (bs.sourceKind === 'genset' && !bs.energyOK) {
+        const u = view.actual.units.find(x => x.id === bs.sourceId);
+        if (u?.retryDueMs != null) wake.push(u.retryDueMs / 60000 + 1e-6);
+      }
       if (ready && view.recovery.k11Other !== true && this.once(t, 'K11')) {
         this.log(t, 'BLACKSTART_REQUESTED', {attempt:bs.attempts + 1, k16:bs.k16, controlledShutdown:view.controlledShutdown});
         return {frame:{recovery:{k11Other:true, validUntilMin:t + this.k11ValidityMin,
           ...(this.projectType === 'grid_tied' ? {deadBusGridComplete:false, gridRestorePriority:false} : {})}}};
       }
       for (const due of [gridWaitDue, retryDue]) if (due > t + eps) wake.push(due);
-      if (!bs.energyOK && this.once(t, 'bs-energy')) this.log(t, 'BLACKSTART_ENERGY_INSUFFICIENT', {});
+      // 只在源状态由可用变为不可用时记一条，避免每次唤醒重复记录。
+      if (!bs.energyOK && this.bsSourceWasOK !== false) {
+        this.log(t, bs.sourceKind === 'genset' ? 'BLACKSTART_UNIT_UNAVAILABLE' : 'BLACKSTART_ENERGY_INSUFFICIENT',
+          {sourceId:bs.sourceId});
+      }
+      this.bsSourceWasOK = bs.energyOK;
     }
     const due = wake.filter(x => Number.isFinite(x) && x > t + eps);
     return {supply, wakeMin:due.length ? Math.min(...due) : null};
   }
 
   blackstartSustainable(view) {
+    // 柴发黑启动：M08 后由机组带载（燃料按充足计），可持续判据只用于储能黑启动。
+    if (this.config.blackstart.sourceKind === 'genset') return {ok:true, source:'genset'};
     const id = this.config.blackstart.storageId, s = this.storage.get(id);
     const floorI = Math.max(s.auxCutoffMWh ?? s.minMWh ?? 0, this.soc.bs != null ? this.soc.bs * s.baseMWh : 0);
     const essOk = view.energyMWh[id] > floorI + 0.01 * s.baseMWh;
@@ -660,9 +735,25 @@ class Ems {
           reason = 'RESTORE_CAPACITY';
       }
     } else if (view.mode === 'G' && plan.deficitMW > tolMW && units.some(u => this.units.get(u.id).allowGrid)) reason = 'IMPORT_LIMIT';
+    // V1.9 计划停运准备：孤网中储能待检而缺替代参考或功率，或在线待检机组停下后带不起负荷时，提前起替代机组。
+    const soon = this.plannedOutagesSoon(view);
+    const soonIds = new Set(soon.map(w => w.element));
+    for (const w of this.plant.outages) if (w.planned === true && !this.plant.emitted.has('out+' + w.id)) {
+      const prepAt = w.startMin - this.outagePrep.leadMin;
+      if (prepAt > t + eps) wake.push(prepAt);
+    }
+    if (!reason && view.mode === 'I') {
+      for (const w of soon) {
+        const b = this.outageBlocker(w, view);
+        const unitNeeded = b === 'UNIT_RUNNING' && online.some(u => u.id === w.element) &&
+          sum(plan.rows.map(r => r.dcap)) + sum(online.filter(u => u.id !== w.element).map(u => u.max)) <
+            1.1 * Math.max(0, this.forecastNetPeak(view, Math.min(w.endMin, t + 60)).mw) - tolMW;
+        if (b === 'NO_ALTERNATE_REFERENCE' || b === 'POWER' || unitNeeded) { reason = 'PLANNED_OUTAGE_PREP'; break; }
+      }
+    }
     if (reason && !pending.length) {
       const candidate = this.unitOrder.map(id => units.find(u => u.id === id)).find(u => u && u.phase === 'OFF' &&
-        !view.actual.outages[u.id]?.length && (view.mode === 'I' || this.units.get(u.id).allowGrid) &&
+        !view.actual.outages[u.id]?.length && !soonIds.has(u.id) && (view.mode === 'I' || this.units.get(u.id).allowGrid) &&
         (u.maxAttempts == null || u.attempts < u.maxAttempts));
       if (candidate) {
         const readyMs = (candidate.offSinceMs ?? -Infinity) + (candidate.minOffMs ?? 0);
@@ -679,7 +770,18 @@ class Ems {
       const p = this.units.get(u.id);
       const isRef = view.reference.kind === 'genset' && view.reference.id === u.id;
       if (isRef) continue;
+      // 计划储能停运的准备机组：停下后停运许可不再成立的不停。
+      if (!soonIds.has(u.id) && soon.some(w => this.storage.has(w.element) && this.outageBlocker(w, view, u.id) !== null &&
+        this.outageBlocker(w, view) === null)) continue;
       let stop = false;
+      // 待检机组：并网态直接停；孤网中其余储能与机组能带 1.1 倍净负荷峰值时停。
+      if (soonIds.has(u.id)) {
+        const w = soon.find(x => x.element === u.id);
+        const others = sum(online.filter(o => o.id !== u.id).map(o => o.max));
+        const essOk = soc !== null && soc > this.soc.shed + this.soc.delta;
+        const peak = Math.max(plan.netMW, this.forecastNetPeak(view, Math.min(w.endMin, t + 60)).mw);
+        if (view.mode !== 'I' || (essOk ? sum(plan.rows.map(r => r.dcap)) : 0) + others >= 1.1 * Math.max(0, peak) - tolMW) stop = true;
+      }
       if (view.mode === 'G' && !p.allowGrid) stop = true;
       if (view.mode === 'I' && soc !== null && soc >= this.stopSoc - 1e-12) {
         const essCap = sum(plan.rows.map(r => r.dcap));
@@ -772,6 +874,9 @@ class Ems {
     const unitCap = sum(units.map(u => u.max));
     const essCap = sum(plan.rows.map(r => r.dcap));
     const imp = view.mode === 'G' && this.respectImportLimit ? this.importLimit(view) : Infinity;
+    // 公网计划停电前的离网准备期内不在并网态复载（复载后又须为离网切除）。
+    const win = view.mode === 'G' ? this.islandWindow(t) : null;
+    if (win?.gridOutage && !this.islandDone.has(win.id)) return {feasible:false, reason:'PLANNED_ISLAND_PENDING'};
     if (view.mode === 'I' && plan.soc !== null && plan.soc < this.soc.shed + this.soc.delta + this.restoreSocMargin - 1e-12)
       return {feasible:false, reason:'SOC_MARGIN'};
     // 储能已低于启机阈值时，复载后的净负荷须能由在线机组持续承担，避免复载—再减载往复。

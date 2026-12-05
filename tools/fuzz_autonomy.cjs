@@ -108,6 +108,14 @@ function generate(seed, {days} = {}) {
   if (gridTied) ems.gridMode = pick(['self_consumption', 'peak_shaving', 'backup']);
   if (ems.gridMode === 'peak_shaving') ems.peakShavingMW = round(peak * uni(0.4, 1));
   if (r() < 0.3) ems.dispatchPermit = {delayMin:pick([0, 5, 10]), validityMin:60};
+  // V1.9：部分工况改用柴发作黑启动源。放在最后抽签，不改变其余字段的随机序列。
+  if (units.length && r() < 0.3) {
+    config.blackstart = {sourceKind:'genset', unitId:units[0].id, steps:blackstart.steps.map(x => ({...x, timeout_s:900}))};
+    delete plant.blackstart;
+  }
+  // V1.9：部分停运标为计划停运（同样放在最后抽签）。
+  for (const o of outages) if (r() < 0.4) { o.planned = true; if (r() < 0.5) o.maxDeferMin = pick([0, 60, 240]); }
+  for (const g of gridOutages) if (r() < 0.4) g.planned = true;
   return {
     format:'fsm-mg/autonomous@1', description:'fuzz seed ' + seed,
     scenario:{islandId:'FUZZ-' + seed, stepMin, endMin,
@@ -159,12 +167,25 @@ function softChecks(spec, out) {
       if (until - covered > 120) w.push({code:'STUCK_ISLAND', from:t.timeMin, until, covered});
     }
   }
+  // V1.9 严格下网限值：并网态下网超限而可切负荷（stage>0）仍在供电，即“超限就切负荷”未执行。
+  const impLimit = spec.ems?.importLimitMW ?? out.engine.pccExchange?.limits?.maxImportMW ?? null;
+  if (out.intervals && impLimit !== null && spec.ems?.respectImportLimit !== false) {
+    const stage = new Map(spec.scenario.config.loads.map(g => [g.id, g.stage]));
+    for (const row of out.intervals) {
+      if (row.mode !== 'G' || row.gridMW <= impLimit + 1e-3) continue;
+      const sheddable = row.loads.filter(g => (stage.get(g.id) ?? 0) > 0 && g.servedMW > 1e-6);
+      if (sheddable.length) {
+        w.push({code:'IMPORT_LIMIT_NOT_ENFORCED', at:row.startMin, gridMW:row.gridMW, limitMW:impLimit, served:sheddable.map(g => g.id)});
+        break;
+      }
+    }
+  }
   // 并网态缺供而下网仍有余量（未受下网限值约束）连续超过 30 min：复载不及时。
   if (out.intervals) {
     let run = 0, from = null;
     for (const row of out.intervals) {
       const ens = row.loads.reduce((a, g) => a + g.demandMW - g.servedMW, 0);
-      const limit = out.engine.pccExchange?.limits?.maxImportMW ?? Infinity;
+      const limit = spec.ems?.importLimitMW ?? out.engine.pccExchange?.limits?.maxImportMW ?? Infinity;
       const headroom = (spec.ems?.respectImportLimit === false ? Infinity : limit) - row.gridMW;
       if (row.mode === 'G' && ens > 1e-6 && headroom > ens * (1 + (spec.profiles.lossRatio ?? 0)) * 1.02 + 1e-6 && !row.loads.some(g => g.approvedOutage)) {
         if (from === null) from = row.startMin;

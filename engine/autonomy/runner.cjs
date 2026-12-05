@@ -102,6 +102,7 @@ function prepare(spec) {
   const plant = new Plant(scenario, spec.plant, spec.events, defaults);
   plant.profiles = profiles;
   const ems = new Ems(scenario, spec.ems, spec.events, plant, profiles, defaults);
+  plant.clearance = (w, view) => ems.plannedOutageClearance(w, view);
   return {scenario, profiles, plant, ems, parameterDefaults};
 }
 
