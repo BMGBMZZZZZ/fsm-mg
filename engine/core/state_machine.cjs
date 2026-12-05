@@ -9,7 +9,9 @@
 // V1.6：最大下网功率以报装容量（视在功率）为基数，按功率因数折算为有功。
 // V1.7：解析边界吸附相邻自然边界；平衡储能到放电下限且无在线机组时派生 M05；恢复类事实可带有效期。
 // V1.8：平衡储能到放电下限且有在线机组时，按简化 K14 自动派生 F03（由参考机组平衡）或 M05。
-// 详见 docs/engine-review.md。
+// V1.9：对照 IEEE Std 2030.7/2030.8/1547.4/2030.9 增加按配置开启的校核：再并网同期证据与非计划离网后的延长稳定时间、
+// 孤网备用裕度、应急调度指令（EDO）预案、保护定值区留痕。未配置时结果不变。
+// 详见 docs/engine-review.md 与 docs/ieee-alignment.md。
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -25,6 +27,7 @@ const { applyUnitRanges } = require('./unit_range.cjs');
 const { buildModeIndex } = require('./mode_index.cjs');
 const {sourceKinds,checkPowerMap,pvResourceMW} = require('./renewables.cjs');
 const {windowStepClock} = require('./step_clock.cjs');
+const ieee = require('./ieee_checks.cjs');
 
 const eps = 1e-9;
 const roundSoc = x => Math.round(x * 1e12) / 1e12;
@@ -251,6 +254,13 @@ function runScenario(input, options = {}) {
   check(config.dispatchPermitRequired === undefined || typeof config.dispatchPermitRequired === 'boolean',
     'dispatchPermitRequired 须为布尔值');
   if (dispatchPermitRequired) check(init.projectType === 'grid_tied', 'dispatchPermitRequired 仅适用于并离网项目');
+  // V1.9：IEEE 对标校核，全部按配置开启。
+  const reconnPolicy = ieee.reconnectionPolicy(config, init.projectType, gridStableMin);
+  const reservePolicy = ieee.islandReservePolicy(config);
+  const edoPolicy = ieee.edoPolicy(config, init.projectType);
+  const settingPolicy = ieee.settingGroupPolicy(config);
+  let reserveEpisodes = [], reserveUnknown = null, edoEpisodes = [], edoOutcomes = [], lastEdo = null;
+  let activeSettingGroup = settingPolicy?.initial ?? null, settingEpisodes = [];
   let transitions = [], findings = [], steps = [], transferChecks = [];
   let supply = structuredClone(input.supply);
   let demand = { ...input.demandMW };
@@ -291,7 +301,7 @@ function runScenario(input, options = {}) {
     const sources = [__filename, require.resolve('./layers.cjs'), require.resolve('./ledger.cjs')];
     for (const name of [sources[0], require.resolve('../model/scxml_model.cjs'), modelFile, sources[1], sources[2],
       require.resolve('./blackstart.cjs'), require.resolve('./transfer.cjs'), require.resolve('./unit_range.cjs'),
-      require.resolve('./renewables.cjs'), path.join(modelDir, 'transition_rules.json')]) {
+      require.resolve('./renewables.cjs'), require.resolve('./ieee_checks.cjs'), path.join(modelDir, 'transition_rules.json')]) {
       hash.update(fs.readFileSync(name));
     }
     return hash.digest('hex');
@@ -304,6 +314,9 @@ function runScenario(input, options = {}) {
       renewableAvailableMW,pvAvailability,transitions,findings,steps,transferChecks,unitRanges,
       ...(Object.keys(recoveryValidUntil).length ? {recoveryValidUntil} : {}),
       ...(takeoverRuleUsed ? {takeoverRuleUsed} : {}),
+      ...(reservePolicy ? {reserveEpisodes,reserveUnknown} : {}),
+      ...(edoPolicy ? {edoEpisodes,edoOutcomes,lastEdo} : {}),
+      ...(settingPolicy ? {activeSettingGroup,settingEpisodes} : {}),
       ...(pendingGensetStart ? {pendingGensetStart} : {}),
       ...(activeEfficiencies.size ? {activeEfficiencies} : {}),
       ...(efficiencyChanges.length ? {efficiencyChanges} : {}),
@@ -325,6 +338,9 @@ function runScenario(input, options = {}) {
     pendingGensetStart = s.pendingGensetStart ?? null;
     recoveryValidUntil = s.recoveryValidUntil ?? {};
     takeoverRuleUsed = s.takeoverRuleUsed ?? false;
+    if (reservePolicy) ({reserveEpisodes,reserveUnknown} = s);
+    if (edoPolicy) ({edoEpisodes,edoOutcomes,lastEdo} = s);
+    if (settingPolicy) ({activeSettingGroup,settingEpisodes} = s);
     ({renewableAvailableMW,pvAvailability} = s);
     sequence = s.sequence && Object.assign(Object.create(BlackstartSequence.prototype),s.sequence);
     ({now,verifiedMin,seq,cursor,sample,bsStatus,parent,recovery,pvSince,reserveEvidence,lastReserveEvidence,supply,demand,network,
@@ -371,9 +387,80 @@ function runScenario(input, options = {}) {
         {gridStableMin,required:'X04 解除 PCC 全部退出原因，或 facts.gridAvailable=true'});
     }
     const since = gridAvailability.sinceMin;
-    if (since !== null && now - since + eps < gridStableMin) {
+    const requiredMin = requiredGridStableMin();
+    if (since !== null && now - since + eps < requiredMin) {
       throw unresolved('GRID_STABLE_TIME_NOT_MET','公网侧连续可用时长未达 T_stab',
-        {availableSinceMin:since,gridStableMin,earliestMin:since + gridStableMin});
+        {availableSinceMin:since,gridStableMin:requiredMin,earliestMin:since + requiredMin,
+          ...(requiredMin !== gridStableMin ? {basis:'reconnection.gridStableAfterUnplannedMin'} : {})});
+    }
+  }
+  // V1.9：IEEE Std 1547.4-2011 第 4.4.4 条：由非计划事件引起的解列，再并网前的等待时间可以延长。
+  // 最近一次离开 G 为 M01 或 M03 时取 gridStableAfterUnplannedMin。
+  function requiredGridStableMin() {
+    const extended = reconnPolicy?.gridStableAfterUnplannedMin;
+    if (extended == null) return gridStableMin;
+    const lastExit = transitions.findLast(t => t.status === 'committed' && ['M01','M02','M03'].includes(t.rule));
+    return lastExit && lastExit.rule !== 'M02' ? extended : gridStableMin;
+  }
+  // V1.9：转 G 的并网方式留痕。M04 为带电母线之间的同期并列（live/live），须有同期证据；
+  // M06、M10 为公网向失电母线送电（live/dead），属断电切换，不需要同期。
+  function reconnectionRecord(fromMode, f) {
+    if (!reconnPolicy) return null;
+    const since = gridAvailability.status === 'available' ? gridAvailability.sinceMin : null;
+    const common = {gridAvailableSinceMin:since, timeToReconnectMin:since === null ? null : now - since,
+      ...(gridStableMin === undefined ? {} : {gridStableRequiredMin:requiredGridStableMin()})};
+    if (fromMode !== 'I') return {busState:'live_dead',method:'open_transition',...common};
+    const sync = ieee.assessSyncCheck(reconnPolicy, f.syncCheck);
+    if (!sync.ok) throw unresolved(sync.code,sync.message,sync.detail);
+    return {busState:'live_live',method:sync.record?.method === 'passive' ? 'passive_synchronization' :
+      sync.record?.method === 'active' ? 'active_synchronization' : 'synchronization',
+      ...(sync.record ? {syncCheck:sync.record,syncLimits:reconnPolicy.syncLimits} : {}),...common};
+  }
+  const ieeeContext = () => ({
+    onlineUnits:[...layers.units.keys()].filter(id => layers.online(id) && !layers.masked(id)).sort((a,b) => a.localeCompare(b,'en')),
+    validEss:id => layers.validEss(id), storageLimit:id => storageById.get(id), energy:id => ledger.energy(id),
+    loadStage:id => layers.loads.get(id)?.stage});
+  // V1.9：逐区间核对。孤网态核备用裕度，并网态更新 EDO 预案，各运行方式核对保护定值区；均只留痕、不停算。
+  function checkIeeeInterval(flows, interval) {
+    if (reservePolicy && flows.mode === 'I') {
+      const r = ieee.assessIslandReserve(reservePolicy, flows, ieeeContext());
+      const unknownKey = r.unknown.join(',');
+      if (r.unknown.length && unknownKey !== reserveUnknown) {
+        finding('ISLAND_RESERVE_SOURCE_UNKNOWN',{sourceIds:r.unknown,required:'机组 unitRanges 或储能 dischargeMaxMW'});
+      }
+      reserveUnknown = unknownKey;
+      if (r.shortfallMW > (config.balanceToleranceMW ?? 1e-8)) {
+        const created = ieee.extendEpisode(reserveEpisodes, interval, r.basis + '|' + (r.contingencyId ?? ''),
+          {basis:r.basis,contingencyId:r.contingencyId,requiredMW:r.requiredMW,availableMW:r.availableMW,
+            maxShortfallMW:r.shortfallMW,shortfallMWh:r.shortfallMW * interval.durationHours},
+          last => { last.maxShortfallMW = Math.max(last.maxShortfallMW, r.shortfallMW);
+            last.requiredMW = Math.max(last.requiredMW, r.requiredMW); last.availableMW = Math.min(last.availableMW, r.availableMW);
+            last.shortfallMWh += r.shortfallMW * interval.durationHours; });
+        if (created) finding('ISLAND_RESERVE_SHORTFALL',{requiredMW:r.requiredMW,availableMW:r.availableMW,
+          shortfallMW:r.shortfallMW,basis:r.basis,contingencyId:r.contingencyId});
+      }
+    }
+    if (edoPolicy && flows.mode === 'G') {
+      const e = ieee.assessEdo(edoPolicy, flows, ieeeContext());
+      lastEdo = {...e,asOfMin:interval.startMin};
+      const created = ieee.extendEpisode(edoEpisodes, interval, e.status + '|' + e.shedLoadIds.join(','),
+        {status:e.status,shedLoadIds:e.shedLoadIds,shedStages:e.shedStages,formingSourceIds:e.formingSourceIds,
+          minCapacityMW:e.capacityMW,maxLoadMW:e.preEventLoadMW,minMarginMW:e.marginMW},
+        last => { last.minCapacityMW = Math.min(last.minCapacityMW, e.capacityMW);
+          last.maxLoadMW = Math.max(last.maxLoadMW, e.preEventLoadMW); last.minMarginMW = Math.min(last.minMarginMW, e.marginMW); });
+      if (created && ['insufficient','no_reference'].includes(e.status)) {
+        finding('EDO_ISLANDING_NOT_SURVIVABLE',{status:e.status,capacityMW:e.capacityMW,loadMW:e.preEventLoadMW,
+          postShedLoadMW:e.postShedLoadMW,shedLoadIds:e.shedLoadIds,...(e.unknown.length ? {unknown:e.unknown} : {})});
+      }
+    }
+    if (settingPolicy) {
+      const required = settingPolicy.required[flows.mode];
+      if (required !== undefined && activeSettingGroup !== required) {
+        const created = ieee.extendEpisode(settingEpisodes, interval, flows.mode + '|' + required + '|' + activeSettingGroup,
+          {mode:flows.mode,required,active:activeSettingGroup});
+        if (created) finding('SETTING_GROUP_MISMATCH',{mode:flows.mode,required,active:activeSettingGroup,
+          required_fact:'facts.settingGroup'});
+      }
     }
   }
   // V1.7：recovery.validUntilMin 适用于同帧上报的各项事实；不带时为长期有效，直至被新值覆盖或进入 D 时清空。
@@ -812,6 +899,12 @@ function runScenario(input, options = {}) {
     // K05 T_stab：记录帧前 PCC 位置与退出状态，用于识别本帧本侧合闸和外侧恢复可用的起算时刻。
     const pccClosedAtStart = pccClosed(), pccMaskedAtStart = pccId !== undefined && layers.masked(pccId);
     if (f.gridAvailable !== undefined) check(typeof f.gridAvailable === 'boolean', 'facts.gridAvailable 须为布尔值');
+    // V1.9：装置回传的当前保护定值区（切区收讫）。
+    if (f.settingGroup !== undefined) {
+      check(settingPolicy && typeof f.settingGroup === 'string' && f.settingGroup.trim(),
+        'facts.settingGroup 须为定值区名称，并需配置 config.settingGroups');
+      activeSettingGroup = f.settingGroup;
+    }
     if (frame) snap('S_PRE');
     if (frame?.network !== undefined) network = frame.network;
     if (frame?.powerFlowResult !== undefined) {
@@ -1069,11 +1162,12 @@ function runScenario(input, options = {}) {
       throw unresolved('BLACKSTART_EXIT_CONFLICT','同一帧既确认黑启动失败又确认已由公网复电，请按实际先后拆分事件',
         {stepId:bsStatus?.stepId ?? null,reason:bsStatus?.reason ?? null});
     }
-    let dispatchPermit = null;
+    let dispatchPermit = null, reconnection = null;
     model.send('fsm.evaluate',guard,target => {
       if (target === 'G') {
         checkGrid(frame?.reference);
         checkGridStable(pccClosedAtStart);
+        reconnection = reconnectionRecord(islandMode, f);
       }
       if (target === 'I') checkIslandPcc(islandMode === 'G' && f.gridLost !== true && ready.M02 === true);
       if (target === 'B') checkIslandPcc(false,'B');
@@ -1089,6 +1183,7 @@ function runScenario(input, options = {}) {
       if (dispatchPermit) usedDispatchPermits.push(dispatchPermit.id);
       record(transition,before,summary(),{status:'committed',guards:guard,
         ...(dispatchPermit ? {dispatchPermit} : {}),
+        ...(reconnection ? {reconnection} : {}),
         ...(transition === 'M11' ? {reasonCodes:['CONTROLLED_SHUTDOWN']} : {})});
       if (model.state === 'B') {
         sequence = new BlackstartSequence(bs.steps,now*60,blackstartOptions());
@@ -1153,6 +1248,21 @@ function runScenario(input, options = {}) {
           applyUnitRanges(unitRanges,[a],null,id=>layers.units.has(id));
       }
     }
+    // V1.9：非计划离网时，把失网前最后一个并网区间算出的 EDO 预案与本帧的实际结果对照（IEEE Std 2030.7-2017 第 6.1 条）。
+    if (edoPolicy && islandMode === 'G' && f.gridLost === true && modeChanged && lastEdo) {
+      const rule = model.context.lastTransition;
+      const actualShed = transitions.filter(t => t.timeMin === now && t.eventId === parent && t.rule === 'L01' &&
+        t.status === 'committed').flatMap(t => t.ids ?? []).sort();
+      const survivable = ['ride_through','shed_required'].includes(lastEdo.status);
+      const differences = [...(survivable !== (rule === 'M01') ? ['TRANSFER_RESULT'] : []),
+        ...(rule === 'M01' && survivable && !isDeepStrictEqual(actualShed,lastEdo.shedLoadIds) ? ['SHED_GROUPS'] : [])];
+      const outcome = {timeMin:now,eventId:parent,rule,planned:lastEdo,actual:{islanded:rule === 'M01',shedLoadIds:actualShed},
+        consistent:differences.length === 0,differences};
+      edoOutcomes.push(outcome);
+      if (differences.length) finding('EDO_OUTCOME_DIFFERS',{rule,differences,plannedStatus:lastEdo.status,
+        plannedShedLoadIds:lastEdo.shedLoadIds,actualShedLoadIds:actualShed});
+    }
+    if (modeChanged && islandMode === 'G') lastEdo = null;
     const socShedDue = sample && model.state === 'I' && model.context.shedEdge &&
       !layers.onlineCount() && !actions.some(a => a.rule === 'L01') &&
       [...layers.loads.values()].some(g=>g.stage > 0 && g.served);
@@ -1330,6 +1440,7 @@ function runScenario(input, options = {}) {
         ledger.append({...flows,startMin:now,endMin:end}, false);
       }
       if (pccLimits && flows.mode === 'G') checkPccExchange(ledger.intervals.at(-1));
+      if (reservePolicy || edoPolicy || settingPolicy) checkIeeeInterval(flows, ledger.intervals.at(-1));
       let current = soc(group);
       if (socTarget && socTarget.endMin === end && current !== null && current !== socTarget.soc &&
           Math.abs(current-socTarget.soc) <= socSnapTol) {
@@ -1367,6 +1478,16 @@ function runScenario(input, options = {}) {
       totals:{violationHours:pccEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0),
         importExcessMWh:pccEpisodes.filter(e=>e.direction === 'import').reduce((sum,e)=>sum+e.excessMWh,0),
         exportExcessMWh:pccEpisodes.filter(e=>e.direction === 'export').reduce((sum,e)=>sum+e.excessMWh,0)}}} : {}),
+    ...(reservePolicy ? {islandReserve:{status:reserveEpisodes.length ? 'shortfall' : 'adequate',policy:reservePolicy,
+      episodes:ieee.withoutKey(reserveEpisodes),
+      totals:{shortfallHours:reserveEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0),
+        shortfallMWh:reserveEpisodes.reduce((sum,e)=>sum+e.shortfallMWh,0)}}} : {}),
+    ...(edoPolicy ? {edo:{policy:edoPolicy,episodes:ieee.withoutKey(edoEpisodes),outcomes:edoOutcomes,
+      totals:{hours:Object.fromEntries(['ride_through','shed_required','insufficient','no_reference'].map(statusName =>
+        [statusName,edoEpisodes.filter(e=>e.status === statusName).reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0)]))}}} : {}),
+    ...(settingPolicy ? {settingGroups:{status:settingEpisodes.length ? 'mismatch' : 'consistent',required:settingPolicy.required,
+      active:activeSettingGroup,episodes:ieee.withoutKey(settingEpisodes),
+      totals:{mismatchHours:settingEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0)}}} : {}),
     ...(parameterDefaults.length ? {parameterDefaults} : {}),
     ...(activeEfficiencies.size ? {storageEfficiencies:Object.fromEntries(activeEfficiencies)} : {}),
     ...(efficiencyChanges.length ? {storageEfficiencyChanges:efficiencyChanges} : {}),
@@ -1388,7 +1509,8 @@ function finalizeIndexes(result) {
   }
 }
 
-module.exports = { runScenario, finalizeIndexes };
+module.exports = { runScenario, finalizeIndexes,
+  buildIeeeReport: (...args) => require('./ieee_report.cjs').buildIeeeReport(...args) };
 if (require.main === module) {
   try {
     const [, , file, output] = process.argv;

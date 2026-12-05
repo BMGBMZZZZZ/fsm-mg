@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.8
+# 单岛状态机模型 V1.9
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -48,7 +48,18 @@
 - **机组平衡。** 孤网中 `supply.balanceBy` 可为参考机组。功率变化先由参考机组承担，再按可调余量从大到小分给其他有可达范围的在线机组，各机组均不越出可达范围。
 - **扩展阶段。** 柴发黑启动（D 态由柴发自启动建压、逐步带载后进入 I）与 F04 一并列入扩展阶段，计划见[引擎修订记录](engine-review.md)第 8.1 节。
 
-[岛级模型原文](../engine/model/TR4_V1_8.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.9（2026-12-05）。** 转换结构不变。对照 IEEE Std 2030.7-2017、IEEE Std 2030.8-2018、IEEE Std 1547.4-2011 和 IEEE Std 2030.9-2019，以下由回放引擎按配置执行，未配置时结果与 V1.8 相同。逐条对照、算法和验算见[对照 IEEE 标准的差距分析](ieee-alignment.md)。
+
+- **与 IEEE Std 2030.7-2017 图 4 的对应。** G、I 为稳态 SS1、SS2。M01、M03 属 T1（非计划离网），M02 属 T2（计划离网），M04、M06、M10 属 T3（再并网），B 及 M07～M09 属 T4（黑启动）。D、M05、M11 在该标准中没有对应项。
+- **再并网同期证据。** 配置 `reconnection.syncLimits` 后，M04 提交帧须给出 `facts.syncCheck`（压差、频差、相角差、相序）。缺失、超限或相序不一致分别以 `SYNC_CHECK_REQUIRED`、`SYNC_LIMITS_EXCEEDED`、`SYNC_PHASE_ROTATION` 停算。限值由项目给出，引擎不设默认值。M06、M10 是公网向失电母线送电，不需要同期。转 G 的转换记录 `reconnection` 字段。
+- **非计划离网后的稳定时间。** 配置 `reconnection.gridStableAfterUnplannedMin` 后，最近一次离开 G 为 M01 或 M03 时，T_stab 取该值（IEEE Std 1547.4-2011 第 4.4.4 条）。
+- **孤网备用裕度。** 配置 `islandReserve` 后，孤网态逐区间计算在线机组与储能的上调备用，可选 N-1（`coverLargestUnit`）。不足时段汇总到 `result.islandReserve`，只记录、不停算。
+- **应急调度指令（EDO）预案。** 配置 `edo` 后，并网态逐区间按当前实况算出“此刻非计划离网”能否由本地电源接续、须切哪些负荷组，汇总到 `result.edo`。实际发生 M01 或 M03 时与预案对照，不一致记 `EDO_OUTCOME_DIFFERS`。预案不改变 M01、M03 的提交条件。
+- **保护定值区。** 配置 `settingGroups` 后，按 `facts.settingGroup` 跟踪当前定值区；与运行方式要求不一致的时段汇总到 `result.settingGroups`，只记录、不停算。
+- **IEEE 报告。** `buildIeeeReport(result)` 或命令行 `--ieee-report <文件>` 另行输出调度模式时间线、离网与停电过程的用时、SAIFI／SAIDI／ASAI／MAIDI、各类事件现场须采集的 SOE／OSC／CDC，以及 IEEE Std 2030.8-2018 试验类别的覆盖情况。
+- **只核稳态功率。** 备用与 EDO 不核切换瞬间的频率、电压暂态和保护动作。
+
+[岛级模型原文](../engine/model/TR4_V1_9.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -77,6 +88,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.9 可选参数 | `config.reconnection`（`syncLimits`、`requireSyncCheck`、`gridStableAfterUnplannedMin`）与 `facts.syncCheck`、`config.islandReserve`（`minMW`、`minRatio`、`coverLargestUnit`）、`config.edo`（`reserveRatio`、`renewables`）、`config.settingGroups`（`required`、`initial`）与 `facts.settingGroup`、`config.loads[].customers`、`config.reliability.sustainedMin` | 依次对应再并网同期与非计划离网后的 T_stab、孤网备用裕度、EDO 预案、保护定值区，以及 IEEE 报告中可靠性指标的用户数和持续停电界限。单位与默认值见[对照 IEEE 标准的差距分析](ieee-alignment.md)第 3 节 |
 | V1.3～V1.8 可选参数 | `config.soc.isl`（0～1）、`config.gridStableMin`（分钟）、`config.blackstart.maxDurationMin`（分钟）、`steps[].entry_timeout_s` 与 `steps[].check_timeout_s`（秒）、`facts.gridAvailable`（布尔）、`config.dispatchPermitRequired`（布尔）与 `facts.dispatchPermit`、`config.pcc`、`blackstart.retry`、`blackstart.minChargeMW` 与 `rechargeHours`、`recovery.blackstartRetryReset`、`recovery.validUntilMin`（分钟）、`config.gensetTakeover`（`enabled`、`reserveRatio`） | 依次对应计划离网 SOC 门槛、K05 的 T_stab、黑启动总时长上限、步骤入口与校核时限、无 PCC 退出记录时的公网恢复可用时刻，调度逐次许可、并网点交换功率限值、黑启动重试与 K16 门槛，以及恢复类事实的有效期、储能耗尽时的机组自动接管。未配置时采用的默认值列入 `result.parameterDefaults`。配置黑启动的项目必须设置 `soc.bs`，启用 SOC_bs 的项目做计划离网时必须配置 `soc.isl`，10(6)～35 kV 并网的项目应开启 `dispatchPermitRequired` |
 
 同一时刻的反馈放入一帧，时刻取自起点后的相对分钟。相同事件 ID 和内容可重传，同一 ID 有冲突或同刻拆成多帧会被拒绝。回放器完成区间积分、设备反馈和守卫判定后，向 SCXML 提交 `fsm.soc` 与 `fsm.evaluate` 等内部事件。规则表的 `dispatch_phases` 记录 P0～P6 的同刻执行顺序。
@@ -97,4 +109,4 @@
 
 本模型服务于离线事件回放和电力电量核账。实际设备发令、并列许可、保护整定及动态稳定校核由外部系统与工程专业完成。状态机使用其反馈和核验结果。
 
-[能量账本](../engine/core/ledger.cjs) · [潮流与短路断面索引](../engine/core/mode_index.cjs)
+[能量账本](../engine/core/ledger.cjs) · [潮流与短路断面索引](../engine/core/mode_index.cjs) · [IEEE 对标校核](../engine/core/ieee_checks.cjs) · [IEEE 报告](../engine/core/ieee_report.cjs)

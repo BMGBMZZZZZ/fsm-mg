@@ -1,0 +1,63 @@
+{
+  "islandId": "ISLAND-IEEE-SIM",
+  "stepMin": 15,
+  "endMin": 60,
+  "init": { "projectType": "grid_tied", "initialMode": "G", "approved": true },
+  "config": {
+    "reference": { "kind": "grid", "id": "PCC" },
+    "sources": [{ "id": "ESS1", "kind": "ess", "online": true }],
+    "storage": [{ "id": "ESS1", "baseMWh": 2, "energyMWh": 1.6, "minMWh": 0.1, "maxMWh": 2,
+      "chargeEfficiency": 1, "dischargeEfficiency": 1, "dischargeMaxMW": 0.6, "chargeMaxMW": 0.6 }],
+    "soc": { "ids": ["ESS1"], "bs": null, "shed": 0.25, "start": null, "delta": 0.02 },
+    "units": [],
+    "switches": [{ "id": "PCC", "closed": true }],
+    "loads": [
+      { "id": "CRIT", "stage": "never", "served": true, "customers": 10 },
+      { "id": "FLEX", "stage": 1, "served": true, "customers": 40 }
+    ],
+    "restMs": 0,
+    "gridStableMin": 1,
+    "reconnection": {
+      "syncLimits": { "dVpct": 5, "dfHz": 0.2, "dPhiDeg": 15 },
+      "gridStableAfterUnplannedMin": 5
+    },
+    "islandReserve": { "minRatio": 0.3 },
+    "edo": { "reserveRatio": 0, "renewables": "none" },
+    "settingGroups": { "required": { "G": "A", "I": "B" }, "initial": "A" }
+  },
+  "demandMW": { "CRIT": 0.5, "FLEX": 0.4 },
+  "supply": { "balanceBy": "grid" },
+  "events": [
+    {
+      "id": "utility-trip", "timeMin": 20,
+      "facts": { "gridLost": true, "fastTransfer": true },
+      "actions": [
+        { "rule": "X01", "id": "PCC", "token": "pcc-trip", "actual": true, "reason": "UTILITY", "closed": false },
+        { "rule": "L01", "token": "edo-shed-flex", "cause": "capacity", "approved": true, "actual": true }
+      ],
+      "reference": { "kind": "ess", "id": "ESS1" },
+      "supply": { "balanceBy": "ESS1" }
+    },
+    { "id": "relays-on-island-group", "timeMin": 21, "facts": { "settingGroup": "B" } },
+    { "id": "load-reduced", "timeMin": 35, "demandMW": { "CRIT": 0.4 } },
+    {
+      "id": "utility-restored", "timeMin": 40,
+      "facts": { "gridAvailable": true },
+      "actions": [{ "rule": "X04", "id": "PCC", "token": "pcc-ok", "actual": true, "reason": "UTILITY" }]
+    },
+    {
+      "id": "resynchronisation", "timeMin": 50,
+      "facts": {
+        "resyncComplete": true, "settingGroup": "A",
+        "syncCheck": { "dVpct": 1.5, "dfHz": 0.05, "dPhiDeg": 6, "phaseRotationOk": true, "method": "active" }
+      },
+      "actions": [{ "rule": "X03", "id": "PCC", "token": "pcc-close", "actual": true, "approved": true, "closed": true }],
+      "reference": { "kind": "grid", "id": "PCC" },
+      "supply": { "balanceBy": "grid" }
+    },
+    {
+      "id": "restore-flex", "timeMin": 55,
+      "actions": [{ "rule": "L02", "token": "restore-flex", "ids": ["FLEX"], "approved": true, "actual": true }]
+    }
+  ]
+}

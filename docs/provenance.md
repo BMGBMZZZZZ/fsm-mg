@@ -6,11 +6,11 @@
 
 | 对象 | 版本或来源 | 对应内容 |
 | --- | --- | --- |
-| 岛级模型和规则 | 当前为 TR4 V1.8，2026-12-01 | [SCXML](../engine/model/TR4_V1_8.scxml)与[规则表](../engine/model/transition_rules.json)由 V1.2 逐版修订至 V1.8，改动见[引擎修订记录](engine-review.md)第 4 节和规则表 `revision_notes`。标准依据含 GB/T 33589-2026、GB/T 47850-2026（原文已读）。三项 SHA-256 记录在[完整性清单](../engine/core/model_integrity.cjs) |
+| 岛级模型和规则 | 当前为 TR4 V1.9，2026-12-05 | [SCXML](../engine/model/TR4_V1_9.scxml)与[规则表](../engine/model/transition_rules.json)由 V1.2 逐版修订至 V1.9，改动见[引擎修订记录](engine-review.md)第 4 节、[对照 IEEE 标准的差距分析](ieee-alignment.md)和规则表 `revision_notes`。标准依据含 GB/T 33589-2026、GB/T 47850-2026，以及 V1.9 对照的 IEEE Std 2030.7-2017、IEEE Std 2030.8-2018、IEEE Std 1547.4-2011、IEEE Std 2030.9-2019（原文均已读）。三项 SHA-256 记录在[完整性清单](../engine/core/model_integrity.cjs) |
 | 岛级模型和规则（上一版） | TR4 V1.2，2026-11-18 | 原件保存在 [EMS 参考包运行依赖](../history/ems/算例/运行依赖/)，SCXML 与规则表的 SHA-256 分别为 `6442126d…effa68`、`b46d1130…a373`，与原 EMS 参考包、阶段一归档和 V2 引擎字节一致 |
 | 早期 EMS 参考包 | `EMS调度参考包_20261120/算例/运行依赖/` | 原始单岛回放、准稳态与 EMS 封装、定值区管理。装置切区请求、生效与收讫属于该封装层 |
 | 阶段一工程及归档 | `阶段一/工程/扩展/`、`归档/阶段一/软件/阶段一/工程/扩展/版本记录.md` | v1.0 保留扩展补丁。v1.1 归档记录了预编译与严格双模式、检查点和断点恢复的演进 |
-| 独立运行时 | `phase1_v2/engine/`，引擎 2.0.0 | [回放入口](../engine/core/state_machine.cjs)及其依赖含设备分层、能量核账、黑启动、接管校核、潮流与短路方式索引。迁入时 16 个文件均保留原字节。2026-11 修订和 V1.3～V1.8 改动了其中 `state_machine.cjs`、`layers.cjs`、`blackstart.cjs`、`model_integrity.cjs` 与模型加载路径，见[引擎修订记录](engine-review.md) |
+| 独立运行时 | `phase1_v2/engine/`，引擎 2.0.0 | [回放入口](../engine/core/state_machine.cjs)及其依赖含设备分层、能量核账、黑启动、接管校核、潮流与短路方式索引。迁入时 16 个文件均保留原字节。V1.9 新增 `ieee_checks.cjs` 与 `ieee_report.cjs`。2026-11 修订和 V1.3～V1.9 改动了其中 `state_machine.cjs`、`layers.cjs`、`blackstart.cjs`、`model_integrity.cjs` 与模型加载路径，见[引擎修订记录](engine-review.md) |
 | 阶段一宿主 | `phase1_v2/elgrid_phase1/`、`phase1_v2/engine/runner.cjs` | 2.2.0 对应上层工作台与 Python 包。年调度、优化、批量工况和工程项目文件由宿主管理 |
 
 上游的详细设计 V1.1、方法说明 V1.0 和上一版规则表在当前 EL-grid 目录中仅见文件名引用。具体名称及章节可从规则表的 `sources` 与各规则的 `refs` 查到。
@@ -22,6 +22,7 @@
 | [15 分钟桥接](../examples/grid-loss-bridge.json) | `EMS调度参考包_20261120/算例/运行依赖/场景_失网柴发桥接.json` | 沿用原合成状态机场景 |
 | [24 小时回放](../examples/ems-day.json) | `EMS调度参考包_20261120/算例/输入.json` | 原包标注 `synthetic`。提取 `scenario` 对象，直接回放，保留原始事件时刻与源荷输入 |
 | [黑启动](../examples/blackstart.json) | `阶段一/工程/scenarios/blackstart_case.cjs`、`阶段一/工程/tests/wp6_blackstart_case.test.cjs` | 保留三步及反馈次序，用合成设备和功率重建 12 分钟算例，时间从 0 开始。V1.5 按 GB/T 47850-2026 第 4.3 条补 `soc.bs = 0.2`，即 (minMWh + budgetMWh)/baseMWh，使预留恰为黑启动能量预算 |
+| [对照 IEEE 标准的离网与再并网](../examples/ieee-islanding-cycle.json) | 无，V1.9 新建 | 60 分钟合成算例，手算过程见[差距分析](ieee-alignment.md)第 8 节 |
 
 旧版验收记录可在 `阶段一/工程/交付/` 的《A1单岛开关与G1默认停算》《A2与G6失网恢复验收》《WP8_黑启动断面合成验收》中查阅。实际项目的 S0～S7 年度工况、场址曲线、现场拓扑及计算结果保存在工程目录。
 

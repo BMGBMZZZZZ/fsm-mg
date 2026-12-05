@@ -439,10 +439,28 @@ node history/ems/verify.cjs
 | `examples/blackstart.json` | `soc.bs` 由 null 改为 0.2，即 (minMWh + budgetMWh)/baseMWh |
 | `docs/model.md`、`docs/provenance.md`、`README.md`、`history/README.md`、`history/current/README.md`、`history/current/receipt.json`、`history/index.json` | 同步版本、行为说明、来源声明、测试数量与回执版本号 |
 
+## 11 V1.9：对照 IEEE 微电网标准
+
+本节为 V1.9 的摘要，逐条对照、参数、算法和验算案例见[对照 IEEE 标准的差距分析](ieee-alignment.md)。第 1～10 节记录的是 V1.8 定稿时的状态，其中的文件名 `TR4_V1_8` 和测试数量未改写。
+
+| 项目 | 依据 | 实施 | 性质 |
+| --- | --- | --- | --- |
+| M04 同期证据 | IEEE Std 2030.7-2017 第 7.2.4 条 a；IEEE Std 1547.4-2011 第 4.4.4 条 | `config.reconnection.syncLimits` 与 `facts.syncCheck` | 缺失或超限停算 |
+| 非计划离网后的 T_stab | IEEE Std 1547.4-2011 第 4.4.4 条 | `reconnection.gridStableAfterUnplannedMin` | 未满足停算 |
+| 孤网备用裕度 | IEEE Std 1547.4-2011 第 4.4.3 条 | `config.islandReserve`，`result.islandReserve` | 只留痕 |
+| 应急调度指令预案 | IEEE Std 2030.7-2017 第 6.1 条 | `config.edo`，`result.edo` | 只留痕 |
+| 保护定值区 | IEEE Std 2030.7-2017 第 7.2.2 条 c 等 | `config.settingGroups` 与 `facts.settingGroup` | 只留痕 |
+| IEEE 报告 | IEEE Std 2030.8-2018 表 1～表 5、附录 C；IEEE Std 2030.9-2019 第 13.2.1 条 | `buildIeeeReport`，`--ieee-report` | 后处理 |
+
+改动文件：`engine/core/ieee_checks.cjs`、`engine/core/ieee_report.cjs`（新增），`engine/core/state_machine.cjs`、`bin/fsm-mg.cjs`，`engine/model/TR4_V1_9.scxml` 及其 AST（由 `TR4_V1_8` 改名，只更新头部说明与模型名），`engine/model/transition_rules.json`（版本 1.9，四份 IEEE 来源，`runtime` 新增六项，K03～K06 与 M、L 各条的 refs），`engine/core/model_integrity.cjs`，`tests/ieee.test.cjs`，`examples/ieee-islanding-cycle.json`，以及各说明文档。
+
+复验结果：AST 与 SCXML 逐字节一致；79 项测试全部通过；三份原样算例在两种执行器下的输出与 V1.8 逐字节相同；回执仅 `ruleTableVersion` 由 1.8 变为 1.9；历史凭证与 EMS 历史执行器的哈希一致。检查点指纹随引擎文件变化，V1.8 保存的检查点不能在 V1.9 上恢复。
+
 ## 版本记录
 
 | 文件版本 | 日期 | 模型版本 | 内容 |
 | --- | --- | --- | --- |
+| 定稿 v1.4 | 2026-12-05 | V1.9 | 对照 IEEE Std 2030.7-2017、IEEE Std 2030.8-2018、IEEE Std 1547.4-2011、IEEE Std 2030.9-2019：再并网同期证据与非计划离网后的 T_stab、孤网备用裕度、应急调度指令预案、保护定值区留痕，新增 IEEE 报告。全部按配置开启，三份原样算例输出不变；新增第 11 节，详见 [ieee-alignment.md](ieee-alignment.md) |
 | 定稿 v1.3 | 2026-12-02 | V1.8（未改模型） | 修复长时间轴下 SOC 阈值下穿被推迟：区间止于 SOC 阈值的解析时刻时，区间末 SOC 与阈值之差不超过 1e-9 即取阈值（`state_machine.cjs` 的 `socTarget`）。修复前，时间轴到数十万分钟后 `now+minutes` 的舍入会使区间末 SOC 比阈值高约 1e-12，下穿边沿拖到下一个边界才出现；复现算例中柴发启动令晚 11.4 min，储能放空后失电。回归测试 `tests/soc_edge_precision.test.cjs`（3 项），全年回放由 el-banlance-mg 的 8760 h 算例覆盖 |
 | 定稿 v1.2 | 2026-12-01 | V1.8 | 平衡储能耗尽且有在线机组时按可达出力自动判定 F03 或 M05，孤网可由参考机组平衡；柴发黑启动与 F04 列入扩展阶段（第 8.1 节）|
 | 定稿 v1.1 | 2026-12-01 | V1.7 | 新能源装机容量按交流侧额定功率；浮点时刻吸附、储能耗尽派生 M05、恢复类事实有效期，均按简化思路处理；更新第 1、4、5、7～10 节 |

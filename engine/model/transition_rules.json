@@ -1,7 +1,7 @@
 {
   "name": "矿山微电网状态机转换规则表",
-  "version": "1.8",
-  "date": "2026-12-01",
+  "version": "1.9",
+  "date": "2026-12-05",
   "sources": [
     {
       "id": "详设 V1.1",
@@ -55,6 +55,50 @@
         "5",
         "6",
         "7"
+      ]
+    },
+    {
+      "id": "IEEE Std 2030.7-2017",
+      "file": "IEEE Standard for the Specification of Microgrid Controllers",
+      "sections": [
+        "5.3",
+        "6.1",
+        "6.2",
+        "7.1",
+        "7.2",
+        "附录 B.4"
+      ]
+    },
+    {
+      "id": "IEEE Std 2030.8-2018",
+      "file": "IEEE Standard for the Testing of Microgrid Controllers",
+      "sections": [
+        "5.1",
+        "6.1",
+        "7.1",
+        "8",
+        "附录 C"
+      ]
+    },
+    {
+      "id": "IEEE Std 1547.4-2011",
+      "file": "IEEE Guide for Design, Operation, and Integration of Distributed Resource Island Systems with Electric Power Systems",
+      "sections": [
+        "4.4",
+        "6.1",
+        "6.2",
+        "6.7"
+      ]
+    },
+    {
+      "id": "IEEE Std 2030.9-2019",
+      "file": "IEEE Recommended Practice for the Planning and Design of the Microgrid",
+      "sections": [
+        "5.2.2",
+        "5.4.2",
+        "9.4",
+        "9.5",
+        "13.2.1"
       ]
     }
   ],
@@ -138,7 +182,35 @@
     "parameter_defaults": "V1.5：未配置而采用的默认值逐项列入 result.parameterDefaults，basis 区分 standard（标准规定）、project_default（项目默认值）与 typical_assumption（典型值，工程假设）。",
     "time_boundary": "V1.7：能量积分得出的解析边界（SOC 阈值下穿、K11 启动能量）与相邻的自然边界（整步、事件、终点与各计时到期）相差不足 1e-9 min 时取自然边界，避免浮点舍入产生的退化区间和缺供量残差。其余解析边界保留浮点原值，展示时宜舍入；宿主在舍入后的时刻放置事件时，按原有规则在 1e-9 min 内与解析边界合并。",
     "recovery_validity": "V1.7：frame.recovery 可带 validUntilMin（min），适用于同帧上报的各项事实，如 k11Other、gridRestorePriority、deadBusGridComplete、dieselContinuation、pvAvailableMW。只在 D 中核对：当前时刻超过 validUntilMin 后，该项视为未上报，记 RECOVERY_FACT_EXPIRED，须重新上报；与调度许可相同，validUntilMin 时刻本身仍有效。不带 validUntilMin 时沿用原规则：长期有效，直至被新值覆盖或再次进入 D 时整体替换。引擎改写的事实（K11 作废、复位已执行）不再沿用原有效期。validUntilMin 早于本帧时刻为输入错误。",
-    "genset_takeover": "V1.8（用户确认的简化规则）：孤网中平衡储能到有效放电下限、仍须放电且有在线机组时，按简化的 K14 自动判定。所需出力 = 在线机组当前出力之和 + 该储能原放电功率；可达出力 = 在线机组本断面可达范围 unitRanges.maxMW 之和。可达出力 ≥ 所需出力 ×（1 + gensetTakeover.reserveRatio，默认 0）时接管：储能为参考时派生 F03，参考机组取可达出力最大者（相同时按编号），已是机组参考时沿用；储能交流出力置 0，新增出力先给参考机组，再按可调余量从大到小分给其他在线机组，此后 supply.balanceBy 为参考机组，后续功率变化按同一次序在各机组可达范围内分摊，记 STORAGE_EXHAUSTED_GENSET_TAKEOVER。可达出力不足时派生 M05（reason = UNIT_CAPACITY_INSUFFICIENT）。任一在线机组缺可达范围，或 gensetTakeover.enabled = false 时，仍以 STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED 停算。只核稳态容量，不核突加负荷时的频率、电压瞬态与机组带载能力，这部分须由动态校核确认。规则用到时，未配置的 enabled 与 reserveRatio 列入 parameterDefaults。"
+    "genset_takeover": "V1.8（用户确认的简化规则）：孤网中平衡储能到有效放电下限、仍须放电且有在线机组时，按简化的 K14 自动判定。所需出力 = 在线机组当前出力之和 + 该储能原放电功率；可达出力 = 在线机组本断面可达范围 unitRanges.maxMW 之和。可达出力 ≥ 所需出力 ×（1 + gensetTakeover.reserveRatio，默认 0）时接管：储能为参考时派生 F03，参考机组取可达出力最大者（相同时按编号），已是机组参考时沿用；储能交流出力置 0，新增出力先给参考机组，再按可调余量从大到小分给其他在线机组，此后 supply.balanceBy 为参考机组，后续功率变化按同一次序在各机组可达范围内分摊，记 STORAGE_EXHAUSTED_GENSET_TAKEOVER。可达出力不足时派生 M05（reason = UNIT_CAPACITY_INSUFFICIENT）。任一在线机组缺可达范围，或 gensetTakeover.enabled = false 时，仍以 STORAGE_EXHAUSTED_TRANSFER_UNRESOLVED 停算。只核稳态容量，不核突加负荷时的频率、电压瞬态与机组带载能力，这部分须由动态校核确认。规则用到时，未配置的 enabled 与 reserveRatio 列入 parameterDefaults。",
+    "ieee_mapping": {
+      "basis": "IEEE Std 2030.7-2017 第 5.3.2 条与图 4：过渡功能在两个稳态调度模式（SS1 并网、SS2 孤网）和四个过渡模式（T1 非计划离网、T2 计划离网、T3 再并网、T4 黑启动）之间切换调度功能。",
+      "modes": {
+        "G": "SS1",
+        "I": "SS2",
+        "B": "T4",
+        "D": "无对应项：全岛失电，等待 T3（公网复电）或 T4（黑启动）"
+      },
+      "transitions": {
+        "M01": "T1，不间断形成孤岛",
+        "M02": "T2",
+        "M03": "T1，未能形成孤岛而失电，其后“按需黑启动”（第 7.2.3 条 d）",
+        "M04": "T3，同期再并网",
+        "M05": "无对应项：孤网物理失电",
+        "M06": "T3，公网向失电母线送电（IEEE Std 1547.4-2011 第 4.4.4 条的断电切换）",
+        "M07": "T4 开始",
+        "M08": "T4 完成，转入 SS2",
+        "M09": "T4 失败",
+        "M10": "T3，中止黑启动后由公网复电",
+        "M11": "无对应项：为保留黑启动能量受控停机"
+      },
+      "scope": "模型按分钟级事实回放，覆盖两项核心功能的时序、许可与电量；标准表 1、表 2 中电压、频率、功率的暂态指标与电能质量指标不在范围内。逐条对照见 docs/ieee-alignment.md。"
+    },
+    "reconnection": "V1.9：配置 config.reconnection 时由回放引擎核对再并网。M04 为带电母线之间的同期并列，提交帧须给出 facts.syncCheck = {dVpct, dfHz, dPhiDeg, phaseRotationOk, method?}：缺失按 SYNC_CHECK_REQUIRED 停算，相序不一致按 SYNC_PHASE_ROTATION 停算，压差、频差或相角差的绝对值超出 reconnection.syncLimits 按 SYNC_LIMITS_EXCEEDED 停算（IEEE Std 2030.7-2017 第 7.2.4 条 a；IEEE Std 1547.4-2011 第 4.4.4 条）。限值取自并网协议或项目采用的并网标准，引擎不设默认值。M06、M10 为公网向失电母线送电，不需要同期。转 G 的转换记录 reconnection 字段：busState（live_live 或 live_dead）、method、同期记录、公网恢复可用时刻与再并网用时。配置 reconnection.gridStableAfterUnplannedMin 且最近一次离开 G 为 M01 或 M03 时，K05 的 T_stab 取该值（IEEE Std 1547.4-2011 第 4.4.4 条：非计划事件引起的解列，再并网前的等待时间可以延长）。",
+    "island_reserve": "V1.9：配置 config.islandReserve 时，孤网态逐区间核对上调备用（IEEE Std 1547.4-2011 第 4.4.3 条；IEEE Std 2030.7-2017 附录 B.4.3.3 e）。可用备用 = 在线机组（可达上限 − 当前出力）之和 + 有效储能（放电功率上限 − 当前交流出力）之和，储能到放电下限时计 0。要求值取 minMW 与 minRatio × 在供负荷中的大者；coverLargestUnit 为真时另要求失去任一在线电源后其余电源的备用不小于该电源的当前出力。不足时按连续时段汇总于 result.islandReserve，时段开始时记 ISLAND_RESERVE_SHORTFALL；缺可达范围的机组或缺放电功率上限的储能不计入，并记 ISLAND_RESERVE_SOURCE_UNKNOWN。只记录、不停算。只核稳态功率，不核能量可持续时间和失去电源后的频率、电压暂态。",
+    "edo": "V1.9：配置 config.edo 时，并网态逐区间按当前实况更新应急调度指令预案（IEEE Std 2030.7-2017 第 6.1 条：EDO 预先算好并持续更新，转入非计划离网调度模式时立即执行；IEEE Std 1547.4-2011 第 4.4.1、4.4.2 条）。构网电源为能量高于放电下限的有效储能（按放电功率上限计）和有可达范围的在线机组（按可达上限计）；新能源默认不计入，edo.renewables='actual' 时按当前出力计入。本地容量小于在供负荷加辅电、网损之和乘以（1 + edo.reserveRatio）时，按减载级别由低到高整级切除，直至满足。结论为 ride_through（无须切负荷）、shed_required（给出须切的负荷组）、insufficient（切完可切负荷仍不足）或 no_reference（没有可用的构网电源），按连续时段汇总于 result.edo；后两种在时段开始时记 EDO_ISLANDING_NOT_SURVIVABLE。实际发生非计划离网（M01 或 M03）时，把失网前最后一个并网区间的预案与本帧实际结果对照，列入 result.edo.outcomes，不一致时记 EDO_OUTCOME_DIFFERS。预案只作参考与对照，不改变 M01、M03 的提交条件；只核稳态功率。",
+    "setting_groups": "V1.9：配置 config.settingGroups.required（运行方式到保护定值区的映射）时，按宿主回传的 facts.settingGroup 跟踪当前定值区（IEEE Std 2030.7-2017 第 7.2.2 条 c、第 7.2.3 条 c、第 7.2.4 条 b：过渡中须相应设置就地控制器与保护装置；IEEE Std 1547.4-2011 第 4.4.3、6.7 条）。某区间的运行方式要求的定值区与当前定值区不一致时，按连续时段汇总于 result.settingGroups，时段开始时记 SETTING_GROUP_MISMATCH。只记录、不停算；同一帧内完成切区的不计。",
+    "ieee_report": "V1.9：engine/core/ieee_report.cjs 的 buildIeeeReport(result) 按 IEEE 口径整理一次回放的结果，不改变回放本身：调度模式时间线（IEEE Std 2030.7-2017 图 4）、离网与停电过程的时间（IEEE Std 2030.8-2018 表 3～表 5）、SAIFI、SAIDI、ASAI、MAIDI（IEEE Std 2030.9-2019 第 13.2.1 条）、各类事件现场须采集的 SOE、OSC、CDC（IEEE Std 2030.8-2018 表 C.2）和试验类别覆盖情况。命令行用 --ieee-report <文件> 输出。"
   },
   "soc_policy": {
     "event": "fsm.soc",
@@ -286,6 +358,31 @@
       "source": "V1.8；用户确认",
       "previous": "纯离网项目储能耗尽转入 D 后没有柴发黑启动路径。",
       "current": "柴发黑启动（D→I）与 F04 一并列入扩展阶段，首期不实现。"
+    },
+    {
+      "source": "V1.9；IEEE Std 2030.7-2017 第 7.2.4 条、IEEE Std 1547.4-2011 第 4.4.4 条",
+      "previous": "M04 的同期由宿主计入 ready，回放引擎不核对合闸瞬间的压差、频差、相角差与相序；T_stab 不区分计划与非计划离网。",
+      "current": "配置 config.reconnection 时核对同期证据，非计划离网后可用更长的 T_stab；转 G 的转换记录并网方式（runtime.reconnection）。"
+    },
+    {
+      "source": "V1.9；IEEE Std 1547.4-2011 第 4.4.3 条",
+      "previous": "孤网备用是否充足只能由宿主以 facts.reserveAdequate 上报，记 DEGRADED_RESERVE。",
+      "current": "配置 config.islandReserve 时由回放引擎逐区间计算上调备用并汇总不足时段（runtime.island_reserve）。"
+    },
+    {
+      "source": "V1.9；IEEE Std 2030.7-2017 第 6.1 条",
+      "previous": "非计划离网能否保供只在失网帧由宿主给出 fastTransfer 或 transferEvidence，并网期间没有预案。",
+      "current": "配置 config.edo 时并网态逐区间更新 EDO 预案，并与实际离网结果对照（runtime.edo）。"
+    },
+    {
+      "source": "V1.9；IEEE Std 2030.7-2017 第 7.2 条",
+      "previous": "保护定值区的切换与收讫属于宿主封装层，回放结果中没有记录。",
+      "current": "配置 config.settingGroups 时跟踪定值区与运行方式的一致性（runtime.setting_groups）。"
+    },
+    {
+      "source": "V1.9；IEEE Std 2030.8-2018、IEEE Std 2030.9-2019 第 13.2.1 条",
+      "previous": "结果只有电量与驻留小时数，没有按 IEEE 口径的调度模式、过渡用时与可靠性指标。",
+      "current": "新增 buildIeeeReport 与命令行 --ieee-report（runtime.ieee_report）。"
     }
   ],
   "dispatch_phases": [
@@ -339,22 +436,22 @@
     {
       "id": "K03",
       "name": "FAST_BALANCE_OK",
-      "definition": "第 3.5 节双向快速平衡、Q／电流、动作延时和短时持续能力均通过"
+      "definition": "第 3.5 节双向快速平衡、Q／电流、动作延时和短时持续能力均通过。V1.9：配置 config.edo 时，回放引擎在并网态逐区间给出应急调度指令预案供对照（IEEE Std 2030.7-2017 第 6.1 条）"
     },
     {
       "id": "K04",
       "name": "STEADY_OK(r)",
-      "definition": "第 3.4 节存在可行稳态出力，并满足备用目标 r；含桥接等待阶段的能量条件"
+      "definition": "第 3.4 节存在可行稳态出力，并满足备用目标 r；含桥接等待阶段的能量条件。V1.9：配置 config.islandReserve 时，回放引擎另按在线电源的上调裕度逐区间核对孤网备用，只留痕（IEEE Std 1547.4-2011 第 4.4.3 条）"
     },
     {
       "id": "K05",
       "name": "GRID_READY",
-      "definition": "grid_tied 项目；目标 PCC 外侧可用且连续稳定时间≥T_stab；该端口无闭锁；K01 成立。T_stab 自 PCC 外侧退出原因全部解除或宿主确认外侧恢复可用时起算；配置 gridStableMin 时，回放引擎在本帧合上 PCC 并转 G（M04、M06、M10）前核对。10(6)kV～35kV 微电网的并网启动与离网转并网须经电力调度机构许可（GB/T 33589-2026 第 10.1.1、10.2.1 条）；配置 dispatchPermitRequired 时由回放引擎核对逐次许可"
+      "definition": "grid_tied 项目；目标 PCC 外侧可用且连续稳定时间≥T_stab；该端口无闭锁；K01 成立。T_stab 自 PCC 外侧退出原因全部解除或宿主确认外侧恢复可用时起算；配置 gridStableMin 时，回放引擎在本帧合上 PCC 并转 G（M04、M06、M10）前核对。10(6)kV～35kV 微电网的并网启动与离网转并网须经电力调度机构许可（GB/T 33589-2026 第 10.1.1、10.2.1 条）；配置 dispatchPermitRequired 时由回放引擎核对逐次许可。V1.9：非计划离网后可按 reconnection.gridStableAfterUnplannedMin 取更长的 T_stab（IEEE Std 1547.4-2011 第 4.4.4 条：互联装置可在公网电压、频率恢复后延时至多 5 min 再并网，由非计划事件引起解列时可再延长）"
     },
     {
       "id": "K06",
       "name": "SYNC_OK",
-      "definition": "两侧带电时有独立输入的检同期许可；一侧无压时有检无压送电许可；不由普通潮流相角自行推断同期过程"
+      "definition": "两侧带电时有独立输入的检同期许可；一侧无压时有检无压送电许可；不由普通潮流相角自行推断同期过程。V1.9：配置 reconnection.syncLimits 时，回放引擎按 M04 提交帧的 facts.syncCheck 核对压差、频差、相角差与相序（IEEE Std 2030.7-2017 第 7.2.4 条 a）"
     },
     {
       "id": "K07",
@@ -699,7 +796,8 @@
         "详设 V1.1 §5",
         "M03",
         "M11：入孤网即低于 SOC_bs 的同刻受控停机（V1.3 方案 B）",
-        "GB/T 33589-2026 §10.3.3、§11.5"
+        "GB/T 33589-2026 §10.3.3、§11.5",
+        "IEEE Std 2030.7-2017 §5.3.2、§7.2.3：T1 非计划离网；§6.1 应急调度指令（runtime.edo）"
       ],
       "phase1_enabled": true
     },
@@ -730,7 +828,8 @@
         "详设 V1.1 §5",
         "M01",
         "M03",
-        "GB/T 33589-2026 §10.3：计划离网须经调度许可，宜先将交换功率降至 5% 以内"
+        "GB/T 33589-2026 §10.3：计划离网须经调度许可，宜先将交换功率降至 5% 以内",
+        "IEEE Std 2030.7-2017 §7.2.2：T2 计划离网的五个步骤（受令、P/Q 预调至 0、设置控制器与保护、形成孤岛、转入孤网稳态调度）"
       ],
       "phase1_enabled": true
     },
@@ -756,7 +855,8 @@
       ],
       "refs": [
         "详设 V1.1 §5",
-        "M01"
+        "M01",
+        "IEEE Std 2030.7-2017 §7.2.3 d：T1 中按需实施黑启动"
       ],
       "phase1_enabled": true
     },
@@ -789,7 +889,8 @@
         "F07",
         "U05",
         "U06",
-        "GB/T 33589-2026 §10.2：离网转并网须经调度许可，自动同期"
+        "GB/T 33589-2026 §10.2：离网转并网须经调度许可，自动同期",
+        "IEEE Std 2030.7-2017 §7.2.4、IEEE Std 1547.4-2011 §4.4.4：T3 同期再并网（runtime.reconnection）"
       ],
       "phase1_enabled": true
     },
@@ -848,7 +949,8 @@
         "详设 V1.1 §5、§8.3",
         "K06：单侧无压分支",
         "M07：同刻后备路径",
-        "GB/T 33589-2026 §10.1.1、§10.1.3：依托外部电网启动须经调度许可"
+        "GB/T 33589-2026 §10.1.1、§10.1.3：依托外部电网启动须经调度许可",
+        "IEEE Std 1547.4-2011 §4.4.4：断电切换方式再并网，不需要同期"
       ],
       "phase1_enabled": true
     },
@@ -879,7 +981,8 @@
         "M06：直接送电优先",
         "K16：SCXML 依据 controlledShutdown 条件单独判断，不计入 ready.M07",
         "M09：重试期间继承同一受控停机标志",
-        "GB/T 47850-2026 §4.2、§5、§7.1：黑启动方案、黑启动电源条件，黑启动前确认并网点开关已分闸"
+        "GB/T 47850-2026 §4.2、§5、§7.1：黑启动方案、黑启动电源条件，黑启动前确认并网点开关已分闸",
+        "IEEE Std 2030.7-2017 §7.2.5：T4 黑启动步序由各微电网自定；IEEE Std 2030.9-2019 §9.4 c) 5)：黑启动控制的一般顺序"
       ],
       "phase1_enabled": true
     },
@@ -914,7 +1017,8 @@
         "M09",
         "L01",
         "M11",
-        "GB/T 47850-2026 §6、§7.2～7.4：黑启动电源、分布式电源与负荷依次恢复"
+        "GB/T 47850-2026 §6、§7.2～7.4：黑启动电源、分布式电源与负荷依次恢复",
+        "IEEE Std 2030.9-2019 §9.4 c) 5)：建压后分布式电源逐路并入，负荷按优先级逐步投入"
       ],
       "phase1_enabled": true
     },
@@ -971,7 +1075,8 @@
       "refs": [
         "详设 V1.1 §5、Q02、Q09",
         "M04",
-        "GB/T 33589-2026 §10.2.1：转并网须经调度许可"
+        "GB/T 33589-2026 §10.2.1：转并网须经调度许可",
+        "IEEE Std 1547.4-2011 §4.4.4：断电切换方式再并网"
       ],
       "phase1_enabled": true
     },
@@ -1611,7 +1716,8 @@
       "refs": [
         "详设 V1.1 §8.2、AT19；本版改为有效边沿",
         "详设 V1.1 §8.2：合并后组级补切属于多岛扩展",
-        "L04"
+        "L04",
+        "IEEE Std 2030.7-2017 §6.1：应急调度指令含预案减载；IEEE Std 2030.9-2019 §5.2.2：负荷分为不可中断与可中断两类"
       ],
       "phase1_enabled": true
     },
