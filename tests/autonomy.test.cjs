@@ -348,7 +348,7 @@ test('计划停运（孤网参考储能检修）：提前起柴发，到时 F03 
   assert.ok(f.kpi.energy.ensMWh > 0);
 });
 
-test('计划停运（在用柴发检修）：无替代电源时顺延，超过 maxDeferMin 后强制执行', () => {
+test('计划停运（在用柴发检修）：无替代电源时顺延，到期后受控执行（先切负荷再卸载停机），不跳闸', () => {
   const s = load('auto-verify-2h');
   s.scenario.config.storage[0] = {...s.scenario.config.storage[0], baseMWh:4, energyMWh:3.2, minMWh:0.2, maxMWh:3.8, dischargeMaxMW:0.9};
   s.scenario.endMin = 300;
@@ -360,10 +360,44 @@ test('计划停运（在用柴发检修）：无替代电源时顺延，超过 m
   assert.equal(r.audit.status, 'passed');
   assert.equal(decisions(r, 'PLANNED_OUTAGE_DEFERRED')[0].reason, 'UNIT_RUNNING');
   assert.equal(decisions(r, 'PLANNED_OUTAGE_DEFERRED').length, 1, '同一原因只记一次');
-  assert.equal(decisions(r, 'PLANNED_OUTAGE_FORCED')[0].timeMin, 150);
-  // 整窗顺延，检修时长不变：退出 150、恢复 210。
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_CONTROLLED')[0].timeMin, 150);
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_FORCED').length, 0);
+  assert.equal(committed(r, 'U10').length, 0, '受控执行不跳闸');
+  // 150 先切二级负荷再 U05，卸载、冷却到 OFF 后于下一次再判（160）开始停运，检修时长 60 min 不变。
+  assert.deepEqual(committed(r, 'L01').map(t => t.timeMin), [150]);
+  assert.deepEqual(committed(r, 'U05').map(t => t.timeMin), [150]);
   assert.deepEqual(r.engine.transitions.filter(t => ['X01','X04'].includes(t.rule) && t.status === 'committed').map(t => [t.rule, t.timeMin]),
-    [['X01', 150], ['X04', 210]]);
+    [['X01', 160], ['X04', 220]]);
+});
+
+test('计划停运（孤网参考储能，无机组）：到期后切除全部可切负荷再停运，必保负荷失电记为接受', () => {
+  const s = islandEssOutage(true);
+  s.scenario.config.units = []; s.plant.units = {}; s.ems.units = {};
+  s.events.outages[0].maxDeferMin = 30;
+  const r = runAutonomous(s);
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_DEFERRED')[0].reason, 'NO_ALTERNATE_REFERENCE');
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_CONTROLLED')[0].timeMin, 120);
+  assert.ok(committed(r, 'L01').some(t => t.action.ids.includes('FLEX') && t.timeMin === 120));
+  assert.equal(decisions(r, 'PLANNED_OUTAGE_ACCEPTED').length, 1);
+  // 停运时只剩必保负荷，M05 失电。
+  const m05 = committed(r, 'M05')[0];
+  assert.ok(m05 && m05.timeMin >= 120);
+  assert.deepEqual(r.kpi.control.engineRejected, {});
+});
+
+test('并网态下网超限可动用离网备用（reserveSoc），只保留黑启动预留 SOC_bs', () => {
+  const s = load('auto-grid-tied-stress');
+  s.ems = {...s.ems, importLimitMW:0.5};
+  const r = runAutonomous(s, {hourly:false, intervals:true});
+  const base = s.scenario.config.storage[0].baseMWh, E0 = s.scenario.config.storage[0].energyMWh;
+  assert.ok(E0 / base < s.scenario.config.soc.isl, '初始 SOC 已低于离网备用');
+  // 初始即在 SOC_isl 以下仍放电保下网限值，直到黑启动预留下限。
+  assert.ok(r.intervals[0].mode === 'G' && r.intervals[0].storage[0].acMW > 0);
+  close(r.intervals[0].gridMW, 0.5, 1e-6);
+  const firstOver = r.intervals.find(x => x.mode === 'G' && x.gridMW > 0.5 + 1e-3);
+  close(firstOver.storage[0].dischargeFloorMWh, s.scenario.config.soc.bs * base, 1e-9);
 });
 
 test('公网计划停电：提前切可切负荷后计划离网（M02），不经失网转换', () => {

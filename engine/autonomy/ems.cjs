@@ -75,11 +75,14 @@ class Ems {
     this.outagePrep = {leadMin:policy.plannedOutage?.leadMin ?? defaults('ems.plannedOutage.leadMin', 60, 'min', 'project_default',
       '计划停运开始前 EMS 准备替代电源或停待检机组的提前量'),
       gridLeadMin:policy.plannedOutage?.gridLeadMin ?? defaults('ems.plannedOutage.gridLeadMin', 15, 'min', 'project_default',
-      '公网计划停电开始前提前计划离网的时间（M02），避免失网转换')};
+      '公网计划停电开始前提前计划离网的时间（M02），避免失网转换'),
+      controlledMaxMin:policy.plannedOutage?.controlledMaxMin ?? defaults('ems.plannedOutage.controlledMaxMin', 60, 'min', 'project_default',
+      '计划停运顺延到期后受控执行（切负荷、停机、交还参考）的最长时间，超过后按强迫停运执行')};
     for (const g of world.gridOutages ?? []) if (g?.planned === true && this.projectType === 'grid_tied') {
       this.plannedIslands.push({id:'PGO/' + g.id, startMin:Math.max(0, g.startMin - this.outagePrep.gridLeadMin), endMin:g.endMin, gridOutage:g.id});
     }
     this.outageLogged = new Set();
+    this.outageControl = new Map();
     this.logLimit = policy.logLimit ?? 5000;
     this.decisions = [];
     this.counts = {};
@@ -282,19 +285,86 @@ class Ems {
     const peak = Math.max(this.forecastNetPeak(view, Math.min(w.endMin, view.timeMin + 60)).mw, 0);
     return cap < 1.1 * peak - tolMW ? 'POWER' : null;
   }
+  // 顺延到期后的受控执行（v1.2）：EMS 先切负荷、停机或交还参考，条件满足后开始停运；
+  // 已无可切负荷而储能停运仍缺替代参考或功率时接受停运（记 PLANNED_OUTAGE_ACCEPTED）；
+  // 受控执行超过 controlledMaxMin 仍未就绪时按强迫停运执行（PLANNED_OUTAGE_FORCED，运行中的机组 U10）。
   plannedOutageClearance(w, view) {
     const t = view.timeMin, reason = this.outageBlocker(w, view);
-    if (!reason) {
-      this.log(t, 'PLANNED_OUTAGE_START', {id:w.id, element:w.element, deferredMin:t - w.plannedStartMin});
+    const ctl = this.outageControl.get(w.id);
+    if (!reason || ctl?.accepted) {
+      this.log(t, 'PLANNED_OUTAGE_START', {id:w.id, element:w.element, deferredMin:t - w.plannedStartMin,
+        ...(ctl ? {controlled:true, ...(reason ? {residual:reason} : {})} : {})});
+      this.outageControl.delete(w.id);
       return {ok:true};
     }
-    const forced = t + this.plant.plannedRetryMin > w.plannedStartMin + w.maxDeferMin + eps;
-    if (forced) this.log(t, 'PLANNED_OUTAGE_FORCED', {id:w.id, element:w.element, reason, deferredMin:t - w.plannedStartMin});
-    else if (!this.outageLogged.has(w.id + '/' + reason)) {
+    const due = t + this.plant.plannedRetryMin > w.plannedStartMin + w.maxDeferMin + eps;
+    // 黑启动相关原因不受到期约束：失电恢复期间不检修黑启动机组，也不在 B 态退出储能。
+    if (due && !['BLACKSTART_IN_PROGRESS', 'BLACKSTART_SOURCE'].includes(reason)) {
+      if (!ctl) {
+        this.outageControl.set(w.id, {sinceMin:t, accepted:false});
+        this.log(t, 'PLANNED_OUTAGE_CONTROLLED', {id:w.id, element:w.element, reason});
+      } else if (t - ctl.sinceMin > this.outagePrep.controlledMaxMin + eps) {
+        this.log(t, 'PLANNED_OUTAGE_FORCED', {id:w.id, element:w.element, reason, deferredMin:t - w.plannedStartMin});
+        this.outageControl.delete(w.id);
+        return {ok:false, forced:true, reason};
+      }
+    } else if (!this.outageLogged.has(w.id + '/' + reason)) {
       this.outageLogged.add(w.id + '/' + reason);
       this.log(t, 'PLANNED_OUTAGE_DEFERRED', {id:w.id, element:w.element, reason});
     }
     return {ok:false, reason};
+  }
+
+  controlledOutage(view, plan) {
+    const t = view.timeMin;
+    for (const [id, ctl] of this.outageControl) {
+      const w = this.plant.outages.find(x => x.id === id);
+      if (!w || this.plant.emitted.has('out+' + w.id) || ctl.accepted) continue;
+      const reason = this.outageBlocker(w, view);
+      if (!reason) continue;
+      const online = this.unitsOnline(view).filter(u => u.phase === 'ONLINE');
+      const unit = online.find(u => u.id === w.element);
+      const isRef = unit && view.reference.kind === 'genset' && view.reference.id === unit.id;
+      const others = sum(online.filter(u => u.id !== w.element).map(u => u.max));
+      const essCap = sum(plan.rows.filter(r => r.id !== w.element).map(r => r.dcap));
+      const peak = Math.max(0, plan.netMW, this.forecastNetPeak(view, Math.min(w.endMin, t + 60)).mw);
+      const short = view.mode === 'I' && (reason === 'POWER' || reason === 'NO_ALTERNATE_REFERENCE' ||
+        (unit && essCap + others < 1.1 * peak - tolMW));
+      if (short) {
+        const served = view.actual.loads.filter(g => g.served && g.stage > 0);
+        if (served.length) {
+          const stage = Math.min(...served.map(g => g.stage));
+          if (!this.once(t, 'L01/' + stage)) return null;
+          const ids = served.filter(g => g.stage === stage).map(g => g.id);
+          this.log(t, 'PLANNED_OUTAGE_SHED', {id:w.id, ids, stage, reason});
+          this.shedStep = view.step;
+          return [{rule:'L01', cause:'capacity', ids, actual:true, approved:true, token:this.token('po-shed/' + stage)}];
+        }
+        if (!unit) {
+          // 已无可切负荷：储能停运后由余下电源与 L04/M05 处理，记录接受。
+          ctl.accepted = true;
+          this.log(t, 'PLANNED_OUTAGE_ACCEPTED', {id:w.id, element:w.element, reason, peakMW:peak, capabilityMW:essCap + others});
+          continue;
+        }
+      }
+      if (!unit) continue;
+      if (isRef) {
+        const ref = plan.rows.find(r => this.referenceCandidates.includes(r.id) && r.online && r.dcap > 0);
+        if (ref && this.once(t, 'F05')) {
+          this.log(t, 'REFERENCE_TO_STORAGE', {to:ref.id, soc:plan.soc, cause:'PLANNED_OUTAGE'});
+          return [{rule:'F05', id:ref.id, actual:true, approved:true, token:this.token('f05/' + ref.id)}];
+        }
+        continue;
+      }
+      if (short) continue;
+      const dueMs = (unit.unit.onSinceMs ?? 0) + (unit.unit.minOnMs ?? 0);
+      if (dueMs > msOf(t)) continue;
+      if (this.once(t, 'U05/' + unit.id)) {
+        this.log(t, 'UNIT_STOP', {id:unit.id, soc:plan.soc, mode:view.mode, reason:'PLANNED_OUTAGE'});
+        return [{rule:'U05', id:unit.id, actual:true, approved:true, token:this.token('stop/' + unit.id)}];
+      }
+    }
+    return null;
   }
 
   // ---------- P4～P6 ----------
@@ -364,6 +434,8 @@ class Ems {
       }
     }
     // 机组启停（启动请求不增加当前容量）。
+    const ctl = this.outageControl.size ? this.controlledOutage(view, plan) : null;
+    if (ctl) return {frame:{actions:ctl}};
     const unitCmd = this.commitment(view, plan, wake);
     if (unitCmd) return {frame:{actions:[unitCmd]}};
     // P5：复载。
@@ -877,6 +949,8 @@ class Ems {
     // 公网计划停电前的离网准备期内不在并网态复载（复载后又须为离网切除）。
     const win = view.mode === 'G' ? this.islandWindow(t) : null;
     if (win?.gridOutage && !this.islandDone.has(win.id)) return {feasible:false, reason:'PLANNED_ISLAND_PENDING'};
+    // 计划停运受控执行期间不复载。
+    if (this.outageControl.size) return {feasible:false, reason:'PLANNED_OUTAGE_CONTROLLED'};
     if (view.mode === 'I' && plan.soc !== null && plan.soc < this.soc.shed + this.soc.delta + this.restoreSocMargin - 1e-12)
       return {feasible:false, reason:'SOC_MARGIN'};
     // 储能已低于启机阈值时，复载后的净负荷须能由在线机组持续承担，避免复载—再减载往复。

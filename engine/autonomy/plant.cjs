@@ -119,10 +119,11 @@ class Plant {
       for (const w of this.outages) {
         const isSwitch = view.actual.switches.some(s => s.id === w.element);
         if (Math.abs(w.startMin - now) < eps && !this.emitted.has('out+' + w.id)) {
-          // V1.9 计划停运：到时向 EMS 取许可；未就绪则整窗顺延（检修时长不变），超过最长推迟时间后强制执行。
+          // V1.9 计划停运：到时向 EMS 取许可；未就绪则整窗顺延（检修时长不变）。到期后 EMS 受控执行，超时才强迫执行。
           if (w.planned === true && this.clearance) {
             const c = this.clearance(w, view);
-            if (!c.ok && now + this.plannedRetryMin <= w.plannedStartMin + w.maxDeferMin + eps) {
+            // 到期后由 EMS 受控执行；EMS 判定强迫（forced）时才不再顺延。
+            if (!c.ok && !c.forced) {
               const dur = w.endMin - w.startMin;
               w.startMin = now + this.plannedRetryMin;
               w.endMin = w.startMin + dur;
