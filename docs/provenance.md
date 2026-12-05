@@ -6,7 +6,7 @@
 
 | 对象 | 版本或来源 | 对应内容 |
 | --- | --- | --- |
-| 岛级模型和规则 | 当前为 TR4 V1.14，2026-12-05 | [SCXML](../engine/model/TR4_V1_14.scxml)与[规则表](../engine/model/transition_rules.json)由 V1.2 逐版修订至 V1.13，改动见[引擎修订记录](engine-review.md)第 4 节、[对照 IEEE 标准的差距分析](ieee-alignment.md)和规则表 `revision_notes`。标准依据含 GB/T 33589-2026、GB/T 47850-2026，以及 V1.9 对照的 IEEE Std 2030.7-2017、IEEE Std 2030.8-2018、IEEE Std 1547.4-2011、IEEE Std 2030.9-2019（原文均已读）。三项 SHA-256 记录在[完整性清单](../engine/core/model_integrity.cjs) |
+| 岛级模型和规则 | 当前为 TR4 V1.15，2026-12-05 | [SCXML](../engine/model/TR4_V1_15.scxml)与[规则表](../engine/model/transition_rules.json)由 V1.2 逐版修订至 V1.13，改动见[引擎修订记录](engine-review.md)第 4 节、[对照 IEEE 标准的差距分析](ieee-alignment.md)和规则表 `revision_notes`。标准依据含 GB/T 33589-2026、GB/T 47850-2026，以及 V1.9 对照的 IEEE Std 2030.7-2017、IEEE Std 2030.8-2018、IEEE Std 1547.4-2011、IEEE Std 2030.9-2019（原文均已读）。三项 SHA-256 记录在[完整性清单](../engine/core/model_integrity.cjs) |
 | 岛级模型和规则（上一版） | TR4 V1.2，2026-11-18 | 原件保存在 [EMS 参考包运行依赖](../history/ems/算例/运行依赖/)，SCXML 与规则表的 SHA-256 分别为 `6442126d…effa68`、`b46d1130…a373`，与原 EMS 参考包、阶段一归档和 V2 引擎字节一致 |
 | 早期 EMS 参考包 | `EMS调度参考包_20261120/算例/运行依赖/` | 原始单岛回放、准稳态与 EMS 封装、定值区管理。装置切区请求、生效与收讫属于该封装层 |
 | 阶段一工程及归档 | `阶段一/工程/扩展/`、`归档/阶段一/软件/阶段一/工程/扩展/版本记录.md` | v1.0 保留扩展补丁。v1.1 归档记录了预编译与严格双模式、检查点和断点恢复的演进 |
@@ -27,6 +27,7 @@
 | [柴发直接接替参考后交还储能](../examples/genset-handover.json) | 无，V1.11 新建 | 40 分钟合成算例，手算过程见[差距分析](ieee-alignment.md)第 10 节 |
 | [共用储油罐油尽后储能构网接管](../examples/shared-tank-takeover.json) | 无，V1.12 新建 | 45 分钟合成算例，手算过程见[差距分析](ieee-alignment.md)第 11 节 |
 | [两级油箱、储能接管与定值区切换](../examples/day-tank-endurance.json) | 无，V1.13 新建 | 90 分钟合成算例，手算过程见[差距分析](ieee-alignment.md)第 12 节 |
+| [孤网功率平衡的派生动作](../examples/island-power-balance.json) | 无，V1.15 新建 | 120 分钟合成算例，手算过程见[差距分析](ieee-alignment.md)第 14 节 |
 
 旧版验收记录可在 `阶段一/工程/交付/` 的《A1单岛开关与G1默认停算》《A2与G6失网恢复验收》《WP8_黑启动断面合成验收》中查阅。实际项目的 S0～S7 年度工况、场址曲线、现场拓扑及计算结果保存在工程目录。
 

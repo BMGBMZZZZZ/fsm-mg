@@ -19,6 +19,7 @@
 // 多台机组可共用储油罐（config.fuelTanks）。
 // V1.13：燃料改为储油罐与日用油箱两级；保护定值区可按在线源组合（IE、IEG、IG 等）给出，F09 后随之核对；
 // essTakeover.reserveRatio 默认 0.2。
+// V1.15：config.powerBalance，孤网功率缺额与盈余由引擎派生切负荷、机组退出、弃电和源间再分配。
 // V1.14：输油泵电源可配置，默认独立电源（各运行方式下均可输油）；保护定值区可设为自动切区。
 // 详见 docs/engine-review.md 与 docs/ieee-alignment.md。
 const fs = require('node:fs');
@@ -318,6 +319,17 @@ function runScenario(input, options = {}) {
   const hasDayTanks = Object.keys(fuelState.dayTanks).length > 0;
   for (const [id,t] of fuelTanks) if (t.unitIds.some(u => fuelModels.get(u).dayTank)) { fuelState.tanks[id].transferredL = 0; fuelState.tanks[id].empty = false; }
   let essTakeoverUsed = false;
+  // V1.15（用户确认）：孤网功率越限时由引擎派生动作。缺额先切负荷（L01 capacity，切尽仍不足则 L04、M05），不允许短时过载；
+  // 盈余先由储能吸收、机组降到最小出力，再让非参考机组退出（U05、U06），最后弃电。连续量逐区间重算，不改宿主给定值。
+  if (config.powerBalance !== undefined) {
+    check(typeof config.powerBalance === 'object' && config.powerBalance !== null && !Array.isArray(config.powerBalance), 'config.powerBalance 须为对象');
+    for (const key of ['enabled','gensetExit'])
+      check(config.powerBalance[key] === undefined || typeof config.powerBalance[key] === 'boolean', 'powerBalance.' + key + ' 须为布尔值');
+  }
+  const powerBalance = config.powerBalance === undefined || config.powerBalance.enabled === false ? null :
+    {gensetExit:config.powerBalance.gensetExit !== false};
+  let balanceProbe = false, balanceInfo = null;
+  let balanceState = {actions:[],curtailedMWh:0,curtailedBySourceMWh:{},curtailmentEpisodes:[],redispatchEpisodes:[]};
   let fuelEvents = [], lowLoadState = {}, lowLoadEpisodes = [];
   // V1.12：参考机组失去后的储能接管（F09）。未配置时引擎不派生，仍可由宿主上报 F09。
   const essTakeover = config.essTakeover === undefined || config.essTakeover.enabled === false ? null :
@@ -387,6 +399,7 @@ function runScenario(input, options = {}) {
       ...(bsGenset ? {bsSource} : {}),
       ...(fuelModels.size ? {fuelState,fuelEvents} : {}),
       ...(essTakeoverUsed ? {essTakeoverUsed} : {}),
+      ...(powerBalance ? {balanceState} : {}),
       ...(lowLoadLimits.size ? {lowLoadState,lowLoadEpisodes} : {}),
       ...(reservePolicy ? {reserveEpisodes,reserveUnknown} : {}),
       ...(edoPolicy ? {edoEpisodes,edoOutcomes,lastEdo} : {}),
@@ -418,6 +431,7 @@ function runScenario(input, options = {}) {
     if (bsGenset) bsSource = s.bsSource ?? null;
     if (fuelModels.size) { fuelState = s.fuelState; fuelEvents = s.fuelEvents; }
     essTakeoverUsed = s.essTakeoverUsed ?? false;
+    if (powerBalance) balanceState = s.balanceState;
     if (lowLoadLimits.size) { lowLoadState = s.lowLoadState; lowLoadEpisodes = s.lowLoadEpisodes; }
     if (reservePolicy) ({reserveEpisodes,reserveUnknown} = s);
     if (edoPolicy) ({edoEpisodes,edoOutcomes,lastEdo} = s);
@@ -875,7 +889,7 @@ function runScenario(input, options = {}) {
           state.mode === 'B' && bsSource === 'genset' && bsGenset.unitId === id && layers.online(id),
           '平衡机组须为孤网的参考机组 ' + id);
         units = shareUnitChange(units, residual, id);
-        for (const [unitId, mw] of Object.entries(units)) {
+        if (!balanceProbe) for (const [unitId, mw] of Object.entries(units)) {
           check(mw >= -eps, '平衡后机组出力为负，须削减新能源或改由储能吸收 ' + unitId);
         }
         dieselMW += residual;
@@ -885,10 +899,11 @@ function runScenario(input, options = {}) {
         s.acMW += residual;
       }
     }
-    checkUnitRanges();
+    if (!balanceProbe) checkUnitRanges();
     for (const s of storage) {
       if (s.acMW) check(layers.validEss(s.id),'储能交流出力缺有效在线反馈 ' + s.id);
       const limit = stores.find(row => row.id === s.id);
+      if (balanceProbe) continue;
       if (limit.dischargeMaxMW !== undefined) check(s.acMW <= limit.dischargeMaxMW + eps, '储能放电功率越界 ' + s.id);
       if (limit.chargeMaxMW !== undefined) check(-s.acMW <= limit.chargeMaxMW + eps, '储能充电功率越界 ' + s.id);
     }
@@ -900,6 +915,177 @@ function runScenario(input, options = {}) {
       ...(renewables ? {windMW,hydroMW,renewables,
         renewableMW:Object.fromEntries(Object.entries(renewables).map(([id,x])=>[id,x.actualMW]))} : {}),
       network,actual:state,unitMW:units,unitRanges:{...unitRanges},step:step(),islandId,eventId:parent,quality:'validated'};
+  }
+  // V1.15：孤网功率平衡的派生动作。先不带越限核对算一遍断面；宿主给定的分配可行时原样返回。
+  // 可控源为储能（[-充电上限, 放电上限]，充满时充电上限取 0）与在线机组（[minMW, maxMW]）。
+  // 所需出力 R 高于上限之和为缺额，低于下限之和为盈余；其间由平衡源、其他储能、机组依次分担。
+  function balancePlan(probe) {
+    const bal = supply.balanceBy, tiny = 1e-9;
+    const items = [];
+    for (const row of probe.storage) {
+      const dev = storageById.get(row.id), valid = layers.validEss(row.id), e = ledger.energy(row.id);
+      const full = e >= dev.maxMWh - tiny, empty = row.id !== bal && e <= row.dischargeFloorMWh + tiny;
+      items.push({id:row.id,kind:'ess',v:row.acMW,lo:!valid ? row.acMW : full ? 0 : -(dev.chargeMaxMW ?? Infinity),
+        hi:!valid ? row.acMW : empty ? 0 : dev.dischargeMaxMW ?? Infinity,softLo:null});
+    }
+    for (const id of layers.units.keys()) {
+      if (!layers.online(id) || layers.masked(id)) continue;
+      const v = probe.unitMW[id] ?? 0, range = unitRanges[id];
+      items.push({id,kind:'genset',v,lo:range ? range.minMW : id === bal ? 0 : v,hi:range ? range.maxMW : id === bal ? Infinity : v,
+        softLo:range && lowLoadLimits.has(id) ? 0 : null});
+    }
+    if (!items.some(x => x.v > x.hi + eps || x.v < (x.softLo ?? x.lo) - eps)) return null;
+    const sum = key => items.reduce((total,x) => total + x[key], 0);
+    return {items,requiredMW:sum('v'),lowerMW:sum('lo'),upperMW:sum('hi')};
+  }
+  // 并网态由公网平衡：储能计划充放电越过功率上限、充满后仍充电或到下限后仍放电时，限到范围内，差额由公网承担。
+  function gridClampedFlows() {
+    let probe;
+    balanceProbe = true;
+    try { probe = injections(); } finally { balanceProbe = false; }
+    const plan = balancePlan(probe);
+    const changes = (plan?.items ?? []).filter(x => x.kind === 'ess')
+      .map(x => ({id:x.id,fromMW:x.v,toMW:Math.min(x.hi, Math.max(x.lo, x.v))})).filter(x => Math.abs(x.toMW - x.fromMW) > eps);
+    if (!changes.length) return injections();
+    const saved = supply;
+    supply = {...supply,storageMW:{...supply.storageMW,...Object.fromEntries(changes.map(x => [x.id,x.toMW]))}};
+    try {
+      const flows = injections();
+      balanceInfo = {requiredMW:plan.requiredMW,lowerMW:plan.lowerMW,upperMW:Number.isFinite(plan.upperMW) ? plan.upperMW : null,
+        balanceBy:'grid',curtailed:null,changes};
+      return flows;
+    } finally { supply = saved; }
+  }
+  function balancedFlows() {
+    balanceInfo = null;
+    if (!powerBalance) return injections();
+    for (let guard = 0; guard < 6 + 2 * (layers.loads.size + layers.units.size); guard++) {
+      if (layers.mode === 'G' && supply.balanceBy === 'grid') return gridClampedFlows();
+      if (layers.mode !== 'I' || supply.balanceBy == null || supply.balanceBy === 'grid') return injections();
+      let probe;
+      balanceProbe = true;
+      try { probe = injections(); } finally { balanceProbe = false; }
+      const plan = balancePlan(probe);
+      if (!plan) return injections();
+      const {items,requiredMW,lowerMW,upperMW} = plan;
+      const base = {requiredMW,lowerMW,upperMW:Number.isFinite(upperMW) ? upperMW : null,balanceBy:supply.balanceBy};
+      if (requiredMW > upperMW + eps) {
+        // 缺额：按级切负荷到可控源上限以内；切尽仍不足即 L04，由其请求 M05。
+        const deficitMW = requiredMW - upperMW;
+        const served = [...layers.loads.values()].filter(g => g.stage > 0 && g.served);
+        const stages = [...new Set(served.map(g => g.stage))].sort((a,b) => a-b);
+        const actions = [], shedIds = [];
+        let shedMW = 0;
+        for (const stage of stages) {
+          if (shedMW >= deficitMW - eps) break;
+          const ids = served.filter(g => g.stage === stage).map(g => g.id);
+          shedMW += ids.reduce((total,id) => total + probe.loads.find(row => row.id === id).servedMW, 0);
+          shedIds.push(...ids);
+          actions.push({rule:'L01',cause:'capacity',ids,approved:true,actual:true,token:'power-deficit-' + (seq+1) + '-L' + stage});
+        }
+        const blackout = shedMW < deficitMW - eps;
+        if (blackout) actions.push({rule:'L04',approved:true,actual:true,token:'power-deficit-' + (seq+1) + '-L04'});
+        seq++;
+        sample = null;
+        advance({id:'power-deficit@' + now, timeMin:now, actions});
+        const detail = {...base,deficitMW,shedIds,shedMW,overloadPermitted:false};
+        finding(blackout ? 'POWER_DEFICIT_BLACKOUT' : 'POWER_DEFICIT_LOAD_SHED',detail);
+        balanceState.actions.push({timeMin:now,type:blackout ? 'blackout' : 'load_shed',...detail});
+        // 切负荷之后再请求备用机组起动（用户确认的次序），沿用 SOC 起机的许可与重试。
+        if (layers.mode === 'I' && config.startUnit && config.autoStartPermitted === true &&
+            layers.units.get(config.startUnit)?.phase === 'OFF' && !layers.masked(config.startUnit)) {
+          requestSocStart('power-deficit-start-' + seq);
+        }
+        continue;
+      }
+      let targetMW = requiredMW, curtailed = null;
+      const overlay = {};
+      if (requiredMW < lowerMW - eps) {
+        const surplusMW = lowerMW - requiredMW;
+        // 盈余：储能与机组下限已计入 lowerMW。先让非参考机组退出（须满足最小运行时间，且退出后不致缺额），再弃电。
+        const exit = !powerBalance.gensetExit ? null : items.filter(x => {
+          const unit = layers.units.get(x.id);
+          return x.kind === 'genset' && x.lo > eps && unit.phase === 'ONLINE' && unitRanges[x.id] &&
+            !(layers.reference.kind === 'genset' && layers.reference.id === x.id) && x.id !== supply.balanceBy &&
+            Number.isSafeInteger(unit.onSinceMs) && Math.round(now*60000) - unit.onSinceMs >= unit.minOnMs &&
+            requiredMW <= upperMW - x.hi + eps;
+        }).sort((a,b) => b.lo - a.lo || a.id.localeCompare(b.id,'en'))[0];
+        if (exit) {
+          const act = rule => ({rule,id:exit.id,actual:true,approved:true,token:'power-surplus-' + (seq+1) + '-' + rule + '-' + exit.id});
+          seq++;
+          sample = null;
+          advance({id:'power-surplus-unload@' + now + '/' + exit.id, timeMin:now, actions:[act('U05')],
+            supply:{...supply,unitMW:{...supply.unitMW,[exit.id]:0}}});
+          seq++;
+          advance({id:'power-surplus-open@' + now + '/' + exit.id, timeMin:now, actions:[act('U06')]});
+          const detail = {...base,surplusMW,unitId:exit.id,minMW:exit.lo,maxMW:exit.hi};
+          finding('POWER_SURPLUS_GENSET_EXIT',detail);
+          balanceState.actions.push({timeMin:now,type:'genset_exit',...detail});
+          continue;
+        }
+        const sources = probe.renewables ? Object.entries(probe.renewables).filter(([,x]) => x.actualMW > 0).map(([id,x]) => [id,x.actualMW]) :
+          probe.pvMW > 0 ? [['pv',probe.pvMW]] : [];
+        const availableMW = sources.reduce((total,[,mw]) => total + mw, 0);
+        if (surplusMW > availableMW + eps) {
+          throw unresolved('POWER_SURPLUS_UNRESOLVED','孤网功率盈余不能由储能充电、机组降出力或退出、弃电消除',
+            {...base,surplusMW,renewableMW:availableMW});
+        }
+        const keep = Math.max(0, 1 - surplusMW / availableMW);
+        curtailed = Object.fromEntries(sources.map(([id,mw]) => [id,mw * (1-keep)]));
+        if (probe.renewables) overlay.renewableMW = {...supply.renewableMW,...Object.fromEntries(sources.map(([id,mw]) => [id,mw * keep]))};
+        else overlay.pvMW = probe.pvMW * keep;
+        targetMW = lowerMW;
+      }
+      // 分担：各源先取宿主给定值并限在范围内，差额依次由平衡源、其他储能、参考机组、其他机组承担。
+      const clamp = x => Math.min(x.hi, Math.max(x.lo, x.v));
+      const output = new Map(items.map(x => [x.id, clamp(x)]));
+      const rank = x => x.id === supply.balanceBy ? 0 : x.kind === 'ess' ? 1 :
+        layers.reference.kind === 'genset' && layers.reference.id === x.id ? 2 : 3;
+      const order = [...items].sort((a,b) => rank(a) - rank(b) || a.id.localeCompare(b.id,'en'));
+      let rest = targetMW - [...output.values()].reduce((total,mw) => total + mw, 0);
+      for (const x of order) {
+        const take = rest > 0 ? Math.min(rest, x.hi - output.get(x.id)) : -Math.min(-rest, output.get(x.id) - x.lo);
+        output.set(x.id, output.get(x.id) + take);
+        rest -= take;
+      }
+      overlay.storageMW = {...supply.storageMW,...Object.fromEntries(items.filter(x => x.kind === 'ess').map(x => [x.id,output.get(x.id)]))};
+      overlay.unitMW = {...supply.unitMW,...Object.fromEntries(items.filter(x => x.kind === 'genset').map(x => [x.id,output.get(x.id)]))};
+      const changes = items.filter(x => x.id !== supply.balanceBy && Math.abs(output.get(x.id) - x.v) > eps).map(x => ({id:x.id,fromMW:x.v,toMW:output.get(x.id)}));
+      const saved = supply;
+      supply = {...supply,...overlay};
+      try {
+        const flows = injections();
+        balanceInfo = {...base,curtailed,changes};
+        return flows;
+      } finally { supply = saved; }
+    }
+    throw unresolved('POWER_BALANCE_UNRESOLVED','孤网功率平衡的派生动作未收敛');
+  }
+  // 弃电与再分配按连续时段汇总，时段开始时留痕。
+  function trackBalance(startMin, end) {
+    const hours = (end - startMin) / 60;
+    const extend = (list, code, detail, energyMWh, mw) => {
+      const last = list.at(-1);
+      if (last && Math.abs(last.endMin - startMin) < eps) {
+        last.endMin = end;
+        if (energyMWh !== null) { last.energyMWh += energyMWh; last.maxMW = Math.max(last.maxMW, mw); }
+      } else {
+        list.push({startMin,endMin:end,...(energyMWh !== null ? {energyMWh,maxMW:mw} : {})});
+        finding(code,detail);
+      }
+    };
+    if (balanceInfo?.curtailed) {
+      const mw = Object.values(balanceInfo.curtailed).reduce((total,x) => total + x, 0);
+      for (const [id,x] of Object.entries(balanceInfo.curtailed))
+        balanceState.curtailedBySourceMWh[id] = (balanceState.curtailedBySourceMWh[id] ?? 0) + x * hours;
+      balanceState.curtailedMWh += mw * hours;
+      const {changes, ...detail} = balanceInfo;
+      extend(balanceState.curtailmentEpisodes,'POWER_SURPLUS_CURTAILED',{...detail,curtailedMW:mw},mw * hours,mw);
+    }
+    if (balanceInfo?.changes.length) {
+      const {curtailed, ...detail} = balanceInfo;
+      extend(balanceState.redispatchEpisodes,'POWER_BALANCE_REDISPATCH',detail,null,null);
+    }
   }
   // V1.11：机组当前是否耗油及其出力。暖机、同期待并、冷却按空载油耗；并网或带载按实发出力；
   // 启动中不计；失电后尚未重新确认在线的机组不计。
@@ -1815,7 +2001,7 @@ function runScenario(input, options = {}) {
       if (now >= endMin) break;
       if (hasDayTanks) transferFuel();
       if (fuelModels.size) while (fuelExhausted());
-      let flows = injections();
+      let flows = balancedFlows();
       const instant = instantSocSample(flows);
       if (instant) {
         // V1.3：同一时刻另占新帧号送瞬时样本，使入孤网后的 M11、F03 判定或 SOC 减载在区间积分前完成。
@@ -1823,7 +2009,7 @@ function runScenario(input, options = {}) {
         sample = instant;
         const f03Ready = frame?.facts?.f03Ready;
         advance({id:'soc-instant@' + now, timeMin:now, ...(f03Ready === undefined ? {} : {facts:{f03Ready}})});
-        flows = injections();
+        flows = balancedFlows();
       }
       // V1.7：平衡储能到放电下限后停止交流输出（soc_policy.enforcement）。无在线机组可接管即物理失电，
       // 同一时刻另占新帧号派生 M05 转入 D 继续核账；有在线机组时接管结论未知，停算待宿主给出 F03 或失电事实。
@@ -1853,7 +2039,7 @@ function runScenario(input, options = {}) {
           finding('STORAGE_EXHAUSTED_BLACKOUT',{...exhausted,
             reason:takeover ? 'UNIT_CAPACITY_INSUFFICIENT' : 'NO_ONLINE_UNIT',...takeover?.detail});
         }
-        flows = injections();
+        flows = balancedFlows();
       }
       const group = activeStores();
       const prev = carriedSoc && carriedSoc.ids === group.map(s=>s.id).join('|') ? carriedSoc.soc : soc(group);
@@ -1879,6 +2065,7 @@ function runScenario(input, options = {}) {
         ledger.append({...flows,startMin:now,endMin:end}, false);
       }
       if (fuelModels.size) burnFuel(ledger.intervals.at(-1));
+      if (powerBalance) trackBalance(now, end);
       if (pccLimits && flows.mode === 'G') checkPccExchange(ledger.intervals.at(-1));
       if (reservePolicy || edoPolicy || settingPolicy) checkIeeeInterval(flows, ledger.intervals.at(-1));
       let current = soc(group);
@@ -1942,6 +2129,7 @@ function runScenario(input, options = {}) {
         return [id,{storageTankId:fuelModels.get(id).tankId,tankL:m.tankL,unusableL:m.unusableL,holdL:m.holdL,...st,usableL:Math.max(0,st.levelL-m.unusableL)}];
       }))} : {}),
       events:fuelEvents}} : {}),
+    ...(powerBalance ? {powerBalance:{enabled:true,gensetExit:powerBalance.gensetExit,...balanceState}} : {}),
     ...(lowLoadLimits.size ? {unitLowLoad:{episodes:[...lowLoadEpisodes,
       ...Object.entries(lowLoadState).map(([id,st]) => ({id,startMin:st.startMin,endMin:null,
         maxMin:lowLoadLimits.get(id).maxMin,exceeded:st.exceeded}))]}} : {}),
