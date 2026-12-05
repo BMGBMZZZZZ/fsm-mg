@@ -10,12 +10,16 @@ each such instant.
 v0.3 (M3) adds black start B: M07 (D -> B), M08 (fixed duration), M09 (supply insufficient,
 committed at the same instant), M10 (grid back during B), retries and the simplified K16
 window after a controlled shutdown (M11).
+v0.7: after M11 the black-start entry check is a look-ahead by default (blackstart.k16_mode =
+"lookahead"): the whole B attempt over T_bs is pre-simulated with the B allocation itself, and M07
+fires only if no stage would run short of power or energy (docs §4, §5.7).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 
-from .balance import Allocation, Bounds, Segment, allocate_segment, bess_discharge_cap, template_limits
+from .balance import (Allocation, Bounds, Segment, _allocate_blackstart, allocate_segment, bess_discharge_cap,
+                      template_limits)
 from .config import Case
 from .events import Event, check_stacking, parse_events
 from .modes import Mode, ModeMachine
@@ -234,10 +238,16 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                 dyn.add(bs.t_fail + bsc.retry_interval_h)
             elif soc <= case.bs_soc_min + 1e-9:
                 wait = "BLACKSTART_RESERVE_INSUFFICIENT"
-            elif bs.controlled and bsc.k16_after_m11 and \
+            elif bs.controlled and bsc.k16_mode == "simple" and \
                     (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor < prof["load_imp_mw"] - EPS:
                 wait = "K16_WINDOW_PENDING"
+            elif bs.controlled and bsc.k16_mode == "lookahead" and \
+                    (la := bs_lookahead(case, profiles, n_steps, t, soc,
+                                        _bounds(case, Mode.B, active, False, gen, f_now)))[0] is not None:
+                wait = la[0]
             else:
+                if bs.controlled and bsc.k16_mode == "lookahead":
+                    codes.append(f"K16_LOOKAHEAD_PASS:soc_end={la[1]:.6f}")
                 fsm.fire("M07", t, f"black start attempt {bs.attempts + 1}")
                 bs.t0, bs.attempts = t, bs.attempts + 1
                 non_on, t_shed = False, t
@@ -246,8 +256,9 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             if wait is not None and wait != bs.wait:
                 codes.append("BLACKSTART_WAITING:" + wait)
             bs.wait = wait
+        # M11 may follow M08 at the same instant (B ended below SOC_bs); v0.7 fix: before, I idled one step
         if fsm.mode == Mode.I and case.blackstart.enabled and soc <= bc.soc_bs + 1e-9 \
-                and len(fsm.history) == n_hist:
+                and (len(fsm.history) == n_hist or fsm.history[-1]["rule"] == "M08"):
             p_need = max(0.0, prof["load_imp_mw"] - (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor)
             gen_ready = gen.state == "ON" or gc.t_start_h <= EPS
             if gen_ready and n_avail > 0 and n_avail * gc.p_unit_mw >= p_need - EPS:
@@ -498,3 +509,56 @@ def _bounds(case: Case, mode: Mode, active: list[Event], non_on: bool, gen: _Gen
                gen_units_avail=usable, gen_on=(mode == Mode.I and gen.state == "ON"),
                re_factor=k, non_critical_on=non_on, gen_units_total=units)
     return b
+
+
+def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: float,
+                 b: Bounds) -> tuple[str | None, float]:
+    """Look-ahead K16 (v0.7): pre-simulate a black-start attempt starting at t over T_bs with the
+    same B allocation as the engine (stages, RE joining after T_enter, charging from RE surplus),
+    using the profile itself as a perfect forecast and the device bounds in force at t.
+    Returns (None, soc_end) if every stage is supplied, else (wait reason, soc at the shortfall):
+    K16_LOOKAHEAD_POWER_SHORT  a stage needs more BESS power than available
+    K16_LOOKAHEAD_ENERGY_SHORT the BESS would reach SOC_min before T_bs ends
+    K16_LOOKAHEAD_END_SOC_BS   B is supplied but ends with SOC <= SOC_bs: M11 would trip again at M08
+    K16_LOOKAHEAD_HOLD_SHORT   (k16_hold_h > 0) after M08 the island cannot hold P_imp for k16_hold_h
+                               with the BESS above SOC_bs, RE and the gen units that start at once."""
+    bsc, dt = case.blackstart, case.horizon.step_h
+    n = bsc.stages
+    t_end = min(t + bsc.duration_h, n_steps * dt)
+    cuts = {t_end, t + case.grid.t_enter_h} | {t + k * bsc.duration_h / n for k in range(1, n)}
+    k0 = int((t + EPS) // dt) + 1
+    cuts |= {i * dt for i in range(k0, n_steps + 1)}
+    pts = [t] + sorted(c for c in cuts if t + T_MIN < c < t_end - T_MIN) + [t_end]
+    for t0, t1 in zip(pts, pts[1:]):
+        pr = profiles[min(int((t0 + EPS) // dt), n_steps - 1)]
+        k = min(n - 1, max(0, int((t0 - t) / (bsc.duration_h / n) + 1e-6)))
+        b.bs_restore_frac = (k + 0.5) / n
+        b.re_available = t0 >= t + case.grid.t_enter_h - EPS
+        seg = Segment(pr["pv_mw"], pr["wt_mw"], pr["load_imp_mw"], pr["load_non_mw"], t1 - t0)
+        p_re = (pr["pv_mw"] + pr["wt_mw"]) * b.re_factor
+        a = _allocate_blackstart(case, b, seg, soc, p_re, Allocation(soc_end=soc))
+        if "BS_SUPPLY_INSUFFICIENT" in a.flags:
+            need = b.bs_restore_frac * pr["load_imp_mw"] - (p_re if b.re_available else 0.0)
+            return ("K16_LOOKAHEAD_POWER_SHORT" if need > b.bess_p_max + EPS else "K16_LOOKAHEAD_ENERGY_SHORT"), soc
+        soc = a.soc_end
+    if soc <= case.bess.soc_bs + 1e-9:
+        return "K16_LOOKAHEAD_END_SOC_BS", soc
+    hold_end = min(t_end + bsc.hold_h, n_steps * dt)
+    g = case.gen
+    gen_cap = b.gen_units_total * g.p_unit_mw if g.t_start_h <= EPS else 0.0
+    pts = [t_end] + sorted({i * dt for i in range(int((t_end + EPS) // dt) + 1, n_steps + 1)
+                            if t_end + T_MIN < i * dt < hold_end - T_MIN}) + [hold_end]
+    e = b.bess_e_mwh
+    for t0, t1 in zip(pts, pts[1:]):
+        if t1 - t0 <= T_MIN:
+            continue
+        pr = profiles[min(int((t0 + EPS) // dt), n_steps - 1)]
+        net = pr["load_imp_mw"] - (pr["pv_mw"] + pr["wt_mw"]) * b.re_factor - gen_cap
+        h = t1 - t0
+        if net > EPS:
+            if net > b.bess_p_max + EPS or soc - net * h / (case.bess.eta_dis * e) < case.bess.soc_bs - 1e-9:
+                return "K16_LOOKAHEAD_HOLD_SHORT", soc
+            soc -= net * h / (case.bess.eta_dis * e)
+        elif net < -EPS:
+            soc = min(case.bess.soc_max, soc + min(-net, b.bess_p_max) * h * case.bess.eta_ch / e)
+    return None, soc

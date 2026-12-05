@@ -173,8 +173,11 @@ def case_schema() -> dict:
             "stages": {"type": "integer", "minimum": 1, "title": "恢复分级数", "default": 4},
             "max_attempts": {"type": "integer", "minimum": 1, "title": "每次失电的尝试次数", "default": 1},
             "retry_interval_h": num("重试间隔", "h", 1.0 / 6.0, minimum=0),
-            "k16_after_m11": {"type": "boolean", "title": "M11 后按简化 K16（P_RE ≥ P_imp）再启动",
-                              "default": True},
+            "k16_mode": {"enum": ["lookahead", "simple", "off"], "default": "lookahead",
+                         "title": "M11 后的黑启动准入",
+                         "description": "lookahead：预演 T_bs 内整个黑启动，任何一级功率或电量不足则等待；"
+                                        "simple：当前步 P_RE ≥ P_imp（v0.3–v0.6）；off：不加条件"},
+            "hold_h": num("前瞻：M08 后孤网须再维持的时长（储能不低于 SOC_bs）", "h", 0.0, minimum=0),
         }, group="blackstart",
             cross=["enabled 时：soc_min ≤ bess.soc_bs < bess.soc_isl；blackstart.soc_min ∈ [bess.soc_min, bess.soc_bs)"]),
         "template": {"title": "分配模板", "default": "storage_first__load_following", "oneOf": [

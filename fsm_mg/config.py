@@ -75,7 +75,11 @@ class Blackstart:
     stages: int = 4                      # ramp discretisation: stage k serves (k - 0.5) / stages of critical load
     max_attempts: int = 1                # attempts per outage (M09 -> D -> M07 retry)
     retry_interval_h: float = 1.0 / 6.0  # min time between M09 and the next M07 (legacy typical 10 min)
-    k16_after_m11: bool = True           # after controlled shutdown (M11), M07 waits until P_RE >= P_imp
+    k16_mode: str = "lookahead"          # entry check after a controlled shutdown (M11):
+                                         #  lookahead: pre-simulate B over T_bs, start only if no stage runs short
+                                         #  simple   : P_RE >= P_imp at the current step (v0.3-v0.6 behaviour)
+                                         #  off      : no extra check (start as soon as the other M07 conditions hold)
+    hold_h: float = 0.0                  # lookahead: after M08 the island must also hold P_imp this long (BESS >= SOC_bs)
 
 
 @dataclass
@@ -208,6 +212,10 @@ def validate_case(case: Case) -> None:
             errs.append("blackstart.soc_min must be in [bess.soc_min, bess.soc_bs)")
         if bs.duration_h <= 0 or bs.stages < 1 or bs.max_attempts < 1 or bs.retry_interval_h < 0:
             errs.append("blackstart: need duration_h > 0, stages >= 1, max_attempts >= 1, retry_interval_h >= 0")
+        if bs.hold_h < 0:
+            errs.append("blackstart.hold_h must be >= 0")
+        if bs.k16_mode not in ("lookahead", "simple", "off"):
+            errs.append("blackstart.k16_mode must be lookahead, simple or off")
     if case.max_device_events < 0:
         errs.append("max_device_events must be >= 0")
     if l.soc_restore - l.soc_shed < l.dsoc_min:

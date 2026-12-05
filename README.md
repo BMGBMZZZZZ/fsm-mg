@@ -44,8 +44,8 @@ python -m fsm_mg schema dump --out out/schemas
 
 `batch` 输出 `combos.csv`（每组合指标）、`envelope.csv`（逐时逐要素包络）、`sections.json`（断面标签，交给 Step 2）、`batch_summary.json`（耗时、分布、场景来源）。符号约定：储能放电为正，电网下网为正，单位 MW / MWh / h。
 
-## 状态（v0.6，M6）
+## 状态（v0.7）
 
-已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延）、M05、M11（黑启动预留）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试、简化 K16）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算；前端契约（case / template / batch 的 JSON Schema、无依赖校验器、Schema 单字段 + Python 跨字段两层校验、template.json 文件引用）。
+已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延）、M05、M11（黑启动预留）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试；M11 之后按前瞻判断准入，可选简化 K16）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算；前端契约（case / template / batch 的 JSON Schema、无依赖校验器、Schema 单字段 + Python 跨字段两层校验、template.json 文件引用）。
 
 待实现（见设计稿 §14–16）：时序蒙特卡洛（可选）；第 16 节待确认问题。

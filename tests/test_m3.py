@@ -50,10 +50,18 @@ def test_case11_blackstart_after_m11_waits_for_re_window():
     b_rows = [r for r in res.rows if r["mode"] == "B"]
     assert sum(r["p_unserved_imp"] * r["dt_h"] for r in b_rows) == pytest.approx(0.5)   # linear ramp: half of 1 MWh
     assert sum(r["p_shed_non"] * r["dt_h"] for r in b_rows) == pytest.approx(0.5)
-    assert any("BLACKSTART_WAITING:K16_WINDOW_PENDING" in s["codes"] for s in res.snapshots)
+    # v0.7 default k16_mode = lookahead: before 3 h the pre-simulated B would run dry (no PV in [t, t+1))
+    assert any("BLACKSTART_WAITING:K16_LOOKAHEAD_ENERGY_SHORT" in s["codes"] for s in res.snapshots)
     s = res.summary()
     assert s["eens_mwh"] == pytest.approx(1.0 * (3.0 - 1.38) + 0.5)                     # 2.12
     assert s["max_balance_error_mw"] < 1e-9 and abs(s["bess_energy_residual_mwh"]) < 1e-9
+
+
+def test_case11_simple_k16_same_transitions():
+    res = run(_case(blackstart={"k16_mode": "simple"}), _prof())
+    assert _rules(res) == [("M01", 1.0), ("M11", 1.38), ("M07", 3.0), ("M08", 4.0),
+                           ("M04", round(5.0 + TE, 6))]
+    assert any("BLACKSTART_WAITING:K16_WINDOW_PENDING" in s["codes"] for s in res.snapshots)
 
 
 # 例 12: grid returns during B -> M10
