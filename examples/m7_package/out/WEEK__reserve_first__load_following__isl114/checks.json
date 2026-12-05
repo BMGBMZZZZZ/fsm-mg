@@ -93,7 +93,7 @@
   },
   {
    "id": "X3",
-   "name": "state / state_before / state_after 均在 states.json 中，grid_connected 与状态码一致",
+   "name": "state / state_before / state_after 均在 states.json 中，grid_connected 与状态码一致；events.csv 按时间排列，模式转换首尾相接",
    "passed": true,
    "value": 0,
    "first_fail": []

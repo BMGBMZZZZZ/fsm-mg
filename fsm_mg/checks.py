@@ -238,7 +238,18 @@ def check_dir(d: str | Path, write: bool = False) -> dict:
     bad = [r["interval_id"] for r in ts if r["state"] not in states
            or bool(states[r["state"]]["grid_connected"]) != bool(r["grid_connected"])]
     bad += [e["event_id"] for e in evs if e["state_before"] not in states or e["state_after"] not in states]
-    extras.append({"id": "X3", "name": "state / state_before / state_after 均在 states.json 中，grid_connected 与状态码一致",
+    # mode transitions (rows with ext__rule) in file order must chain: layer 1 of state_after = that of the next
+    # state_before (v0.19); also time order of the file
+    tr = [e for e in evs if e.get("ext__rule")]
+
+    def l1(s):
+        return (s or "").split("_")[0]
+    bad += [(p["event_id"], q["event_id"], "transition chain broken") for p, q in zip(tr, tr[1:])
+            if l1(p["state_after"]) != l1(q["state_before"])]
+    bad += [(p["event_id"], q["event_id"], "events.csv not in time order") for p, q in zip(evs, evs[1:])
+            if not p["t_min"] <= q["t_min"] + 1e-6]
+    extras.append({"id": "X3", "name": "state / state_before / state_after 均在 states.json 中，grid_connected 与状态码一致；"
+                                       "events.csv 按时间排列，模式转换首尾相接",
                    "passed": not bad, "value": len(bad), "first_fail": bad[:5]})
     cnt: dict[str, list[str]] = {}
     for s in snaps:
