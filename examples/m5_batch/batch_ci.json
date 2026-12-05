@@ -1,0 +1,14 @@
+{
+ "_note": "CI 用的小规模批量：TMY + P90 风 + 风光同枯 3 天，2 个模板，确定性最恶劣离网（SOC 最低时刻）+ 1 台常用柴发故障。",
+ "case": "base_case.json",
+ "weather": "weather.csv",
+ "scenarios": ["TMY", "P90_wind"],
+ "stress": [{"kind": "low_re", "days": 3, "into": "TMY"}],
+ "templates": ["reserve_first__load_following", "storage_first__cycle_charging"],
+ "events": {
+  "mode": "deterministic",
+  "islanding": {"kind": "unplanned_islanding", "dur_h": 8},
+  "device": {"kind": "gen_unit_failure", "units": 1, "offset_h": 2, "dur_h": 4}
+ },
+ "max_combinations": 100
+}

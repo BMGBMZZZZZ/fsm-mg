@@ -1,0 +1,17 @@
+{
+ "_note": "M7a 一周样例包（§10.5）：年级包 = 典型周 + 一次离网叠加一台柴发故障；窗口级包 = 同一周嵌入 2 天风光同枯（84–132 h，第 4 天 12:00 至第 6 天 12:00），同一模板、同一事件方案，以年级包为基准。合成数据。",
+ "schema": "balance-output.v1",
+ "case": "case.json",
+ "scenarios": [
+  {"scenario_id": "WEEK__reserve_first__load_following__isl114",
+   "scenario_class": "year", "pool": "typical", "probability": 1.0,
+   "profiles": "profiles_typical.csv"},
+  {"scenario_id": "WEEK+low_re2d__reserve_first__load_following__isl114",
+   "scenario_class": "window", "pool": "stress", "probability": null,
+   "profiles": "profiles_lowre.csv",
+   "base_scenario_id": "WEEK__reserve_first__load_following__isl114",
+   "windows": [{"window_id": "W1", "label": "风光同枯", "start_h": 84, "end_h": 132}]}
+ ],
+ "rated_mw": {},
+ "curtail_split": "pro_rata"
+}

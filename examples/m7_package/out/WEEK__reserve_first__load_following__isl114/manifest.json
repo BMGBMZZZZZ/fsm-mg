@@ -1,0 +1,31 @@
+{
+ "schema": "balance-output.v1",
+ "scenario_id": "WEEK__reserve_first__load_following__isl114",
+ "scenario_class": "year",
+ "base_scenario_id": null,
+ "windows": [],
+ "pool": "typical",
+ "probability": 1.0,
+ "horizon_min": 10080.0,
+ "step_min": 60.0,
+ "sign_convention": "gen/discharge/import positive; load positive as consumption",
+ "code_version": "884db1cfd5fe526c77c4ba01dd3e1f3f225958a5",
+ "input_hashes": {
+  "package.json": "ce2a688281679884737a0f8e7b95dc644152d15df4385bc19123f6395705738d",
+  "case.json": "b2aecbc38c362b0e4bf36a3cca0924d23187e0f881913c2f16a4b36c22ed299c",
+  "profiles_typical.csv": "54d6e7efbbb550ce7b408ee2a116960381c148fcc420705058c5f0035445607c"
+ },
+ "ext": {
+  "eta_ch": 0.95,
+  "eta_dis": 0.95,
+  "E0_MWh": 4.8,
+  "template": "reserve_first__load_following",
+  "curtail_split": "pro_rata",
+  "rated_MVA_note": "rated_MVA = rated_MW (PF = 1 placeholder; Step 1 has no reactive data)",
+  "feasibility_violations": 0,
+  "notes": [
+   "on__X = 0 for every source in D (island dead) and for PV / WIND in B before T_enter",
+   "event_id: EVnn = external event, numbered by start time; TR_<rule>_<t_min> = mode transition (same ids in a base and its window scenario)"
+  ]
+ }
+}

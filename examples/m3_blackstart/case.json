@@ -1,0 +1,45 @@
+{
+ "_note": "合成数据（synthetic），只用于打通流程，不能用于工程结论。48 h，Δt = 1 h。第 18 h 起非计划离网 20 h；无柴发；储能放到 SOC_bs 后受控停机（M11），按前瞻判断准入：预演 1 h 黑启动，并要求恢复后孤网还能全额维持 T_bs = 1 h（默认），因此等到 31 h 光伏起来再黑启动（M07→B→M08），第 38 h 电网恢复后经 T_enter 再并网。",
+ "horizon": {
+  "step_h": 1.0,
+  "hours": 48
+ },
+ "profiles": "profiles.csv",
+ "bess": {
+  "p_mw": 2.0,
+  "e_mwh": 8.0,
+  "soc0": 0.7,
+  "soc_min": 0.1,
+  "soc_max": 0.95,
+  "soc_isl": 0.5,
+  "soc_bs": 0.2,
+  "eta_ch": 0.95,
+  "eta_dis": 0.95
+ },
+ "grid": {
+  "p_import_max_mw": 4.0,
+  "p_export_max_mw": 1.0
+ },
+ "gen": {
+  "n_duty": 0
+ },
+ "loads": {
+  "soc_restore": 0.6,
+  "soc_shed": 0.2,
+  "t_off_min_h": 1.0
+ },
+ "blackstart": {
+  "enabled": true,
+  "duration_h": 1.0,
+  "stages": 4,
+  "max_attempts": 2
+ },
+ "template": "reserve_first__load_following",
+ "events": [
+  {
+   "kind": "unplanned_islanding",
+   "t_h": 18.0,
+   "dur_h": 20.0
+  }
+ ]
+}

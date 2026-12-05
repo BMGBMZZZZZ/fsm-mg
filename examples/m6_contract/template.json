@@ -1,0 +1,10 @@
+{
+ "_note": "自定义模板示例（前端面板导出的 template.json）：并网时储能只放到 SOC 0.4（数值门槛），其余同 storage_first；孤网柴发按 cycle_charging。",
+ "id": "storage_first_soc40__cycle_charging",
+ "chain": {
+  "G": {"deficit": ["bess.discharge", "grid.import", "gen"], "surplus": ["bess.charge", "grid.export"]},
+  "I": {"deficit": ["bess.discharge", "gen"], "surplus": ["bess.charge"]}
+ },
+ "gate": {"bess.discharge@G": {"soc_min": 0.4}},
+ "gen_policy_I": "cycle_charging"
+}

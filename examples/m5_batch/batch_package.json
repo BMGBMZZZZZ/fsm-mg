@@ -1,0 +1,42 @@
+{
+ "_note": "M5 全量批算 + 交付包导出（M7b，§9.3、§14 实测）：同 batch.json，另加 package 块（每个场景 × 模板：基准 + 扫描最差 3 个）。",
+ "case": "base_case.json",
+ "weather": "weather.csv",
+ "scenarios": [
+  "TMY",
+  "P10_wind",
+  "P90_wind",
+  "P10_solar",
+  "P90_solar"
+ ],
+ "stress": [
+  {
+   "kind": "low_re",
+   "days": 3,
+   "into": "TMY"
+  }
+ ],
+ "templates": "*",
+ "events": {
+  "mode": "sweep",
+  "islanding": {
+   "kind": "unplanned_islanding",
+   "dur_h": 8
+  },
+  "device": {
+   "kind": "gen_unit_failure",
+   "units": 1,
+   "offset_h": 2,
+   "dur_h": 4
+  },
+  "sweep": {
+   "coarse_step_h": 24,
+   "fine_step_h": 1,
+   "refine_top": 3
+  }
+ },
+ "max_combinations": 20000,
+ "package": {
+  "export_top": 3
+ }
+}

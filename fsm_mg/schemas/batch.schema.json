@@ -1,0 +1,809 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/BMGBMZZZZZ/fsm-mg/schemas/batch.schema.json",
+ "title": "batch",
+ "type": "object",
+ "properties": {
+  "schema_version": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 1,
+   "title": "契约版本",
+   "description": "可选。前端写入它所依据的契约版本；高于本程序支持的版本时报错并提示升级"
+  },
+  "case": {
+   "type": "string",
+   "title": "基准 case.json 路径"
+  },
+  "weather": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "title": "多年气象 CSV（year, pv_mw, wt_mw, load_imp_mw, load_non_mw）"
+  },
+  "scenarios": {
+   "type": "array",
+   "uniqueItems": true,
+   "default": [
+    "TMY"
+   ],
+   "title": "场景",
+   "items": {
+    "type": "string",
+    "pattern": "^(TMY|P\\d+(\\.\\d+)?_(wind|solar|re)|Y\\d{4})$"
+   }
+  },
+  "stress": {
+   "type": "array",
+   "title": "压力窗口",
+   "default": [],
+   "items": {
+    "type": "object",
+    "title": "压力窗口",
+    "properties": {
+     "kind": {
+      "enum": [
+       "low_re",
+       "heat"
+      ]
+     },
+     "days": {
+      "type": "number",
+      "title": "窗口长度",
+      "x-unit": "d",
+      "exclusiveMinimum": 0
+     },
+     "into": {
+      "type": "string",
+      "default": "TMY"
+     },
+     "growth": {
+      "type": "number",
+      "title": "负荷增长系数",
+      "x-unit": "pu",
+      "exclusiveMinimum": 0
+     }
+    },
+    "patternProperties": {
+     "^_": {
+      "description": "注释键（comment），以 _ 开头，程序忽略"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "kind",
+     "days"
+    ]
+   }
+  },
+  "tmy_weights": {
+   "type": "object",
+   "properties": {
+    "pv_mw": {
+     "type": "number",
+     "minimum": 0
+    },
+    "wt_mw": {
+     "type": "number",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "templates": {
+   "default": "*",
+   "oneOf": [
+    {
+     "const": "*"
+    },
+    {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "oneOf": [
+       {
+        "enum": [
+         "grid_first__cycle_charging",
+         "grid_first__load_following",
+         "reserve_first__cycle_charging",
+         "reserve_first__load_following",
+         "storage_first__cycle_charging",
+         "storage_first__load_following"
+        ]
+       },
+       {
+        "$ref": "#/$defs/template"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "events": {
+   "type": "object",
+   "title": "事件方案",
+   "properties": {
+    "mode": {
+     "enum": [
+      "none",
+      "case",
+      "deterministic",
+      "sweep"
+     ],
+     "default": "none"
+    },
+    "islanding": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/spec_unplanned_islanding"
+      },
+      {
+       "$ref": "#/$defs/spec_planned_islanding"
+      }
+     ]
+    },
+    "device": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/spec_gen_unit_failure"
+      },
+      {
+       "$ref": "#/$defs/spec_bess_derate"
+      },
+      {
+       "$ref": "#/$defs/spec_re_drop"
+      },
+      {
+       "$ref": "#/$defs/spec_grid_derate"
+      }
+     ]
+    },
+    "sweep": {
+     "type": "object",
+     "title": "扫描",
+     "properties": {
+      "coarse_step_h": {
+       "type": "number",
+       "title": "粗扫步长",
+       "x-unit": "h",
+       "exclusiveMinimum": 0,
+       "default": 24.0
+      },
+      "fine_step_h": {
+       "type": "number",
+       "title": "细扫步长（默认 = 步长）",
+       "x-unit": "h",
+       "exclusiveMinimum": 0
+      },
+      "refine_top": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 3
+      },
+      "t_from": {
+       "type": "number",
+       "title": "扫描起点",
+       "x-unit": "h",
+       "minimum": 0,
+       "default": 0.0
+      },
+      "t_to": {
+       "type": [
+        "number",
+        "null"
+       ],
+       "minimum": 0,
+       "x-unit": "h"
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "mode": {
+        "enum": [
+         "deterministic",
+         "sweep"
+        ]
+       }
+      },
+      "required": [
+       "mode"
+      ]
+     },
+     "then": {
+      "required": [
+       "islanding"
+      ]
+     }
+    }
+   ]
+  },
+  "max_combinations": {
+   "type": "integer",
+   "minimum": 1,
+   "default": 2000,
+   "title": "组合上限"
+  },
+  "window_min_h": {
+   "type": "number",
+   "title": "拼接窗口最短长度",
+   "x-unit": "h",
+   "exclusiveMinimum": 0,
+   "default": 48.0
+  },
+  "package": {
+   "type": "object",
+   "title": "交付包 balance-output.v1 导出（§9.3，M7b）",
+   "properties": {
+    "export_top": {
+     "type": "integer",
+     "minimum": 0,
+     "default": 3,
+     "title": "每个（场景, 模板）导出的扫描最差组合数",
+     "description": "events.mode = sweep 时按 EENS、切负荷、最低 SOC 排序取前 export_top 个；deterministic / case 时导出该事件方案；基准总是导出"
+    },
+    "probability": {
+     "type": "object",
+     "title": "场景权重（按场景名）",
+     "description": "未填：TMY 为 1.0，其余为 null",
+     "additionalProperties": {
+      "type": [
+       "number",
+       "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+     }
+    },
+    "rated_mw": {
+     "type": "object",
+     "title": "额定功率覆盖（默认取全部场景曲线最大值）",
+     "properties": {
+      "PV": {
+       "type": "number",
+       "title": "PV",
+       "x-unit": "MW",
+       "minimum": 0
+      },
+      "WIND": {
+       "type": "number",
+       "title": "WIND",
+       "x-unit": "MW",
+       "minimum": 0
+      },
+      "LOAD_IMP": {
+       "type": "number",
+       "title": "LOAD_IMP",
+       "x-unit": "MW",
+       "minimum": 0
+      },
+      "LOAD_NONIMP": {
+       "type": "number",
+       "title": "LOAD_NONIMP",
+       "x-unit": "MW",
+       "minimum": 0
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    },
+    "curtail_split": {
+     "default": "pro_rata",
+     "title": "弃电分摊",
+     "oneOf": [
+      {
+       "const": "pro_rata",
+       "title": "按可用出力比例"
+      },
+      {
+       "type": "array",
+       "items": {
+        "enum": [
+         "PV",
+         "WIND"
+        ]
+       },
+       "minItems": 2,
+       "maxItems": 2,
+       "uniqueItems": true,
+       "title": "固定次序（先弃第一个）"
+      }
+     ]
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "description": "存在即导出到 <out>/package/<scenario_id>；不写则不导出"
+  }
+ },
+ "patternProperties": {
+  "^_": {
+   "description": "注释键（comment），以 _ 开头，程序忽略"
+  }
+ },
+ "additionalProperties": false,
+ "required": [
+  "case"
+ ],
+ "$defs": {
+  "template": {
+   "type": "object",
+   "title": "分配模板（Dispatch template）",
+   "properties": {
+    "id": {
+     "type": "string",
+     "minLength": 1,
+     "title": "模板 id",
+     "default": "custom"
+    },
+    "chain": {
+     "type": "object",
+     "title": "分配链（每个模式、每个方向的动作次序）",
+     "properties": {
+      "G": {
+       "type": "object",
+       "title": "并网 G",
+       "properties": {
+        "deficit": {
+         "type": "array",
+         "title": "缺额（deficit）动作次序",
+         "items": {
+          "enum": [
+           "bess.discharge",
+           "grid.import",
+           "gen",
+           "bess.charge_from_grid"
+          ]
+         },
+         "uniqueItems": true
+        },
+        "surplus": {
+         "type": "array",
+         "title": "盈余（surplus）动作次序",
+         "items": {
+          "enum": [
+           "bess.charge",
+           "grid.export",
+           "bess.charge_from_grid"
+          ]
+         },
+         "uniqueItems": true
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      },
+      "I": {
+       "type": "object",
+       "title": "孤网 I（不得含电网动作）",
+       "properties": {
+        "deficit": {
+         "type": "array",
+         "title": "缺额动作次序",
+         "items": {
+          "enum": [
+           "bess.discharge",
+           "gen"
+          ]
+         },
+         "uniqueItems": true
+        },
+        "surplus": {
+         "type": "array",
+         "title": "盈余动作次序",
+         "items": {
+          "enum": [
+           "bess.charge"
+          ]
+         },
+         "uniqueItems": true
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false,
+     "description": "只有 G、I 有可分配资源；兜底（切非重要负荷 → 重要负荷缺供；弃电）固定，不写进模板"
+    },
+    "gate": {
+     "type": "object",
+     "title": "门槛（gate）：键为 动作 或 动作@模式",
+     "properties": {},
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      },
+      "^bess\\.discharge(@(G|I))?$": {
+       "type": "object",
+       "title": "放电下限",
+       "properties": {
+        "soc_min": {
+         "anyOf": [
+          {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          {
+           "enum": [
+            "SOC_min",
+            "SOC_max",
+            "SOC_isl",
+            "SOC_bs",
+            "SOC_restore"
+           ]
+          }
+         ],
+         "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      },
+      "^bess\\.charge(@(G|I))?$": {
+       "type": "object",
+       "title": "充电上限",
+       "properties": {
+        "soc_max": {
+         "anyOf": [
+          {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          {
+           "enum": [
+            "SOC_min",
+            "SOC_max",
+            "SOC_isl",
+            "SOC_bs",
+            "SOC_restore"
+           ]
+          }
+         ],
+         "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      },
+      "^bess\\.charge_from_grid(@G)?$": {
+       "type": "object",
+       "title": "并网回充目标",
+       "properties": {
+        "soc_max": {
+         "anyOf": [
+          {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          {
+           "enum": [
+            "SOC_min",
+            "SOC_max",
+            "SOC_isl",
+            "SOC_bs",
+            "SOC_restore"
+           ]
+          }
+         ],
+         "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    },
+    "gen_policy_I": {
+     "enum": [
+      null,
+      "load_following",
+      "cycle_charging"
+     ],
+     "title": "孤网柴发策略",
+     "default": null,
+     "description": "非 null 时覆盖 case 的 gen.policy_I"
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "x-cross-field": [
+    "bess.charge_from_grid 是后置动作，必须排在所在链的最后（templates.validate_template）",
+    "I.deficit 中 gen 不得排在 bess.discharge 之前（构网储能为平衡节点）"
+   ]
+  },
+  "spec_unplanned_islanding": {
+   "type": "object",
+   "title": "unplanned_islanding",
+   "properties": {
+    "kind": {
+     "const": "unplanned_islanding"
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "dur_h"
+   ]
+  },
+  "spec_planned_islanding": {
+   "type": "object",
+   "title": "planned_islanding",
+   "properties": {
+    "kind": {
+     "const": "planned_islanding"
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "prep_h": {
+     "type": "number",
+     "title": "预充窗口长度",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 4.0
+    },
+    "grid_available_during": {
+     "type": "boolean",
+     "title": "窗口内电网可用（必填）",
+     "description": "true：主动离网、电网健康（可推迟/取消，t_end 即回并，不计 T_enter）；false：上级计划停电，t_h 强制离网，t_end + T_enter 回并"
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "dur_h",
+    "grid_available_during"
+   ]
+  },
+  "spec_gen_unit_failure": {
+   "type": "object",
+   "title": "gen_unit_failure",
+   "properties": {
+    "kind": {
+     "const": "gen_unit_failure"
+    },
+    "offset_h": {
+     "type": "number",
+     "title": "相对离网起点的偏移",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 0.0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "units": {
+     "type": "integer",
+     "minimum": 1,
+     "title": "故障台数",
+     "x-unit": "台",
+     "default": 1
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "dur_h"
+   ]
+  },
+  "spec_bess_derate": {
+   "type": "object",
+   "title": "bess_derate",
+   "properties": {
+    "kind": {
+     "const": "bess_derate"
+    },
+    "offset_h": {
+     "type": "number",
+     "title": "相对离网起点的偏移",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 0.0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "fraction": {
+     "type": "number",
+     "title": "退出比例（P、E 同比）",
+     "x-unit": "pu",
+     "exclusiveMinimum": 0,
+     "exclusiveMaximum": 1
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "dur_h",
+    "fraction"
+   ]
+  },
+  "spec_re_drop": {
+   "type": "object",
+   "title": "re_drop",
+   "properties": {
+    "kind": {
+     "const": "re_drop"
+    },
+    "offset_h": {
+     "type": "number",
+     "title": "相对离网起点的偏移",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 0.0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "k": {
+     "type": "number",
+     "title": "新能源出力系数",
+     "x-unit": "pu",
+     "minimum": 0,
+     "maximum": 1,
+     "default": 1.0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "dur_h",
+    "k"
+   ]
+  },
+  "spec_grid_derate": {
+   "type": "object",
+   "title": "grid_derate",
+   "properties": {
+    "kind": {
+     "const": "grid_derate"
+    },
+    "offset_h": {
+     "type": "number",
+     "title": "相对离网起点的偏移",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 0.0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "import_max_mw": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "title": "剩余下网容量",
+     "x-unit": "MW"
+    },
+    "export_max_mw": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "title": "剩余上网容量",
+     "x-unit": "MW"
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "dur_h"
+   ]
+  }
+ }
+}

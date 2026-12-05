@@ -1,4 +1,4 @@
-name: Verify model and replay
+name: test
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -6,23 +6,39 @@ permissions:
   contents: read
 
 jobs:
-  replay:
+  pytest:
     strategy:
       matrix:
         include:
-          - {os: ubuntu-latest, node: '22'}
-          - {os: windows-latest, node: '24'}
+          - {os: ubuntu-latest, python: '3.12'}
+          - {os: windows-latest, python: '3.13'}
     runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - run: python -m pytest -q
+      - run: python -m fsm_mg run examples/day2/case.json --out out/day2
+      - run: python -m fsm_mg run examples/m2_planned/case.json --out out/m2_planned
+      - run: python -m fsm_mg run examples/m3_blackstart/case.json --out out/m3_blackstart
+      - run: python -m fsm_mg schema validate examples/m6_contract/case.json
+      - run: python -m fsm_mg schema validate examples/m6_contract/template.json
+      - run: python -m fsm_mg run examples/m6_contract/case.json --out out/m6_contract
+      - run: python examples/m5_batch/make_weather.py --years 4
+      - run: python -m fsm_mg batch examples/m5_batch/batch_ci.json --out out/m5_ci
+      - run: python -m fsm_mg package examples/m7_package/package.json --out out/m7_package
+      - run: python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_package --workers 2
+      - run: python -m fsm_mg check examples/m7_package/out/WEEK__reserve_first__load_following__isl114
+      - run: python -m fsm_mg check "examples/m7_package/out/WEEK+low_re2d__reserve_first__load_following__isl114"
+  contract:
+    # the front end's standard validator (Ajv, JSON Schema 2020-12) must agree with fsm_mg.schema on every fixture
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python tools/build_model.py
-      - run: node --test
-      - run: node tools/verify_acceptance.cjs
-      - run: python -X utf8 history/stage1/verify_evidence.py
-      - run: node history/ems/verify.cjs
+          node-version: '22'
+      - run: npm install --prefix tools/contract
+      - run: node tools/contract/ajv_check.mjs

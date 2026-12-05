@@ -1,0 +1,9 @@
+{
+ "_note": "合成数据（synthetic），只用于打通流程，不能用于工程结论。M5 批量运行的基准 case：8760 h，Δt = 1 h；曲线由 batch.json 的气象场景提供，事件由 batch.json 生成。",
+ "horizon": {"step_h": 1.0, "hours": 8760},
+ "bess": {"p_mw": 2.0, "e_mwh": 8.0, "soc0": 0.5, "soc_min": 0.1, "soc_max": 0.95, "soc_isl": 0.5, "soc_bs": 0.2, "eta_ch": 0.95, "eta_dis": 0.95},
+ "grid": {"p_import_max_mw": 4.0, "p_export_max_mw": 1.0},
+ "gen": {"p_unit_mw": 0.8, "n_duty": 2, "n_standby": 1, "p_min_pu": 0.3, "allow_in_G": false, "start_soc": 0.3, "stop_soc": 0.5, "soc_set": 0.8, "min_run_h": 1.0},
+ "loads": {"soc_restore": 0.6, "soc_shed": 0.2, "t_off_min_h": 1.0},
+ "blackstart": {"enabled": true, "duration_h": 1.0}
+}

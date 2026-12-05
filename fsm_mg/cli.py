@@ -1,0 +1,167 @@
+"""Command line:
+  python -m fsm_mg run <case.json> --out <dir> [--template ID] [--package [--scenario-id ID]]
+  python -m fsm_mg package <package.json> --out <dir>
+  python -m fsm_mg check <package dir> [--write]
+  python -m fsm_mg batch <batch.json> --out <dir> [--workers N]
+  python -m fsm_mg templates
+  python -m fsm_mg schema validate <file.json> [--kind case|template|batch]
+  python -m fsm_mg schema dump --out <dir>
+  python -m fsm_mg schema migrate <file.json> --out <new.json> [--kind ...]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .config import load_case
+from .engine import run
+from .feasibility import check_run
+from .io import read_profiles, write_outputs
+from .templates import PRESETS, resolve_template
+
+
+def _utf8_stdio() -> None:
+    # Reports carry Chinese text (ensure_ascii=False). On Windows a redirected stdout defaults to the ANSI
+    # code page (cp1252 on CI runners), which cannot encode it; always emit UTF-8.
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure") and (s.encoding or "").lower().replace("-", "") != "utf8":
+            s.reconfigure(encoding="utf-8")
+
+
+def main(argv=None) -> int:
+    _utf8_stdio()
+    p = argparse.ArgumentParser(prog="fsm_mg")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="run one case")
+    r.add_argument("case")
+    r.add_argument("--out", required=True)
+    r.add_argument("--template", help="override template (preset id)")
+    r.add_argument("--package", nargs="?", const="", default=None, metavar="DIR",
+                   help="also write a balance-output.v1 year package to DIR/<scenario_id> "
+                        "(DIR defaults to <out>/package)")
+    r.add_argument("--scenario-id", help="scenario_id of the package (default: the case folder name)")
+    pk = sub.add_parser("package", help="balance-output.v1: export a group of packages from a package spec")
+    pk.add_argument("spec")
+    pk.add_argument("--out", required=True)
+    ck = sub.add_parser("check", help="balance-output.v1: self-check a written package directory")
+    ck.add_argument("dir")
+    ck.add_argument("--write", action="store_true", help="(re)write checks.json")
+    bt = sub.add_parser("batch", help="combination enumeration: scenarios x event plans x templates")
+    bt.add_argument("spec")
+    bt.add_argument("--out", required=True)
+    bt.add_argument("--workers", type=int, default=1)
+    sub.add_parser("templates", help="list preset templates")
+    sc = sub.add_parser("schema", help="front-end contract: validate a json file or dump the JSON Schemas")
+    sc.add_argument("action", choices=["validate", "dump", "migrate"])
+    sc.add_argument("file", nargs="?")
+    sc.add_argument("--kind", choices=["case", "template", "batch"])
+    sc.add_argument("--out")
+    a = p.parse_args(argv)
+
+    if a.cmd == "templates":
+        for tid, t in PRESETS.items():
+            print(tid, json.dumps(t.chain, ensure_ascii=False))
+        return 0
+    if a.cmd == "schema":
+        return _schema_cmd(a)
+    if a.cmd == "package":
+        from .package import run_spec
+        rep = run_spec(a.spec, a.out)
+        print(json.dumps(rep, ensure_ascii=False, indent=1))
+        return 0 if all(r["passed"] for r in rep) else 1
+    if a.cmd == "check":
+        from .checks import check_dir
+        chk = check_dir(a.dir, write=a.write)
+        print(json.dumps({"dir": a.dir, "passed": chk["passed"],
+                          "items": {i["id"]: i["passed"] for i in chk["items"]},
+                          "extras": {x["id"]: x["passed"] for x in chk["extras"]}}, ensure_ascii=False))
+        return 0 if chk["passed"] else 1
+    if a.cmd == "batch":
+        from pathlib import Path
+
+        from .batch import run_batch, write_batch
+        spec_path = Path(a.spec)
+        spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+        pkg_dir = Path(a.out) / "package" if "package" in spec else None
+        res = run_batch(spec, spec_path.parent, a.workers, pkg_dir)
+        out = write_batch(res, a.out)
+        print(json.dumps({"out": str(out), **res.timing}, ensure_ascii=False))
+        return 0
+    case = load_case(a.case)
+    if not case.profiles:
+        print("case.profiles is required", file=sys.stderr)
+        return 1
+    profiles = read_profiles(case.base_dir / case.profiles)
+    tpl = resolve_template(a.template or case.template)
+    res = run(case, profiles, tpl)
+    reg = check_run(case, res.rows)
+    out = write_outputs(res, a.out, reg)
+    s = res.summary()
+    pkg = None
+    if a.package is not None:
+        from pathlib import Path
+
+        from .package import run_case
+        pkg = run_case(a.case, a.package or Path(a.out) / "package", a.scenario_id, a.template)
+    print(json.dumps({"out": str(out), **({"package": pkg} if pkg else {}), "eens_mwh": s["eens_mwh"], "island_hours": s["island_hours"],
+                      "max_balance_error_mw": s["max_balance_error_mw"],
+                      "feasibility_violations": len(reg.violations),
+                      "event_soc": [{k: x[k] for k in ("kind", "t_h", "soc_req", "soc_start", "margin", "status")}
+                                    for x in s["event_soc"]]}, ensure_ascii=False))
+    return 0
+
+
+def _schema_cmd(a) -> int:
+    from pathlib import Path
+
+    from .schema import SCHEMAS, errors, load_schema
+    if a.action == "dump":
+        out = Path(a.out or ".")
+        out.mkdir(parents=True, exist_ok=True)
+        for name in SCHEMAS:
+            (out / f"{name}.schema.json").write_text(
+                json.dumps(load_schema(name), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(json.dumps({"out": str(out), "schemas": list(SCHEMAS)}))
+        return 0
+    if not a.file:
+        print(f"schema {a.action} needs a file", file=sys.stderr)
+        return 2
+    path = Path(a.file)
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    kind = a.kind or ("batch" if "case" in raw and "bess" not in raw else
+                      "template" if "chain" in raw else "case")
+    if a.action == "migrate":
+        from .schema import migrate
+        if not a.out:
+            print("schema migrate needs --out (the input file is never overwritten implicitly)", file=sys.stderr)
+            return 2
+        new, notes = migrate(raw, kind)
+        Path(a.out).write_text(json.dumps(new, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(json.dumps({"in": str(path), "out": a.out, "kind": kind, "changes": notes,
+                          "remaining_schema_errors": errors(new, kind)}, ensure_ascii=False, indent=1))
+        return 0
+    errs = errors(raw, kind)
+    layer2 = None
+    if not errs:   # layer 2: the cross-field rules the engine enforces
+        try:
+            if kind == "case":
+                from .config import case_from_dict
+                from .events import check_stacking, parse_events
+                from .templates import resolve_template
+                c = case_from_dict(raw, path.parent)
+                resolve_template(c.template)
+                check_stacking(parse_events(c.events), c.max_device_events)
+            elif kind == "template":
+                from .config import load_template_file
+                from .templates import resolve_template
+                resolve_template(load_template_file(path))
+            else:
+                from .batch import enumerate_combinations
+                enumerate_combinations(raw, path.parent)
+        except (ValueError, OSError) as exc:
+            layer2 = str(exc)
+    ok = not errs and layer2 is None
+    print(json.dumps({"file": str(path), "kind": kind, "valid": ok, "schema_errors": errs,
+                      "cross_field_error": layer2}, ensure_ascii=False, indent=1))
+    return 0 if ok else 1

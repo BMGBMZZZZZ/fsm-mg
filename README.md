@@ -1,44 +1,77 @@
 # fsm-mg
 
-EL-grid 的单岛微电网状态机。给定初始接线、设备状态、功率和带时标的事件，回放电气岛在并网（G）、孤网（I）、失电（D）和黑启动（B）之间的转换。每次回放输出事件轨迹、设备状态、供电量与缺供量，并标出证据可以支持的最后一分钟。
+两层状态机驱动的 8760 h 电力电量平衡（工作流 Step 1）。**L1 平衡层**按时序逐段分配有功功率，分配顺序由可配置的**分配模板**决定；**L2 事件层**沿用 G/I/D/B 主状态与 M01–M11 规则，按事件实际时刻切分时段，并改写 L1 的边界条件。只做电力电量平衡，不含电价和经济调度。
 
-当前基线为 TR4 岛级模型 V1.8（2026-12-01，由 V1.2 逐版修订）和源自 EL-grid 阶段一 2.0.0 引擎的单岛运行时。适用于离线方案推演、EMS 接口联调及电力电量核账。潮流、短路和保护专业可用结果中的断面索引对接各自的工程模型。
+- 设计中间稿：[docs/step1-design.md](docs/step1-design.md)
+- 旧 Node.js + SCXML 实现（TR4 V1.8）：分支 [`legacy/node-v1.8`](https://github.com/BMGBMZZZZZ/fsm-mg/tree/legacy/node-v1.8)，树与 `ec11035` 一致；模型说明副本在 `docs/legacy/`
+- 示例数据均为合成数据，不能用于工程结论
 
-继续开发时，可先读[历史工作与验收交接](history/README.md)。自动化工具可直接读取 [history/index.json](history/index.json)，定位原始报告、验收凭证、当前规则覆盖和复验命令。
+## 运行
 
-## 在 Windows 上运行第一个算例
+需要 Python ≥ 3.10，无第三方运行依赖。
 
-安装 Node.js 22 或更高版本，在仓库根目录打开 PowerShell。运行算例仅需 Node.js 自带模块。
-
-```powershell
-node bin/fsm-mg.cjs examples/grid-loss-bridge.json --output bridge.result.json
-$r = Get-Content -Raw -Encoding UTF8 bridge.result.json | ConvertFrom-Json
-$r | Select-Object status, throughMin
-$r.transitions | Select-Object timeMin, rule, status
+```bash
+python -m fsm_mg run examples/day2/case.json --out out/day2
 ```
 
-预期结果为 `completed`，覆盖 15 分钟。第 4 分钟失网后储能接管，第 12 分钟柴发带载，终态为 I。该算例供电 0.30 MWh，物理缺供量为 0。省略 `--output` 可直接读取标准输出，重复写文件时请指定新的结果文件名。
-
-## 三个可复跑的合成算例
-
-| 输入 | 物理过程 | 可核对的结果 |
-| --- | --- | --- |
-| [失网后由储能桥接柴发](examples/grid-loss-bridge.json) | 15 分钟，G → I | 电网、储能放电和柴油分别供给 0.08、0.19、0.03 MWh |
-| [全天失网与恢复并网](examples/ems-day.json) | 24 小时，G → I → G | 第 20.5 分钟再并网，共 105 个积分区间，孤网累计 0.275 小时 |
-| [三步黑启动](examples/blackstart.json) | 12 分钟，G → D → B → I → G | 第 2 分钟进入黑启动，第 5.5 分钟通过末步校核，第 11 分钟复网 |
-
-命令行默认使用预编译表达式。添加 `--strict` 可使用严格执行器，按冻结语法树逐项解释。退出码 0 表示回放完成，2 表示事件未决并返回已核轨迹，1 表示输入、模型校验或读写出错。引用模块时可用 `const { runScenario } = require('./')`，调用 `runScenario(scenario, { strictScxml: true })` 可返回同一结果结构。
-
-## 查模型与维护
-
-- [模型说明](docs/model.md)按 G/I/D/B 和 M/F/U/X/L 五层解释 39 条规则、16 个守卫及主要输入输出字段。
-- [SCXML 源模型](engine/model/TR4_V1_8.scxml)定义岛级转换，逐条提交条件和首期启用范围见[转换规则表](engine/model/transition_rules.json)。
-- [来源与版本](docs/provenance.md)列出 EL-grid 中的对应位置、历史实现与本仓库的关系、示例取材和复验办法。
-- [引擎修订记录](docs/engine-review.md)列出 2026-11 修复的 9 项问题、V1.3～V1.8 模型修订及其标准依据、复现条件和回归测试。
-
-```powershell
-node --test
-python tools/build_model.py --check
+```bash
+python -m fsm_mg templates
 ```
 
-第二条命令需要 Python 3.10 或更高版本，从 XML 重建执行器读取的语法树并逐字节校验。正常运行算例无需 Python。
+批量（场景 × 模板 × 事件方案；先生成合成气象数据）：
+
+```bash
+python examples/m5_batch/make_weather.py
+```
+
+```bash
+python -m fsm_mg batch examples/m5_batch/batch_ci.json --out out/m5_ci --workers 4
+```
+
+```bash
+python -m pytest -q
+```
+
+输出 `timeseries.csv`（每段一行）、`feasibility.csv`（可行域 B 与越界标记）、`snapshots.json`（事件时刻快照）、`summary.json`（电量账本、EENS、转换记录）。前端契约（JSON Schema，case / template / batch 三份）：
+
+```bash
+python -m fsm_mg schema validate examples/m6_contract/case.json
+```
+
+```bash
+python -m fsm_mg schema dump --out out/schemas
+```
+
+`batch` 输出 `combos.csv`（每组合指标）、`envelope.csv`（逐时逐要素包络）、`sections.json`（断面标签，批算辅助输出）、`batch_summary.json`（耗时、分布、场景来源）。符号约定：储能放电为正，电网下网为正，单位 MW / MWh / h。
+
+交付包 balance-output.v1（第 2 步只读这个包；契约见 [docs/contracts/balance-output.v1-requirements.md](docs/contracts/balance-output.v1-requirements.md)，映射与实现规则见设计稿 §10.5）。一组场景按导出规格写包并自检：
+
+```bash
+python -m fsm_mg package examples/m7_package/package.json --out examples/m7_package/out
+```
+
+对已有包目录单独自检（10 项 C01–C10 + 附加 X1–X4）：
+
+```bash
+python -m fsm_mg check "examples/m7_package/out/WEEK+low_re2d__reserve_first__load_following__isl114"
+```
+
+单个 case 另写一个年级包（`<out>/package/<scenario_id>`）：
+
+```bash
+python -m fsm_mg run examples/m3_blackstart/case.json --out out/m3 --package
+```
+
+一周合成样例包已生成在 `examples/m7_package/out/`（year + window 各一个），可直接用于第 2 步联调。
+
+批量导出（M7b，设计稿 §9.3）：在 batch.json 里加 `package` 块（`export_top` 默认 3），每个（场景, 模板）导出基准与最差的事件组合，写到 `<out>/package/` 并全部自检；耗时与磁盘占用记在 `batch_summary.json` 的 `timing.package`：
+
+```bash
+python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_package --workers 4
+```
+
+## 状态（v0.17）
+
+已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延；`grid_available_during` 必填）、M05（同刻提交）、M11（黑启动预留；提交后同刻再判 M07）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试；M11 之后按前瞻判断准入，可选简化 K16；黑启动成功后预留门槛降为 blackstart.soc_min；柴发容量不足时部分接管、记缺供；柴发在线时储能放到 blackstart.soc_min）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界，记义务中断 `obligation_break`）、事件窗口所需 SOC（轻量版全局可行集：每个离网事件的 `soc_req` 与裕度，进 `summary.json` 与批算 `combos.csv`）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算；前端契约（case / template / batch 的 JSON Schema、无依赖校验器、Schema 单字段 + Python 跨字段两层校验、template.json 文件引用；契约版本、停用键迁移 `schema migrate`、与 Ajv 的一致性夹具）；交付包 balance-output.v1（M7a：列映射、元件登记、状态码、事件与 PRE / POST 快照、窗口级恢复段、10 项自检 + 4 项附加，一周样例包）；批量导出交付包（M7b：基准 + 确定性 / 扫描最差组合，精确窗口拼接，逐包自检）；构网储能 + 跟网柴发（`bess.gf_headroom_mw` 构网功率裕度，默认 0）。
+
+待实现与待确认：见 [docs/open-items.md](docs/open-items.md)（时序蒙特卡洛等；设计稿第 16 节问题 10、12–14）。

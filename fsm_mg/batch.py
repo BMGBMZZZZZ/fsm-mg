@@ -1,0 +1,531 @@
+"""Combination enumeration (A): weather scenario x event plan x template, per-element envelope,
+EENS / curtailment distributions and section tags. docs/step1-design.md §9.2.
+
+Speed-up (exact, not an approximation): for every (scenario, template) one full-year base run
+without events is made. An event plan only changes the trajectory from its first event (or the
+start of a planned-islanding prep window) until the state has re-converged to the base run
+(grid-connected, no active event, same SOC at a step boundary). Before the window the base run
+is in G with no memory other than SOC, so the window run is started from the base SOC at that
+step boundary; after re-convergence the base rows are reused. The window is doubled until it
+re-converges or reaches the horizon. tests/test_m5.py checks the splice against full runs.
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from .config import Case, Horizon, load_case
+from .engine import run
+from .events import event_plan, generate_deterministic, sweep_starts
+from .io import read_profiles
+from .scenarios import build_scenarios, quantile, read_weather
+from .sections import section_list, tag_sections
+from .templates import PRESETS, Template, resolve_template
+
+ENV_KEYS = ("p_bess", "p_grid", "p_gen", "p_curt", "p_shed_non", "p_unserved_imp", "soc_total_end")
+METRICS = ("eens_mwh", "shed_non_mwh", "curtail_mwh", "gen_mwh", "grid_import_mwh", "grid_export_mwh",
+           "island_h", "dead_h", "blackstart_h")
+
+
+class BatchError(ValueError):
+    pass
+
+
+# ------------------------------------------------------------------ metrics and envelope
+def _metrics(rows: list[dict], t_from: float = -math.inf, t_to: float = math.inf) -> dict[str, float]:
+    m = dict.fromkeys(METRICS, 0.0)
+    for r in rows:
+        if not (t_from - 1e-9 <= r["t_h"] < t_to - 1e-9):
+            continue
+        d = r["dt_h"]
+        m["eens_mwh"] += r["p_unserved_imp"] * d
+        m["shed_non_mwh"] += r["p_shed_non"] * d
+        m["curtail_mwh"] += r["p_curt"] * d
+        m["gen_mwh"] += r["p_gen"] * d
+        m["grid_import_mwh"] += max(r["p_grid"], 0.0) * d
+        m["grid_export_mwh"] += max(-r["p_grid"], 0.0) * d
+        m["island_h"] += d if r["mode"] == "I" else 0.0
+        m["dead_h"] += d if r["mode"] == "D" else 0.0
+        m["blackstart_h"] += d if r["mode"] == "B" else 0.0
+    return m
+
+
+class Envelope:
+    """Per base step: min / max over all combinations of each element (segments overlapping the step)."""
+
+    def __init__(self, n_steps: int, step_h: float):
+        self.n, self.dt = n_steps, step_h
+        self.lo = {k: [math.inf] * n_steps for k in ENV_KEYS}
+        self.hi = {k: [-math.inf] * n_steps for k in ENV_KEYS}
+
+    def add(self, rows: list[dict], t_from: float = -math.inf, t_to: float = math.inf) -> None:
+        for r in rows:
+            if not (t_from - 1e-9 <= r["t_h"] < t_to - 1e-9):
+                continue
+            i0 = int(r["t_h"] / self.dt + 1e-9)
+            i1 = max(i0 + 1, int(math.ceil((r["t_h"] + r["dt_h"]) / self.dt - 1e-9)))
+            for k in ENV_KEYS:
+                v = r[k]
+                lo, hi = self.lo[k], self.hi[k]
+                for i in range(i0, min(i1, self.n)):
+                    if v < lo[i]:
+                        lo[i] = v
+                    if v > hi[i]:
+                        hi[i] = v
+
+    def merge(self, other: "Envelope") -> None:
+        for k in ENV_KEYS:
+            self.lo[k] = [min(a, b) for a, b in zip(self.lo[k], other.lo[k])]
+            self.hi[k] = [max(a, b) for a, b in zip(self.hi[k], other.hi[k])]
+
+    def rows(self) -> list[dict]:
+        out = []
+        for i in range(self.n):
+            r = {"t_h": i * self.dt}
+            for k in ENV_KEYS:
+                r[k + "_min"], r[k + "_max"] = self.lo[k][i], self.hi[k][i]
+            out.append(r)
+        return out
+
+
+# ------------------------------------------------------------------ window run (exact splice)
+@dataclass
+class Window:
+    rows: list[dict]
+    t0: float
+    t_conv: float
+    runs: int = 1
+    event_soc: list[dict] = field(default_factory=list)   # §9.4, absolute times
+    transitions: list[dict] = field(default_factory=list)  # mode transitions, absolute times (M7b packages)
+
+
+def _soc_at_boundaries(case: Case, base_rows: list[dict]) -> dict[float, float]:
+    out = {0.0: case.bess.soc0}
+    for r in base_rows:
+        out[round(r["t_h"] + r["dt_h"], 9)] = r["soc_end"]
+    return out
+
+
+def run_window(case: Case, profiles: list[dict], tpl: Template, events: list[dict],
+               soc_at: dict[float, float], min_window_h: float = 48.0) -> Window:
+    dt = case.horizon.step_h
+    horizon = len(profiles) * dt
+    lead = [e["t_h"] - (e.get("prep_h", 4.0) if e["kind"] == "planned_islanding" else 0.0) for e in events]
+    t0 = max(0.0, math.floor(min(lead) / dt + 1e-9) * dt)
+    i0 = int(round(t0 / dt))
+    last_end = max(e["t_h"] + e["dur_h"] for e in events)
+    soc0 = min(max(soc_at[round(t0, 9)], case.bess.soc_min), case.bess.soc_max)
+    w = max(min_window_h, last_end - t0 + min_window_h)
+    shifted = [{**e, "t_h": e["t_h"] - t0} for e in events]
+    runs = 0
+    while True:
+        n = int(round(min(horizon - t0, w) / dt))
+        cw = replace(case, horizon=Horizon(step_h=dt, hours=n * dt), bess=replace(case.bess, soc0=soc0),
+                     events=shifted)
+        res = run(cw, profiles[i0:i0 + n], tpl)
+        runs += 1
+        rows = [{**r, "t_h": r["t_h"] + t0} for r in res.rows]
+        ev_soc = [{**x, "t_h": x["t_h"] + t0, "t_back_h": x["t_back_h"] + t0,
+                   "short_at_h": None if x["short_at_h"] is None else x["short_at_h"] + t0} for x in res.event_soc]
+        trans = [{**h, "t_h": h["t_h"] + t0} for h in res.transitions]
+        for k, r in enumerate(rows):
+            t_end = r["t_h"] + r["dt_h"]
+            if t_end < last_end - 1e-9 or abs(t_end / dt - round(t_end / dt)) > 1e-9:
+                continue
+            if r["mode"] == "G" and not r["events"] and r["gen_state"] == "OFF" \
+                    and abs(r["soc_end"] - soc_at.get(round(t_end, 9), math.nan)) < 1e-9:
+                return Window(rows[:k + 1], t0, round(t_end, 9), runs, ev_soc,
+                              [h for h in trans if h["t_h"] < t_end - 1e-9])
+        if t0 + n * dt >= horizon - 1e-9:
+            return Window(rows, t0, horizon, runs, ev_soc, trans)
+        w *= 2
+
+
+def splice(base_rows: list[dict], win: Window) -> list[dict]:
+    pre = [r for r in base_rows if r["t_h"] < win.t0 - 1e-9]
+    post = [r for r in base_rows if r["t_h"] >= win.t_conv - 1e-9]
+    return pre + win.rows + post
+
+
+# ------------------------------------------------------------------ one (scenario, template) pair
+EVENT_SOC_KEYS = ("soc_req", "soc_start", "soc_margin", "event_status")
+EVENT_SOC_NONE = {k: None for k in EVENT_SOC_KEYS}
+
+
+def _event_soc_cols(ev_soc: list[dict]) -> dict:
+    """§9.4 for the plan's (single) islanding event; the worst margin if a plan held several."""
+    if not ev_soc:
+        return dict(EVENT_SOC_NONE)
+    x = min(ev_soc, key=lambda r: r["margin"])
+    return {"soc_req": x["soc_req"], "soc_start": x["soc_start"], "soc_margin": x["margin"],
+            "event_status": x["status"]}
+
+
+
+def _templates(spec) -> list[Template]:
+    if spec in (None, "*"):
+        return [PRESETS[k] for k in sorted(PRESETS)]
+    return [resolve_template(t) for t in spec]
+
+
+def _plan_label(events: list[dict]) -> str:
+    return "+".join(f"{e['kind']}@{e['t_h']:g}h/{e['dur_h']:g}h" for e in events)
+
+
+def _run_pair(args) -> dict:
+    case, scen_name, profile, tpl, ev_spec, min_window_h, pk = (*args, None)[:7]
+    dt = case.horizon.step_h
+    n_steps = min(len(profile), int(round(case.horizon.hours / dt)))
+    profile = profile[:n_steps]
+    cb = replace(case, events=[], horizon=Horizon(step_h=dt, hours=n_steps * dt))
+    t_start = time.perf_counter()
+    base = run(cb, profile, tpl)
+    t_base = time.perf_counter() - t_start
+    base_rows = base.rows
+    soc_at = _soc_at_boundaries(cb, base_rows)
+    env = Envelope(n_steps, dt)
+    env.add(base_rows)
+    secs = tag_sections(base_rows, f"{scen_name}|{tpl.id}|base")
+    base_m = _metrics(base_rows)
+    base_min_soc = min(r["soc_total_end"] for r in base_rows)
+    combos = [{"scenario": scen_name, "template": tpl.id, "plan": "base", **base_m, "min_soc": base_min_soc,
+               **EVENT_SOC_NONE}]
+    exp = _PairExport(pk, cb, scen_name, tpl, profile, base) if pk else None
+    if exp:
+        combos[0]["package_id"] = exp.base_id
+    mode = ev_spec.get("mode", "none")
+    win_runs, win_time = 0, 0.0
+
+    def do(events: list[dict], label: str, export: str | None = None) -> dict:
+        nonlocal win_runs, win_time
+        t1 = time.perf_counter()
+        w = run_window(cb, profile, tpl, events, soc_at, min_window_h)
+        win_time += time.perf_counter() - t1
+        win_runs += w.runs
+        m = _metrics(base_rows)
+        part = _metrics(base_rows, w.t0, w.t_conv)
+        win = _metrics(w.rows)
+        m = {k: m[k] - part[k] + win[k] for k in METRICS}
+        outside = [r["soc_total_end"] for r in base_rows if r["t_h"] < w.t0 - 1e-9 or r["t_h"] >= w.t_conv - 1e-9]
+        min_soc = min([r["soc_total_end"] for r in w.rows] + outside)
+        env.add(w.rows)
+        combo = f"{scen_name}|{tpl.id}|{label}"
+        tag_sections(w.rows, combo, secs)
+        c = {"scenario": scen_name, "template": tpl.id, "plan": label, **m, "min_soc": min_soc,
+             "window_h": [w.t0, w.t_conv], **_event_soc_cols(w.event_soc)}
+        combos.append(c)
+        if exp and export:
+            c["package_id"] = exp.combo(events, w, export, label)
+        elif exp and label.startswith("sweep:"):
+            exp.offer(c, events, w, label)
+        return c
+
+    isl, dev = ev_spec.get("islanding"), ev_spec.get("device")
+    if mode == "case" and case.events:
+        do(list(case.events), "case:" + _plan_label(case.events), "case")
+    elif mode == "deterministic":
+        ev = generate_deterministic(base_rows, isl, dev, dt, soc0=cb.bess.soc0)
+        do(ev, "det:" + _plan_label(ev), f"det_t{ev[0]['t_h']:g}")
+    elif mode == "sweep":
+        sw = ev_spec.get("sweep", {})
+        coarse, fine = sw.get("coarse_step_h", 24.0), sw.get("fine_step_h", dt)
+        top = sw.get("refine_top", 3)
+        lead = isl.get("prep_h", 4.0) if isl["kind"] == "planned_islanding" else 0.0
+        horizon = n_steps * dt
+        done: dict[float, dict] = {}
+        for t in sweep_starts(horizon, isl["dur_h"], coarse, lead, sw.get("t_from", 0.0), sw.get("t_to")):
+            ev = event_plan(t, isl, dev)
+            done[t] = do(ev, "sweep:" + _plan_label(ev))
+        worst = sorted(done, key=lambda t: (-done[t]["eens_mwh"], -done[t]["shed_non_mwh"], done[t]["min_soc"], t))
+        for tc in worst[:top]:
+            for t in sweep_starts(horizon, isl["dur_h"], fine, lead, tc - coarse + fine, tc + coarse - fine):
+                if t not in done:
+                    ev = event_plan(t, isl, dev)
+                    done[t] = do(ev, "sweep:" + _plan_label(ev))
+    elif mode not in ("none", "case"):
+        raise BatchError(f"unknown events.mode {mode!r}")
+    if exp:
+        exp.flush_sweep()
+    return {"combos": combos, "env": env, "sections": secs,
+            "timing": {"base_s": t_base, "window_s": win_time, "window_runs": win_runs,
+                       "package_s": exp.seconds if exp else 0.0, "packages": exp.written if exp else []}}
+
+
+# ------------------------------------------------------------------ delivery packages (M7b, §9.3)
+SWEEP_KEY = lambda c, t: (-c["eens_mwh"], -c["shed_non_mwh"], c["min_soc"], t)   # noqa: E731 - same order as refine
+
+
+class _PairExport:
+    """balance-output.v1 packages of one (scenario, template) pair, written inside the worker (§9.3):
+    the base (year, or window over the embedding year scenario), the case / deterministic plan or the
+    export_top worst sweep plans (window packages over the base, spliced rows). The year base of a
+    stress scenario is re-run here (deterministic, identical to the one its own pair writes) so the
+    recovery ends can be found without crossing processes."""
+
+    def __init__(self, pk: dict, cb: Case, scen: str, tpl: Template, profile: list[dict], base) -> None:
+        from .feasibility import check_run
+        from .package import build, set_recovery, write
+        self._build, self._set_rec, self._write, self._check = build, set_recovery, write, check_run
+        t = time.perf_counter()
+        self.pk, self.cb, self.scen, self.tpl, self.base = pk, cb, scen, tpl, base
+        self.info = pk["scenarios"][scen]
+        self.top: list[tuple] = []
+        self.written: list[str] = []
+        self.base_id = self._sid("base")
+        if self.info["class"] == "year":
+            self.base_pkg = self._pkg(base, cb, self.base_id, "year", [], None)
+            self.year_pkg = self.base_pkg
+            self._write(self.base_pkg, pk["out"])
+        else:
+            into = self.info["base_scenario"]
+            prof = pk["profiles"][into]
+            into_res = run(cb, prof, tpl)
+            self.year_pkg = self._pkg(into_res, cb, f"{into}__{tpl.id}__base", "year", [], None, write=False)
+            self.base_pkg = self._pkg(base, cb, self.base_id, "window", [dict(w) for w in self.info["windows"]],
+                                      self.year_pkg)
+            self._write(self.base_pkg, pk["out"])
+        self.written.append(self.base_id)
+        self.seconds = time.perf_counter() - t
+
+    def _sid(self, plan: str) -> str:
+        return f"{self.scen}__{self.tpl.id}__{plan}"
+
+    def _pkg(self, res, case, sid, cls, windows, base_pkg, write=True):
+        info = self.info
+        pkg = self._build(case, res, scenario_id=sid, elements_=self.pk["elements"], scenario_class=cls,
+                          pool=info["pool"], probability=info["probability"],
+                          base_scenario_id=base_pkg.scenario_id if base_pkg else None, windows=windows,
+                          curtail_split=self.pk["curtail_split"], input_hashes=self.pk["hashes"],
+                          feasibility_violations=len(self._check(case, res.rows).violations) if write else None)
+        if base_pkg is not None:
+            self._set_rec(pkg, base_pkg)
+        return pkg
+
+    def combo(self, events: list[dict], w: Window, plan: str, label: str) -> str:
+        from .engine import RunResult
+        from .package import merge_windows
+        t = time.perf_counter()
+        sid = self._sid(plan)
+        rows = splice(self.base.rows, w)
+        res = RunResult(rows=rows, transitions=w.transitions, e_stored0_mwh=self.base.e_stored0_mwh,
+                        eta_ch=self.base.eta_ch, eta_dis=self.base.eta_dis)
+        c = replace(self.cb, events=list(events))
+        ev_win = {"window_id": "E1", "label": label.split(":", 1)[-1], "start_min": round(w.t0 * 60, 6),
+                  "end_min": round(max(e["t_h"] + e["dur_h"] for e in events) * 60, 6)}
+        wins = merge_windows([dict(x) for x in self.info["windows"]] + [ev_win])
+        pkg = self._pkg(res, c, sid, "window", wins, self.year_pkg)
+        self._write(pkg, self.pk["out"])
+        self.written.append(sid)
+        self.seconds += time.perf_counter() - t
+        return sid
+
+    def offer(self, c: dict, events: list[dict], w: Window, label: str) -> None:
+        k = self.pk["export_top"]
+        if k <= 0:
+            return
+        t0 = events[0]["t_h"]
+        self.top.append((SWEEP_KEY(c, t0), t0, c, events, w, label))
+        self.top.sort(key=lambda x: x[0])
+        del self.top[k:]
+
+    def flush_sweep(self) -> None:
+        for _, t0, c, events, w, label in self.top:
+            c["package_id"] = self.combo(events, w, f"sweep_t{t0:g}", label)
+        self.top = []
+
+
+def package_plan(spec: dict, base_dir: Path, e: dict, out: Path) -> dict:
+    """Static part of the export shared by all pairs: classes / pools / windows per scenario,
+    the element registry over all scenario profiles (one registry per batch), hashes."""
+    import hashlib
+
+    from .package import elements as elements_
+    ps = spec.get("package") or {}
+    scen = e["scenarios"]
+    dt = e["case"].horizon.step_h
+    n = int(round(e["case"].horizon.hours / dt))
+    profiles = {k: v["profile"][:n] for k, v in scen.items()}
+    stress = {f"{st.get('into', 'TMY')}+{st['kind']}{st['days']:g}d": st for st in spec.get("stress") or []}
+    labels = {"low_re": "风光同枯", "heat": "极热周"}
+    prob = ps.get("probability") or {}
+    info = {}
+    for name, sc in scen.items():
+        st = stress.get(name)
+        typical = name in ("TMY", "case")
+        if st and not st.get("growth"):
+            m = sc["meta"]
+            win = {"window_id": "W1", "label": labels.get(st["kind"], st["kind"]),
+                   "start_min": round(m["start_h"] * 60, 6), "end_min": round((m["start_h"] + m["length_h"]) * 60, 6)}
+            info[name] = {"class": "window", "pool": "stress", "base_scenario": st.get("into", "TMY"), "windows": [win]}
+        else:     # whole-year scenarios; load growth acts on the whole year (§7.2)
+            info[name] = {"class": "year", "pool": "typical" if typical else "stress", "base_scenario": None,
+                          "windows": []}
+        info[name]["probability"] = prob.get(name, 1.0 if typical else None)
+    unknown = set(prob) - set(scen)
+    if unknown:
+        raise BatchError(f"package.probability names unknown scenarios {sorted(unknown)}")
+    hashes = {"batch.json (canonical)": hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()}
+    for key in ("case", "weather"):
+        if spec.get(key):
+            hashes[spec[key]] = hashlib.sha256((base_dir / spec[key]).read_bytes()).hexdigest()
+    return {"out": str(out), "export_top": ps.get("export_top", 3), "curtail_split": ps.get("curtail_split", "pro_rata"),
+            "elements": elements_(e["case"], list(profiles.values()), ps.get("rated_mw")),
+            "scenarios": info, "profiles": profiles, "hashes": hashes}
+
+
+def _check_one(d: str) -> dict:
+    from .checks import check_dir
+    chk = check_dir(d, write=True)
+    return {"dir": d, "passed": chk["passed"], "failed": [i["id"] for i in chk["items"] if not i["passed"]]}
+
+
+# ------------------------------------------------------------------ enumeration
+def count_combinations(n_scen: int, n_tpl: int, ev_spec: dict, horizon_h: float) -> int:
+    mode = ev_spec.get("mode", "none")
+    per = 1
+    if mode in ("case", "deterministic"):
+        per += 1
+    elif mode == "sweep":
+        isl, sw = ev_spec["islanding"], ev_spec.get("sweep", {})
+        coarse = sw.get("coarse_step_h", 24.0)
+        fine = sw.get("fine_step_h", 1.0)
+        lead = isl.get("prep_h", 4.0) if isl["kind"] == "planned_islanding" else 0.0
+        per += len(sweep_starts(horizon_h, isl["dur_h"], coarse, lead, sw.get("t_from", 0.0), sw.get("t_to")))
+        per += sw.get("refine_top", 3) * max(0, int(round(2 * coarse / fine)) - 2)
+    return n_scen * n_tpl * per
+
+
+def enumerate_combinations(spec: dict, base_dir: Path | str = ".") -> dict:
+    """Resolve a batch spec into case, scenario profiles, templates and the upper bound of runs."""
+    from .schema import errors
+    errs = errors(spec, "batch")
+    if errs:
+        raise BatchError("batch spec schema: " + "; ".join(errs))
+    base_dir = Path(base_dir)
+    case = load_case(base_dir / spec["case"])
+    if spec.get("weather"):
+        data = read_weather(base_dir / spec["weather"])
+        scen = build_scenarios(data, spec.get("scenarios", ["TMY"]), case.horizon.step_h,
+                               spec.get("stress"), spec.get("tmy_weights"))
+    else:
+        if not case.profiles:
+            raise BatchError("batch needs 'weather' or case.profiles")
+        scen = {"case": {"profile": read_profiles(case.base_dir / case.profiles), "meta": {}}}
+    tpls = _templates(spec.get("templates", "*"))
+    ev_spec = spec.get("events", {"mode": "none"})
+    if ev_spec.get("mode") in ("deterministic", "sweep") and not ev_spec.get("islanding"):
+        raise BatchError("events.islanding is required for deterministic / sweep")
+    n = count_combinations(len(scen), len(tpls), ev_spec, case.horizon.hours)
+    cap = spec.get("max_combinations", 2000)
+    if n > cap:
+        raise BatchError(f"{n} combinations (upper bound) > max_combinations = {cap}; "
+                         "coarsen the sweep, reduce scenarios / templates, or raise the cap")
+    return {"case": case, "scenarios": scen, "templates": tpls, "events": ev_spec, "n_upper": n}
+
+
+@dataclass
+class BatchResult:
+    combos: list[dict] = field(default_factory=list)
+    envelope: Envelope | None = None
+    sections: dict = field(default_factory=dict)
+    scenarios_meta: dict = field(default_factory=dict)
+    timing: dict = field(default_factory=dict)
+
+    def distributions(self) -> dict:
+        out = {}
+        for k in METRICS + ("min_soc",):
+            v = sorted(c[k] for c in self.combos)
+            out[k] = {"min": v[0], "p50": quantile(v, 0.5), "p90": quantile(v, 0.9), "max": v[-1]}
+        ev = [c for c in self.combos if c.get("soc_req") is not None]
+        if ev:   # event plans only; p10 of the margin is the low tail that matters
+            v = sorted(c["soc_margin"] for c in ev)
+            out["soc_margin"] = {"min": v[0], "p10": quantile(v, 0.1), "p50": quantile(v, 0.5), "max": v[-1],
+                                 "n": len(v), "n_negative": sum(x < 0 for x in v)}
+            st: dict[str, int] = {}
+            for c in ev:
+                st[c["event_status"]] = st.get(c["event_status"], 0) + 1
+            out["event_status"] = st
+        return out
+
+
+def run_batch(spec: dict, base_dir: Path | str = ".", workers: int = 1,
+              package_dir: Path | str | None = None) -> BatchResult:
+    """package_dir: write balance-output.v1 packages there (§9.3; spec 'package' block, M7b)."""
+    t_all = time.perf_counter()
+    e = enumerate_combinations(spec, base_dir)
+    case = e["case"]
+    min_w = spec.get("window_min_h", 48.0)
+    pk = None
+    if package_dir is not None:
+        Path(package_dir).mkdir(parents=True, exist_ok=True)
+        pk = package_plan(spec, Path(base_dir), e, Path(package_dir))
+    jobs = [(case, s, sc["profile"], t, e["events"], min_w, pk)
+            for s, sc in e["scenarios"].items() for t in e["templates"]]
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            parts = list(ex.map(_run_pair, jobs))
+    else:
+        parts = [_run_pair(j) for j in jobs]
+    res = BatchResult(scenarios_meta={k: v["meta"] for k, v in e["scenarios"].items()})
+    for p in parts:
+        res.combos.extend(p["combos"])
+        if res.envelope is None:
+            res.envelope = p["env"]
+        else:
+            res.envelope.merge(p["env"])
+        for tag, sec in p["sections"].items():
+            cur = res.sections.get(tag)
+            if cur is None or sec["score"] > cur["score"] + 1e-9:
+                res.sections[tag] = sec
+    res.timing = {"total_s": time.perf_counter() - t_all, "pairs": len(jobs), "combinations": len(res.combos),
+                  "upper_bound": e["n_upper"], "workers": workers,
+                  "base_runs_s": sum(p["timing"]["base_s"] for p in parts),
+                  "window_runs": sum(p["timing"]["window_runs"] for p in parts),
+                  "window_runs_s": sum(p["timing"]["window_s"] for p in parts)}
+    if pk:
+        t_chk = time.perf_counter()
+        dirs = [str(Path(package_dir) / sid) for p in parts for sid in p["timing"]["packages"]]
+        if workers > 1:
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                chk = list(ex.map(_check_one, dirs))
+        else:
+            chk = [_check_one(d) for d in dirs]
+        size = sum(f.stat().st_size for d in dirs for f in Path(d).iterdir())
+        res.timing["package"] = {
+            "dir": str(package_dir), "packages": len(dirs), "export_cpu_s": sum(p["timing"]["package_s"] for p in parts),
+            "check_s": time.perf_counter() - t_chk, "bytes": size, "mb": round(size / 2 ** 20, 1),
+            "all_passed": all(c["passed"] for c in chk), "failed": [c for c in chk if not c["passed"]]}
+        res.timing["total_s"] = time.perf_counter() - t_all
+    return res
+
+
+def write_batch(res: BatchResult, out_dir: str | Path) -> Path:
+    import csv
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    keys = ["scenario", "template", "plan", *METRICS, "min_soc", *EVENT_SOC_KEYS]
+    if "package" in res.timing:    # M7b: link each exported combination to its package directory
+        keys.append("package_id")
+    with open(out / "combos.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(res.combos)
+    env = res.envelope.rows()
+    with open(out / "envelope.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(env[0]))
+        w.writeheader()
+        w.writerows(env)
+    (out / "sections.json").write_text(json.dumps(section_list(res.sections), ensure_ascii=False, indent=2),
+                                       encoding="utf-8")
+    (out / "batch_summary.json").write_text(json.dumps(
+        {"timing": res.timing, "distributions": res.distributions(), "scenarios": res.scenarios_meta},
+        ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
+def envelope(res: BatchResult) -> list[dict]:   # v0.1 name kept
+    return res.envelope.rows()
