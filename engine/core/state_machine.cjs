@@ -1251,6 +1251,7 @@ function runScenario(input, options = {}) {
   function view() {
     const actual = layers.snapshot();
     return {islandId, timeMin:now, step:step(), stepMin, endMin, projectType:model.context.projectType,
+      restoreLocked:layers.safetyStep !== null && layers.safetyStep === step(),
       mode:layers.mode, F:layers.F, L:layers.L, reference:{...layers.reference}, actual,
       energyMWh:ledger.energy(), soc:soc(activeStores()), socArmed:{bs:model.context.bsArmed,shed:model.context.shedArmed},
       dischargeFloorMWh:Object.fromEntries(stores.map(s => [s.id, dischargeFloor(s)])),

@@ -44,7 +44,7 @@ node bin/fsm-mg.cjs examples/auto-grid-tied-year.json --output year.result.json 
 | [纯离网月度](examples/auto-off-grid-month.json) | 30 天，柴发欠配置，检修，黑启动首次失败 | 4 次受控停机均经黑启动恢复 |
 | [并网全年](examples/auto-grid-tied-year.json) | 8760 h，停电、计划离网、检修 | 约 5 s；核验通过；必保负荷缺供为 0 |
 
-退出码 0 表示完成且核验通过，2 表示未决，3 表示核验失败。输入格式、参数默认值、指标定义、核验项、假设与限制见[自治闭环说明](docs/autonomy.md)。
+退出码 0 表示完成且核验通过，2 表示未决，3 表示核验失败。输入格式、参数默认值、指标定义、核验项、假设与限制见[自治闭环说明](docs/autonomy.md)。随机压力测试可用 `node tools/fuzz_autonomy.cjs <起始种子> <个数> [--days N]`，方法与已修复问题见该文档第 11 节。
 
 ## 查模型与维护
 

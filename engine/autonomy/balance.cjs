@@ -13,7 +13,7 @@ function bucket(key) {
 }
 
 class BalanceAccumulator {
-  constructor(scenario, {startDate = '2027-01-01', keepHourly = true} = {}) {
+  constructor(scenario, {startDate = '2027-01-01', keepHourly = true, unitMinMW = {}} = {}) {
     this.start = Date.parse(startDate + 'T00:00:00Z');
     if (Number.isNaN(this.start)) throw Error('日历起点无效 ' + startDate);
     this.startDate = startDate;
@@ -27,6 +27,8 @@ class BalanceAccumulator {
     this.total = bucket('total');
     this.unitHours = {};
     this.unitMWh = {};
+    this.unitMinMW = unitMinMW;
+    this.unitLowLoadHours = {};
   }
   keys(min) {
     const d = new Date(this.start + min * 60000).toISOString();
@@ -86,6 +88,7 @@ class BalanceAccumulator {
     for (const [id, mw] of Object.entries(row.unitMW ?? {})) if (mw > 0) {
       this.unitHours[id] = (this.unitHours[id] ?? 0) + h;
       this.unitMWh[id] = (this.unitMWh[id] ?? 0) + mw * h;
+      if (mw < (this.unitMinMW[id] ?? 0) - 1e-9) this.unitLowLoadHours[id] = (this.unitLowLoadHours[id] ?? 0) + h;
     }
   }
   tables() {
@@ -135,7 +138,7 @@ function kpis(result, acc, {scenario, plant, ems}) {
     storage:{chargeMWh:T.storageChargeMWh, dischargeMWh:T.storageDischargeMWh, deltaEnergyMWh:deltaE,
       conversionLossMWh:T.storageChargeMWh - T.storageDischargeMWh - deltaE - (result.totals.dcAuxMWh ?? 0),
       equivalentFullCycles:div(T.storageDischargeMWh, usable), minSoc:T.minSoc, endSoc:T.endSoc},
-    diesel:{energyMWh:T.dieselMWh, loadedHours:acc.unitHours, starts:Object.fromEntries([...plant.units.keys()].map(id =>
+    diesel:{energyMWh:T.dieselMWh, loadedHours:acc.unitHours, lowLoadHours:acc.unitLowLoadHours, starts:Object.fromEntries([...plant.units.keys()].map(id =>
       [id, committed.filter(t => t.rule === 'U01' && t.action?.id === id).length])), fuelLitres:Object.keys(fuel).length ? fuel : null},
     modes:{hours:T.hours, transitions:Object.fromEntries(['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11']
       .map(r => [r, count(r)]).filter(([, n]) => n))},

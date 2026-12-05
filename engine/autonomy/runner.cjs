@@ -100,6 +100,7 @@ function prepare(spec) {
       fail('闭环推演中作者事件不得给出 demandMW、renewableAvailableMW 或 supply（由曲线和 EMS 给出）', {id:e.id});
   }
   const plant = new Plant(scenario, spec.plant, spec.events, defaults);
+  plant.profiles = profiles;
   const ems = new Ems(scenario, spec.ems, spec.events, plant, profiles, defaults);
   return {scenario, profiles, plant, ems, parameterDefaults};
 }
@@ -109,7 +110,7 @@ function runAutonomous(spec, options = {}) {
   const {scenario, profiles, plant, ems, parameterDefaults} = prepare(spec);
   const controller = new Controller(plant, ems, profiles);
   const acc = new BalanceAccumulator(scenario, {startDate:profiles.calendar?.startDate ?? spec.calendar?.startDate ?? '2027-01-01',
-    keepHourly:options.hourly !== false});
+    keepHourly:options.hourly !== false, unitMinMW:Object.fromEntries([...plant.units.keys()].map(id => [id, plant.operationalMinMW(id)]))});
   const audit = new Audit(scenario, options.audit);
   const result = runScenario(scenario, {controller, history:options.history ?? 'compact', strictScxml:options.strictScxml,
     onLedgerInterval:row => { acc.add(row); audit.interval(row); }});

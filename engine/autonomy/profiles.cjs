@@ -50,6 +50,15 @@ class ProfileSet {
     const map = rows => Object.fromEntries(Object.entries(rows).map(([id, s]) => [id, this.value(s, k)]));
     return {demandMW:map(this.demand), renewableAvailableMW:map(this.renewables), acAuxMW:this.value(this.acAux, k)};
   }
+  // [t, until) 内各分段新能源可用功率之和（只计 include(id) 为真的电源）的最小值，MW。
+  minRenewableSum(t, until, include = () => true) {
+    let min = Infinity;
+    for (let tt = t, k = 0; k < 100000 && (k === 0 || tt < until - eps); k++, tt = this.nextChange(tt)) {
+      const p = this.at(tt);
+      min = Math.min(min, Object.entries(p.renewableAvailableMW).reduce((a, [id, mw]) => a + (include(id) ? mw : 0), 0));
+    }
+    return min;
+  }
   // 下一个曲线分段点（严格大于 t）。
   nextChange(t) { return (this.index(t) + 1) * this.stepMin; }
 }

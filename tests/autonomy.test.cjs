@@ -72,9 +72,8 @@ test('纯离网月度工况：受控停机、注入黑启动失败后重试、�
   // 每次进入 D 都以 M08 回到 I。
   assert.equal(committed(r, 'M08').length, committed(r, 'M11').length + committed(r, 'M05').length);
   assert.equal(r.final.mode, 'I');
-  // 必保负荷缺供只发生在 D/B 驻留期间（黑启动末步已给必保负荷送电，故不超过 D+B 小时）。
-  const {D, B} = r.kpi.modes.hours;
-  assert.ok(r.kpi.reliability.criticalLolh >= D - 1e-6 && r.kpi.reliability.criticalLolh <= D + B + 1e-6);
+  // D 态必保负荷必然缺供；黑启动后储能在 SOC_bs 附近时必保负荷要等新能源能带时才复电，故孤网段也可有缺供。
+  assert.ok(r.kpi.reliability.criticalLolh >= r.kpi.modes.hours.D - 1e-6);
 });
 
 test('全年 8760 h：闭环完成，自洽核验通过，月度与全时段电量对账', () => {
@@ -181,4 +180,84 @@ test('CLI 识别自治闭环输入并输出逐时 CSV', t => {
   const lines = readFileSync(csv, 'utf8').trim().split('\n');
   assert.equal(lines.length, 3);
   assert.match(lines[0], /^hour,demandMWh,servedMWh/);
+});
+
+// ---------- 闭环稳健性回归（随机压力测试 tools/fuzz_autonomy.cjs 发现的问题） ----------
+
+const offGridBase = () => {
+  const s = load('auto-verify-2h');
+  s.scenario.config.storage[0] = {...s.scenario.config.storage[0], baseMWh:4, energyMWh:2, minMWh:0.2, maxMWh:3.8, dischargeMaxMW:0.9};
+  s.scenario.config.blackstart.budgetMWh = 0.3;
+  return s;
+};
+const decisions = (r, code) => r.ems.decisions.filter(d => d.code === code);
+
+test('黑启动末步只带储能带得动的必保负荷；其余负荷由启机后复载（RESTORE_CAPACITY）', () => {
+  const s = offGridBase();
+  s.scenario.endMin = 240;
+  s.profiles.demandMW = {CRIT:1.2, FLEX:0};
+  s.scenario.config.loads = [{id:'CRIT', stage:0, served:true}, {id:'FLEX', stage:1, served:true}];
+  s.plant.units.DG1.ratedMW = 2;
+  const r = runAutonomous(s);
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  // 初始必保负荷 1.2 MW 超过储能 0.9 MW，t=0 即失电；黑启动后空母线 M08，随后为复载启机。
+  assert.deepEqual(r.kpi.modes.transitions, {M05:1, M07:1, M08:1});
+  assert.equal(decisions(r, 'UNIT_START')[0].reason, 'RESTORE_CAPACITY');
+  assert.ok(committed(r, 'L02').some(t => t.action.ids.includes('CRIT')));
+  assert.equal(r.final.mode, 'I');
+});
+
+test('柴发最小负载率是运行约束：负荷低于最小出力时低载运行并计入低载小时，不停算', () => {
+  const s = load('auto-verify-2h');
+  s.profiles.demandMW = {CRIT:0.2, FLEX:0.1};
+  s.scenario.config.storage[0].energyMWh = 0.7;
+  s.events = {outages:[{id:'ESS-OUT', element:'ESS1', startMin:30, endMin:60}]};
+  const r = runAutonomous(s);
+  assert.equal(r.status, 'completed');
+  assert.equal(r.audit.status, 'passed');
+  // IG 态 30～60 min 参考柴发带 0.3 MW×(1+网损)，低于 0.45 MW 运行最小出力。
+  close(r.kpi.diesel.lowLoadHours.DG1, 0.5, 1e-9);
+  assert.equal(r.kpi.energy.ensMWh, 0);
+});
+
+test('同一次推演中多次黑启动：每次过程独立给出步骤反馈', () => {
+  const s = offGridBase();
+  s.scenario.endMin = 180;
+  s.scenario.config.units = []; s.plant.units = {}; s.ems.units = {};
+  s.profiles.demandMW = {CRIT:0.3, FLEX:0.2};
+  s.events = {outages:[{id:'E1', element:'ESS1', startMin:10, endMin:20}, {id:'E2', element:'ESS1', startMin:80, endMin:90}]};
+  const r = runAutonomous(s);
+  assert.equal(r.status, 'completed');
+  assert.deepEqual(r.kpi.modes.transitions, {M05:2, M07:2, M08:2});
+  assert.deepEqual(committed(r, 'M07').map(t => t.timeMin), [20, 90]);
+  assert.equal(r.final.mode, 'I');
+});
+
+test('计划离网：功率不足时推迟；离网中储能降到启机阈值且无机组时提前再并网，不走受控停机', () => {
+  const a = load('auto-grid-tied-stress');
+  a.scenario.config.units = []; a.plant.units = {}; a.ems.units = {};
+  a.events = {plannedIslands:[{id:'PI', startMin:600, endMin:900}]};
+  a.scenario.config.storage[0].dischargeMaxMW = 0.5;
+  const ra = runAutonomous(a);
+  assert.equal(ra.status, 'completed');
+  assert.equal(committed(ra, 'M02').length, 0);
+  assert.ok(decisions(ra, 'PLANNED_ISLAND_DEFERRED').every(d => d.reason === 'POWER'));
+
+  const b = load('auto-grid-tied-stress');
+  b.scenario.config.units = []; b.plant.units = {}; b.ems.units = {};
+  b.events = {plannedIslands:[{id:'PI', startMin:600, endMin:3000}]};
+  const rb = runAutonomous(b);
+  assert.equal(rb.status, 'completed');
+  assert.deepEqual(rb.kpi.modes.transitions, {M02:1, M04:1});
+  assert.ok(decisions(rb, 'PLANNED_ISLAND_ABORTED').length >= 1);
+  assert.equal(rb.kpi.energy.ensMWh, 0);
+});
+
+test('随机工况冒烟：闭环完成、核验通过、无守卫拒绝与恢复后立即失电', () => {
+  const { generate, classify } = require('../tools/fuzz_autonomy.cjs');
+  for (let seed = 1; seed <= 12; seed++) {
+    const res = classify(generate(seed, {days:3}));
+    assert.equal(res.kind, 'ok', `seed ${seed}: ${res.key} ${String(JSON.stringify(res.detail)).slice(0, 300)}`);
+  }
 });

@@ -445,6 +445,7 @@ node history/ems/verify.cjs
 
 | 文件版本 | 日期 | 模型版本 | 内容 |
 | --- | --- | --- | --- |
+| 定稿 v1.5 | 2026-12-05 | V1.8（未改模型），引擎 V1.9 | 视图新增 `restoreLocked`，即本主步复载锁，供闭环控制器避免被 `RESTORE_LOCKED` 拒绝。不传控制器时输出不变。自治闭环 v1.1 的随机压力测试与 11 项修复见 [autonomy.md 第 11 节](autonomy.md) |
 | 定稿 v1.4 | 2026-12-05 | V1.8（未改模型），引擎 V1.9 | 新增闭环控制挂钩：`runScenario(scenario, {controller, history})`。控制器在每个时刻前后读取状态机视图，返回设备反馈与调度指令，作为同刻派生帧提交，由守卫裁决；同刻控制帧与作者事件的字段冲突时停算（`CONTROL_FRAME_CONFLICT`），16 轮不收敛时停算（`CONTROL_NOT_CONVERGED`）；控制器唤醒时刻纳入积分边界；`history:'compact'` 跳过重复稳态快照。不传控制器时行为与 V1.8 逐字节相同（原 67 项测试与验收回执不变）。自治闭环模块见 [autonomy.md](autonomy.md) |
 | 定稿 v1.3 | 2026-12-02 | V1.8（未改模型） | 修复长时间轴下 SOC 阈值下穿被推迟：区间止于 SOC 阈值的解析时刻时，区间末 SOC 与阈值之差不超过 1e-9 即取阈值（`state_machine.cjs` 的 `socTarget`）。修复前，时间轴到数十万分钟后 `now+minutes` 的舍入会使区间末 SOC 比阈值高约 1e-12，下穿边沿拖到下一个边界才出现；复现算例中柴发启动令晚 11.4 min，储能放空后失电。回归测试 `tests/soc_edge_precision.test.cjs`（3 项），全年回放由 el-banlance-mg 的 8760 h 算例覆盖 |
 | 定稿 v1.2 | 2026-12-01 | V1.8 | 平衡储能耗尽且有在线机组时按可达出力自动判定 F03 或 M05，孤网可由参考机组平衡；柴发黑启动与 F04 列入扩展阶段（第 8.1 节）|

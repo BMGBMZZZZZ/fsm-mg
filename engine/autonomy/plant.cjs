@@ -4,6 +4,8 @@
 // 黑启动步序按步骤表逐步给出动作完成与校核通过（可注入失败），校核结果属合成证据，工程上须以潮流与动态计算替换。
 'use strict';
 
+const sum = a => a.reduce((x, y) => x + y, 0);
+
 const eps = 1e-9;
 const msOf = min => Math.round(min * 60000);
 function fail(message, detail) { throw Object.assign(Error(message), {code:'PLANT_CONFIG_INVALID', detail}); }
@@ -25,6 +27,8 @@ class Plant {
     this.pccId = config.pccSwitchId ?? (config.reference?.kind === 'grid' ? config.reference.id : null);
     this.config = config;
     this.blackstart = config.blackstart ?? null;
+    this.storage = new Map((config.storage ?? []).map(x => [x.id, x]));
+    this.profiles = null;
     this.units = new Map();
     for (const u of config.units ?? []) {
       const p = spec.units?.[u.id];
@@ -45,6 +49,8 @@ class Plant {
     this.reconnectMin = spec.sourceReconnectMin ?? defaults('plant.sourceReconnectMin', 5, 'min', 'typical_assumption',
       '失电后恢复带电时逆变器电源重新并入的延时；IEEE 1547-2018 的 enter service 延时默认 300 s（原文未在本次核对），国内按并网协议');
     this.bsGapMin = (spec.blackstart?.stepGapS ?? 10) / 60;
+    this.bsSustainMin = spec.blackstart?.sustainMin ?? (this.blackstart ? defaults('plant.blackstart.sustainMin', 60, 'min', 'project_default',
+      '黑启动首批带载与 EMS 发起黑启动时，新能源按此时长内的最小可用功率计') : 60);
     this.bsFailAttempts = new Set(spec.blackstart?.failAttempts ?? []);
     this.bsStepActions = spec.blackstart?.stepActions ?? {};
     this.gridOutages = windows(world.gridOutages, 'events.gridOutages');
@@ -59,9 +65,15 @@ class Plant {
     this.tokens = 0;
   }
   token(tag) { return 'plant/' + tag + '/' + (this.tokens++); }
+  // 物理可达范围：柴发可在 0～额定之间运行（低于最小负载率只是不宜长期运行，属运行约束而非物理边界）。
   range(id) {
     const u = this.units.get(id);
-    return {minMW:u.ratedMW * u.minLoadRatio, maxMW:u.ratedMW};
+    return {minMW:0, maxMW:u.ratedMW};
+  }
+  // 运行最小出力（EMS 尽量不低于此值，低于时计入低载小时）。
+  operationalMinMW(id) {
+    const u = this.units.get(id);
+    return u.ratedMW * u.minLoadRatio;
   }
   // 下一次设备反馈的到期时刻（分钟）。
   unitDue(u, view) {
@@ -167,7 +179,9 @@ class Plant {
     const status = view.blackstart.status;
     if (!status || sideActions.length) return {};
     const attempt = view.blackstart.attempts;
-    if (this.bs.key !== attempt) this.bs = {key:attempt, actioned:new Set(), lastCheckMin:-Infinity, checked:new Set()};
+    // 同一次推演可多次黑启动（每次成功后尝试次数复位），以“进入 B 的时刻 + 尝试次数”区分各次过程。
+    const key = attempt + '@' + (view.lastModeTransition?.timeMin ?? view.timeMin);
+    if (this.bs.key !== key) this.bs = {key, actioned:new Set(), lastCheckMin:-Infinity, checked:new Set()};
     const steps = this.blackstart.steps;
     const index = steps.findIndex(s => s.id === status.stepId);
     const step = steps[index], final = index === steps.length - 1;
@@ -176,10 +190,10 @@ class Plant {
       this.bs.actioned.add(step.id);
       const custom = this.bsStepActions[step.id];
       const masked = id => Boolean(view.actual.outages[id]?.length);
-      const online = custom?.online ?? (index === 0 ? [this.blackstart.storageId] :
-        final ? view.actual.sources.filter(s => s.id !== this.blackstart.storageId).map(s => s.id) : []);
-      const service = custom?.service ?? (final ? view.actual.loads.filter(g => g.stage === 0 && !g.served &&
-        g.reasons.every(r => r === 'WAIT_RESTORE')).map(g => g.id) : []);
+      // 首步投入黑启动储能，末步投入其余电源；单步黑启动两者同步完成。
+      const online = custom?.online ?? [...(index === 0 ? [this.blackstart.storageId] : []),
+        ...(final ? view.actual.sources.filter(s => s.id !== this.blackstart.storageId).map(s => s.id) : [])];
+      const service = custom?.service ?? (final ? this.blackstartPickup(view) : []);
       const actions = online.filter(id => !masked(id) && !view.actual.sources.find(s => s.id === id)?.online)
         .map(id => ({rule:'F08', id, online:true, actual:true, approved:true, token:this.token('bs-online/' + attempt + '/' + id)}));
       return {bsFeedback:{stepId:step.id, preconditions:true, actionComplete:true}, ...(actions.length ? {actions} : {}),
@@ -194,6 +208,34 @@ class Plant {
         ...(final && !failed ? {reference:{kind:'ess', id:this.blackstart.storageId}} : {}), source_class:'synthetic_feedback'};
     }
     return {};
+  }
+  // 黑启动末步首批带载：0 级（必保）负荷组按需求从小到大选取，合计（含网损、交流辅电）不超过黑启动储能放电能力的 90%。
+  // 必保负荷整体超过储能能力时只带其中能带的组，其余待在线机组并入后由 EMS 复载。
+  blackstartPickup(view) {
+    const id = this.blackstart.storageId, s = this.storage.get(id);
+    const p = this.profiles?.at(view.timeMin);
+    const loss = this.profiles?.lossRatio ?? 0;
+    // M08 后储能按孤网放电下限（含 SOC_bs 预留）运行：储能能量已在下限附近时只能由在线新能源带载并留出充电余量。
+    const soc = this.config.soc ?? {};
+    const floorI = Math.max(s?.auxCutoffMWh ?? s?.minMWh ?? 0, soc.bs != null ? soc.bs * s.baseMWh : 0);
+    const essOk = view.energyMWh[id] > floorI + 0.01 * (s?.baseMWh ?? 0);
+    // 新能源按未来 sustainMin 内的最小可用功率计（风光骤降时首批负荷仍可维持）。
+    const usable = rid => !view.actual.outages[rid]?.length;
+    const re = this.profiles ? this.profiles.minRenewableSum(view.timeMin, view.timeMin + this.bsSustainMin, usable) :
+      sum(Object.entries(view.renewableAvailableMW ?? {}).filter(([rid]) => usable(rid)).map(([, mw]) => mw));
+    const chargeMargin = essOk ? 0 : this.blackstart.minChargeMW ?? 0;
+    // B 态只由黑启动储能供电；M08 后孤网由储能（放电下限以上）与新能源共同供电，两者都须满足。
+    const bCap = 0.9 * (s?.dischargeMaxMW ?? 0);
+    const iCap = (essOk ? bCap : 0) + 0.8 * re - chargeMargin;
+    let room = Math.min(bCap, iCap) - (p?.acAuxMW ?? 0);
+    const out = [];
+    const candidates = view.actual.loads.filter(g => g.stage === 0 && !g.served && g.reasons.every(r => r === 'WAIT_RESTORE'))
+      .sort((a, b) => (view.demandMW[a.id] ?? 0) - (view.demandMW[b.id] ?? 0) || a.id.localeCompare(b.id));
+    for (const g of candidates) {
+      const need = (view.demandMW[g.id] ?? 0) * (1 + loss);
+      if (need <= room + 1e-9) { out.push(g.id); room -= need; }
+    }
+    return out;
   }
   nextMin(now, view) {
     let next = Infinity;

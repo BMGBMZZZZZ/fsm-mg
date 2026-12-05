@@ -122,7 +122,10 @@ class Ems {
   unitsOnline(view) {
     return view.actual.units.filter(u => u.online && this.plant.units.has(u.id)).map(u => {
       const r = view.unitRanges[u.id] ?? (u.phase === 'UNLOADING' ? {minMW:0, maxMW:0} : this.plant.range(u.id));
-      return {id:u.id, phase:u.phase, min:u.phase === 'UNLOADING' ? 0 : r.minMW, max:u.phase === 'UNLOADING' ? 0 : r.maxMW, unit:u};
+      if (u.phase === 'UNLOADING') return {id:u.id, phase:u.phase, min:0, hardMin:0, max:0, unit:u};
+      // min 为运行最小出力（软约束），hardMin 为物理可达下限（硬约束）。
+      return {id:u.id, phase:u.phase, min:Math.min(r.maxMW, Math.max(r.minMW, this.plant.operationalMinMW(u.id))), hardMin:r.minMW,
+        max:r.maxMW, unit:u};
     });
   }
   loadMW(view, ids = null) {
@@ -295,8 +298,9 @@ class Ems {
     }
     if (plan.deficitMW > tolMW && this.allowShed) {
       const served = view.actual.loads.filter(g => g.served && g.stage > 0);
-      if (served.length && this.once(t, 'L01')) {
-        const stage = Math.min(...served.map(g => g.stage));
+      // 同一时刻切一级后仍有缺额则继续切下一级（每级只发一次，避免同刻往复）。
+      const stage = served.length ? Math.min(...served.map(g => g.stage)) : null;
+      if (served.length && this.once(t, 'L01/' + stage)) {
         const ids = served.filter(g => g.stage === stage).map(g => g.id);
         this.log(t, 'CAPACITY_SHED', {ids, stage, deficitMW:plan.deficitMW, mode:view.mode});
         this.shedStep = view.step;
@@ -333,6 +337,14 @@ class Ems {
       }
       const ref = rows.filter(r => this.referenceCandidates.includes(r.id) && r.dcap > 0).sort((a, b) => b.E - a.E)[0];
       if (!ref) return null;
+      // 功率可行性：在线储能与在线机组的放电能力须覆盖离网后一小时内（或至窗口结束）净负荷峰值的 1.1 倍，否则推迟。
+      const capability = sum(rows.map(r => r.dcap)) + sum(this.unitsOnline(view).filter(u => u.phase === 'ONLINE').map(u => u.max));
+      const peak = Math.max(this.forecastNetPeak(view, Math.min(win.endMin, t + 60)).mw, 0);
+      if (capability < 1.1 * peak - tolMW) {
+        if (this.once(t, 'M02-defer-power')) this.log(t, 'PLANNED_ISLAND_DEFERRED', {window:win.id, reason:'POWER', capabilityMW:capability, peakMW:peak});
+        wake.push(this.profiles.nextChange(t));
+        return null;
+      }
       const p = this.permit(view, 'M02');
       if (!p.ready) { wake.push(p.wake); return null; }
       if (!this.once(t, 'M02')) return null;
@@ -341,7 +353,16 @@ class Ems {
       return {facts:{plannedIslandComplete:true, ...(p.permit ? {dispatchPermit:p.permit} : {})}, reference:{kind:'ess', id:ref.id},
         actions:[{rule:'X03', id:this.pccId, closed:false, actual:true, approved:true, token:this.token('pcc-open')}]};
     }
-    if (view.mode === 'I' && !win) {
+    // 计划离网期间公网仍可用：储能降到启机阈值且在线机组带不起净负荷时提前结束离网，不走减载或受控停机。
+    let abort = false;
+    if (view.mode === 'I' && win && this.islandDone.has(win.id)) {
+      const soc = this.groupSoc(view, this.storages(view));
+      const unitCap = sum(this.unitsOnline(view).filter(u => u.phase === 'ONLINE').map(u => u.max));
+      const net = this.loadMW(view) * (1 + this.profiles.lossRatio) - sum(Object.values(this.renewables(view)));
+      abort = soc !== null && soc <= this.startSoc + 1e-12 && net > unitCap + tolMW;
+      if (abort && this.once(t, 'M02-abort')) this.log(t, 'PLANNED_ISLAND_ABORTED', {window:win.id, soc});
+    }
+    if (view.mode === 'I' && (!win || abort)) {
       const due = this.gridStableDue(view);
       if (due === null) return null;
       if (due > t + eps) { wake.push(due); return null; }
@@ -389,7 +410,14 @@ class Ems {
       const k16Pending = view.controlledShutdown && !bs.k16;
       // 黑启动储能处于退出中时不是合格黑启动源（K11），修复后再上报。
       const sourceOut = Boolean(view.actual.outages[this.config.blackstart.storageId]?.length);
-      const ready = !sourceOut && bs.energyOK && bs.attempts < bs.retry.maxAttempts && retryDue <= t + eps && gridWaitDue <= t + eps && !k16Pending;
+      // M08 后孤网能否维持：黑启动储能高于孤网放电下限（含 SOC_bs 预留），或在线新能源足以供交流辅电并留出最小充电功率。
+      // 两者都不满足时 M08 后会立即失衡再失电，此时不发起黑启动，等曲线下一分段（如日出）再判。
+      const sustain = this.blackstartSustainable(view);
+      if (!sustain.ok) {
+        if (this.once(this.dEnteredMin ?? t, 'bs-unsustainable')) this.log(t, 'BLACKSTART_NOT_SUSTAINABLE', sustain);
+        wake.push(this.profiles.nextChange(t));
+      }
+      const ready = !sourceOut && bs.energyOK && sustain.ok && bs.attempts < bs.retry.maxAttempts && retryDue <= t + eps && gridWaitDue <= t + eps && !k16Pending;
       if (k16Pending && bs.pvSinceMin !== null) wake.push(bs.pvSinceMin + this.config.blackstart.pvStableMin);
       if (ready && view.recovery.k11Other !== true && this.once(t, 'K11')) {
         this.log(t, 'BLACKSTART_REQUESTED', {attempt:bs.attempts + 1, k16:bs.k16, controlledShutdown:view.controlledShutdown});
@@ -401,6 +429,15 @@ class Ems {
     }
     const due = wake.filter(x => Number.isFinite(x) && x > t + eps);
     return {supply, wakeMin:due.length ? Math.min(...due) : null};
+  }
+
+  blackstartSustainable(view) {
+    const id = this.config.blackstart.storageId, s = this.storage.get(id);
+    const floorI = Math.max(s.auxCutoffMWh ?? s.minMWh ?? 0, this.soc.bs != null ? this.soc.bs * s.baseMWh : 0);
+    const essOk = view.energyMWh[id] > floorI + 0.01 * s.baseMWh;
+    const re = this.profiles.minRenewableSum(view.timeMin, view.timeMin + this.plant.bsSustainMin, rid => !view.actual.outages[rid]?.length);
+    const need = this.profiles.at(view.timeMin).acAuxMW + (this.config.blackstart.minChargeMW ?? 0);
+    return {ok:essOk || 0.8 * re >= need - tolMW, essOk, energyMWh:view.energyMWh[id], floorMWh:floorI, renewableMW:re, needMW:need};
   }
 
   // 出力分配。返回 supply、缺额 deficitMW（并网态为超过下网限值的部分）与唤醒时刻。
@@ -501,11 +538,16 @@ class Ems {
       const ccTarget = sum(active.map(u => this.units.get(u.id)?.strategy === 'CC' ? this.units.get(u.id).ccLoadRatio * u.max : u.min));
       let total = active.length ? Math.max(minSum, Math.min(maxSum, cc ? Math.max(net, ccTarget) : net)) : 0;
       const chargeCap = sum(rows.map(x => x.ccap)), dischargeCap = sum(rows.map(x => x.dcap));
-      // 储能吸收不了的多余出力先降机组、再弃新能源。
+      // 储能吸收不了的多余出力先降机组到运行最小、再弃新能源，仍多余则机组降到运行最小以下（低载，计入指标）。
       if (net - total < -chargeCap) total = Math.max(minSum, net + chargeCap);
-      this.shareUnits(active, total, unitMW);
       r = net - total;
       if (r < -chargeCap) { curtail = Math.min(reMW, -chargeCap - r); r += curtail; }
+      if (r < -chargeCap - tolMW) {
+        const hardMinSum = sum(active.map(u => u.hardMin));
+        total = Math.max(hardMinSum, total - (-chargeCap - r));
+        r = net + curtail - total;
+      }
+      this.shareUnits(active, total, unitMW);
       if (r > dischargeCap + tolMW) { deficit = r - dischargeCap; r = dischargeCap; }
       // 参考储能承担余量，其他储能按优先级分担（放电按能力，充电按能力）。
       let rest = r;
@@ -515,7 +557,7 @@ class Ems {
         ess[row.id] = v; rest -= v;
       }
       if (Math.abs(rest) > tolMW) deficit += Math.max(0, rest);
-      for (const row of rows) for (const target of [this.stopSoc, this.f03Soc, this.soc.shed + this.soc.delta + this.restoreSocMargin, this.f05Soc]) {
+      for (const row of rows) for (const target of [this.stopSoc, this.f03Soc, this.soc.shed + this.soc.delta + this.restoreSocMargin, this.f05Soc, this.startSoc]) {
         if (!this.referenceCandidates.includes(row.id)) continue;
         const due = crossing(row, ess[row.id], target * row.s.baseMWh);
         if (due) planWake.push(due);
@@ -537,7 +579,9 @@ class Ems {
       let extra = minSum - total;
       for (const row of rows) { const c = Math.min(extra, row.ccap + ess[row.id]); ess[row.id] -= c; extra -= c; }
       curtail = Math.min(reMW, extra);
-      total = minSum;
+      extra -= curtail;
+      // 仍多余：参考机组降到运行最小以下（低载），不得低于物理下限。
+      total = Math.max(sum(active.map(u => u.hardMin)), minSum - Math.max(0, extra));
     } else if (total > maxSum) {
       let short = total - maxSum;
       for (const row of rows) { const d = Math.min(short, row.dcap); if (d > 0) { ess[row.id] += d; short -= d; } }
@@ -555,6 +599,11 @@ class Ems {
   shareUnits(active, total, unitMW) {
     // 先各自取最小出力，再按可调余量比例分配。
     const minSum = sum(active.map(u => u.min)), room = sum(active.map(u => u.max - u.min));
+    if (total < minSum) {
+      // 低于运行最小之和：按运行最小出力比例分摊（各机组不低于物理下限）。
+      for (const u of active) unitMW[u.id] = minSum > 0 ? Math.max(u.hardMin ?? 0, u.min * total / minSum) : 0;
+      return;
+    }
     for (const u of active) unitMW[u.id] = u.min + (room > 0 ? (u.max - u.min) * Math.max(0, total - minSum) / room : 0);
   }
   supply(balanceBy, re, reMW, curtail, ess, unitMW, aux) {
@@ -589,6 +638,27 @@ class Ems {
           else if (Number.isFinite(lead) && minutes > lead + this.stepMin) wake.push(t + minutes - lead - this.stepMin);
         }
       }
+      // 前瞻：按曲线预测启动链时长加一个主步内的净负荷峰值，超过储能与在线机组能力的 90% 时提前启机。
+      if (!reason) {
+        const lead = Math.min(...units.filter(u => u.phase === 'OFF').map(u => {
+          const p = this.plant.units.get(u.id);
+          return (p.timing.startMs + p.timing.warmMs + p.syncMs) / 60000;
+        }), Infinity);
+        if (Number.isFinite(lead)) {
+          const peak = this.forecastNetPeak(view, t + lead + this.stepMin);
+          const capability = sum(plan.rows.map(r => r.dcap)) + sum(online.map(u => u.max));
+          if (peak.mw > 0.9 * capability + tolMW) reason = 'CAPACITY_FORECAST';
+          else if (peak.nextMin !== null) wake.push(peak.nextMin);
+        }
+      }
+      // 有负荷组因容量或能量被切除、等待复载，而现有能力不足以复载时启机。
+      if (!reason && this.allowShed) {
+        const waitingMW = sum(view.actual.loads.filter(g => !g.served && g.reasons.length &&
+          g.reasons.every(r => ['SHED','WAIT_RESTORE'].includes(r))).map(g => view.demandMW[g.id] ?? 0));
+        const essCapNow = soc !== null && soc > this.soc.shed + this.soc.delta + this.restoreSocMargin ? sum(plan.rows.map(r => r.dcap)) : 0;
+        if (waitingMW > tolMW && plan.netMW + waitingMW * (1 + this.profiles.lossRatio) > essCapNow + sum(online.map(u => u.max)) + tolMW)
+          reason = 'RESTORE_CAPACITY';
+      }
     } else if (view.mode === 'G' && plan.deficitMW > tolMW && units.some(u => this.units.get(u.id).allowGrid)) reason = 'IMPORT_LIMIT';
     if (reason && !pending.length) {
       const candidate = this.unitOrder.map(id => units.find(u => u.id === id)).find(u => u && u.phase === 'OFF' &&
@@ -605,7 +675,7 @@ class Ems {
       return null;
     }
     // 停机：孤网中 SOC 回升且储能能独立带载；并网态不允许并网运行的机组。
-    for (const u of online) {
+    for (const u of [...online].sort((a, b) => a.max - b.max || a.id.localeCompare(b.id))) {
       const p = this.units.get(u.id);
       const isRef = view.reference.kind === 'genset' && view.reference.id === u.id;
       if (isRef) continue;
@@ -614,9 +684,19 @@ class Ems {
       if (view.mode === 'I' && soc !== null && soc >= this.stopSoc - 1e-12) {
         const essCap = sum(plan.rows.map(r => r.dcap));
         const others = sum(online.filter(o => o.id !== u.id).map(o => o.max));
-        if (plan.netMW <= 0.9 * essCap + others) stop = true;
+        // 与前瞻启机同一判据（启动链时长 + 一个主步内的净负荷峰值），避免停了又启。
+        const p = this.plant.units.get(u.id);
+        const lead = (p.timing.startMs + p.timing.warmMs + p.syncMs) / 60000;
+        const peak = Math.max(plan.netMW, this.forecastNetPeak(view, t + lead + this.stepMin).mw);
+        if (peak <= 0.9 * (essCap + others)) stop = true;
       }
       if (view.mode === 'G' && p.allowGrid && plan.deficitMW <= tolMW && soc !== null && soc >= this.stopSoc - 1e-12) stop = true;
+      // 孤网多机低载：净负荷低于在线机组运行最小之和，且其余机组（及 SOC 充裕时的储能）足以承担 1.2 倍净负荷时停一台。
+      if (view.mode === 'I' && online.length > 1 && plan.netMW < sum(online.map(o => o.min)) - tolMW) {
+        const others = sum(online.filter(o => o.id !== u.id).map(o => o.max));
+        const essCap = view.F !== 'IG' && soc !== null && soc >= this.startSoc + 0.1 ? 0.9 * sum(plan.rows.map(r => r.dcap)) : 0;
+        if (others + essCap >= 1.2 * Math.max(0, plan.netMW)) stop = true;
+      }
       if (!stop) continue;
       const dueMs = (u.unit.onSinceMs ?? 0) + (u.unit.minOnMs ?? 0);
       if (dueMs > nowMs) { wake.push(dueMs / 60000); continue; }
@@ -632,6 +712,11 @@ class Ems {
   restore(view, plan, wake) {
     const t = view.timeMin;
     if (plan.deficitMW > tolMW || this.shedStep === view.step || this.lastRestoreStep === view.step) return null;
+    // 本主步内发生过安全类事件（减载、机组跳闸或闭锁、电源退出），引擎锁定复载到下一主步。
+    if (view.restoreLocked) {
+      if (view.actual.loads.some(g => !g.served)) wake.push(this.nextStepMin(view));
+      return null;
+    }
     const waiting = view.actual.loads.filter(g => !g.served && g.reasons.every(r => ['SHED','WAIT_RESTORE'].includes(r)) &&
       !(g.stage > 0 && g.reasons.includes('SHED') && 'L' + g.stage !== view.L));
     if (!waiting.length) return null;
@@ -667,6 +752,19 @@ class Ems {
     }
     return [{rule:'L02', ids, actual:true, approved:true, token:this.token('restore'),
       restoreEvidence:{confirmed:true, holdMin, qCurrent:true, basis:'ems_profile_forecast'}}];
+  }
+  nextStepMin(view) { return (view.step + 1) * this.stepMin; }
+  // 预测 (t, until] 内已带负荷的净负荷峰值（按曲线分段；新能源只计在线电源）。nextMin 为预测窗口之后的下一个分段点，用于唤醒。
+  forecastNetPeak(view, until) {
+    const served = view.actual.loads.filter(g => g.served).map(g => g.id);
+    let mw = -Infinity, tt = view.timeMin;
+    for (let k = 0; k < 10000 && tt < until - eps; k++, tt = this.profiles.nextChange(tt)) {
+      const p = this.profiles.at(tt);
+      const load = sum(served.map(id => p.demandMW[id] ?? 0));
+      const re = sum(Object.entries(p.renewableAvailableMW).map(([id, x]) => view.actual.sources.find(s => s.id === id)?.online ? x : 0));
+      mw = Math.max(mw, load * (1 + this.profiles.lossRatio) + p.acAuxMW - re);
+    }
+    return {mw, nextMin:tt >= until - eps ? this.profiles.nextChange(view.timeMin) : null};
   }
   restoreFeasible(view, plan, ids, coldMW, holdMin) {
     const t = view.timeMin;
