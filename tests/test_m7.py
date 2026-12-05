@@ -1,0 +1,210 @@
+"""M7a: delivery package balance-output.v1 (docs/step1-design.md §10.5, case 31).
+
+Sample group examples/m7_package (synthetic week, 168 h, step 1 h): a year package (typical
+week, unplanned islanding at 114 h for 12 h, one of two duty gen units fails 116-122 h) and a
+window package (same week, same template and events, 2-day low-RE spell 84-132 h embedded).
+"""
+import csv
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from fsm_mg.checks import check_dir
+from fsm_mg.cli import main
+from fsm_mg.config import load_case
+from fsm_mg.package import PackageError, _split_curtail, elements, run_case, run_spec, state_code, state_codes
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = ROOT / "examples" / "m7_package" / "package.json"
+YEAR = "WEEK__reserve_first__load_following__isl114"
+WIN = "WEEK+low_re2d__reserve_first__load_following__isl114"
+
+
+@pytest.fixture(scope="module")
+def pkg(tmp_path_factory):
+    out = tmp_path_factory.mktemp("pkg")
+    rep = run_spec(SPEC, out)
+    return out, {r["scenario_id"]: r for r in rep}
+
+
+def _ts(d):
+    with open(d / "timeseries.csv", newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def _write_ts(d, rows):
+    with open(d / "timeseries.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _copy_group(out, tmp_path):
+    dst = tmp_path / "grp"
+    shutil.copytree(out, dst)
+    return dst
+
+
+# ------------------------------------------------------------------ 31a: both sample packages qualify
+def test_31a_sample_group_passes(pkg):
+    out, rep = pkg
+    assert rep[YEAR]["passed"] and rep[WIN]["passed"]
+    for sid in (YEAR, WIN):
+        chk = json.loads((out / sid / "checks.json").read_text(encoding="utf-8"))
+        assert [i["id"] for i in chk["items"]] == [f"C{k:02d}" for k in range(1, 11)]
+        assert all(x["passed"] for x in chk["extras"]), chk["extras"]
+        assert sorted(p.name for p in (out / sid).iterdir()) == sorted(
+            ["manifest.json", "elements.json", "states.json", "timeseries.csv", "events.csv",
+             "snapshots.csv", "checks.json"])
+    # one registry for the group
+    assert (out / YEAR / "elements.json").read_text() == (out / WIN / "elements.json").read_text()
+    assert (out / YEAR / "states.json").read_text() == (out / WIN / "states.json").read_text()
+
+
+def test_31b_manifest_and_recovery(pkg):
+    out, _ = pkg
+    my = json.loads((out / YEAR / "manifest.json").read_text(encoding="utf-8"))
+    mw = json.loads((out / WIN / "manifest.json").read_text(encoding="utf-8"))
+    assert my["scenario_class"] == "year" and my["base_scenario_id"] is None and my["windows"] == []
+    assert my["horizon_min"] == 10080 and my["step_min"] == 60 and my["probability"] == 1.0
+    assert mw["base_scenario_id"] == YEAR and mw["pool"] == "stress" and mw["probability"] is None
+    w = mw["windows"][0]
+    assert (w["start_min"], w["end_min"]) == (84 * 60, 132 * 60)
+    # 31b: the base charges to SOC_max on day 6 (130 h) and is back at SOC_isl by 138 h; the stressed
+    # week leaves the window at SOC_isl and charges from 132 h, so the curves rejoin only at 134 h
+    assert w["recovery_end_min"] == pytest.approx(134 * 60)
+    rows = _ts(out / WIN)
+    inside = [r for r in rows if r["window_id"] == "W1"]
+    assert float(inside[0]["t_start_min"]) == 84 * 60 and float(inside[-1]["t_end_min"]) == 134 * 60
+    # rows before the window and after recovery are identical to the base (C09 by hand)
+    base = _ts(out / YEAR)
+    pre = [r for r in rows if float(r["t_start_min"]) < 84 * 60]
+    assert pre == [r for r in base if float(r["t_start_min"]) < 84 * 60]
+
+
+def test_31c_hand_check_soc_cut_and_partial_takeover(pkg):
+    """Window package, 116 h: one gen unit fails, BESS at 0.12533 discharges 1.7084 MW until SOC_min.
+    tau = (0.1253289 - 0.1) x 8 MWh x 0.95 / 1.7084 MW = 0.112679 h -> next interval starts at 6966.7607 min;
+    then 1 unit (1 MW) holds the island, non-critical shed, critical shortfall 2.1335 - 1.0 - 0.2251 = 0.9084 MW."""
+    out, _ = pkg
+    rows = {round(float(r["t_start_min"]), 4): r for r in _ts(out / WIN)}
+    a = rows[6960.0]
+    tau = (0.1253289473684211 - 0.1) * 8 * 0.95 / 1.7084
+    assert float(a["duration_h"]) == pytest.approx(tau, abs=1e-9)
+    assert a["state"] == "I_DG_N1" and a["event_id"] == "EV02" and a["reference_source"] == "ESS"
+    assert set(a["binding"].split(";")) >= {"SOC_MIN", "DG_P_LIMIT"}
+    b = rows[round(6960 + tau * 60, 4)]
+    assert float(b["P__DG__MW"]) == 1.0 and float(b["P__ESS__MW"]) == 0.0 and b["on__ESS"] == "1"
+    assert float(b["Pshed__LOAD_NONIMP__MW"]) == 0.8
+    assert float(b["Pshed__LOAD_IMP__MW"]) == pytest.approx(2.1335 - 1.0 - 0.2251, abs=1e-9)
+    assert set(b["binding"].split(";")) == {"SOC_MIN", "DG_P_LIMIT", "SHED", "UNSERVED"}
+
+
+def test_31d_events_and_snapshots(pkg):
+    out, _ = pkg
+    with open(out / WIN / "events.csv", newline="", encoding="utf-8") as f:
+        ev = list(csv.DictReader(f))
+    assert [(e["event_id"], e["type"], float(e["t_min"]), e["state_before"], e["state_after"]) for e in ev] == [
+        ("EV01", "UNPLANNED_ISLANDING", 6840.0, "G", "I"),
+        ("EV02", "DG_UNIT_FAIL", 6960.0, "I", "I_DG_N1"),
+        ("TR_M04_7565", "RECONNECT", 7565.0, "I", "G"),   # 126 h + T_enter 300 s
+    ]
+    with open(out / WIN / "snapshots.csv", newline="", encoding="utf-8") as f:
+        sn = list(csv.DictReader(f))
+    assert len(sn) == 2 * len(ev)
+    pre, post = sn[0], sn[1]
+    assert (pre["kind"], post["kind"]) == ("PRE", "POST") and pre["event_id"] == post["event_id"] == "EV01"
+    assert pre["state"] == "G" and post["state"] == "I" and "duration_h" not in pre
+    assert pre["t_start_min"] == pre["t_end_min"] == "6840.0"
+    assert pre["SOC__ESS"] == post["SOC__ESS"]     # SOC at the instant on both sides
+
+
+def test_31e_tampering_is_caught(pkg, tmp_path):
+    out, _ = pkg
+    g = _copy_group(out, tmp_path)
+    # C09: change one row after the recovery end
+    rows = _ts(g / WIN)
+    r = next(r for r in rows if float(r["t_start_min"]) >= 150 * 60)
+    r["P__GRID__MW"] = str(float(r["P__GRID__MW"]) + 0.01)
+    r["P__LOAD_NONIMP__MW"] = str(float(r["P__LOAD_NONIMP__MW"]) + 0.01)
+    r["Pdem__LOAD_NONIMP__MW"] = str(float(r["Pdem__LOAD_NONIMP__MW"]) + 0.01)
+    _write_ts(g / WIN, rows)
+    chk = check_dir(g / WIN)
+    assert not chk["passed"] and [i["id"] for i in chk["items"] if not i["passed"]] == ["C09"]
+    # C04 + C01: output on a unit that is off
+    rows = _ts(g / YEAR)
+    r = next(r for r in rows if r["on__DG"] == "0")
+    r["P__DG__MW"] = "0.5"
+    # C07: empty reference source in an island interval
+    r2 = next(r for r in rows if r["state"].startswith("I"))
+    r2["reference_source"] = ""
+    # C08: dangling event id
+    rows[0]["event_id"] = "EV99"
+    _write_ts(g / YEAR, rows)
+    bad = {i["id"] for i in check_dir(g / YEAR)["items"] if not i["passed"]}
+    assert bad == {"C01", "C04", "C07", "C08"}
+
+
+def test_31f_d_and_b_states_from_blackstart_example(tmp_path):
+    """m3_blackstart: M11 -> D -> M07 -> B -> M08. In D every source is off and there is no reference
+    (C07 D exemption); in B the reference is ESS and RE is off until T_enter."""
+    rep = run_case(ROOT / "examples" / "m3_blackstart" / "case.json", tmp_path)
+    assert rep["passed"], rep
+    rows = _ts(Path(rep["package"]))
+    d = [r for r in rows if r["state"] == "D"]
+    b = [r for r in rows if r["state"] == "B"]
+    assert d and b
+    assert all(r["reference_source"] == "" and r["on__ESS"] == "0" and r["on__PV"] == "0" for r in d)
+    assert all(r["reference_source"] == "ESS" and r["on__ESS"] == "1" for r in b)
+    assert b[0]["on__PV"] == "0" and float(b[0]["P__PV__MW"]) == 0.0
+    with open(Path(rep["package"]) / "events.csv", newline="", encoding="utf-8") as f:
+        types = [(e["type"], e["affected"]) for e in csv.DictReader(f)]
+    assert types == [("UNPLANNED_ISLANDING", "GRID"), ("M11", "ESS"), ("BLACKSTART", "ESS"),
+                     ("M08", "ESS"), ("RECONNECT", "GRID")]
+
+
+def test_31g_all_examples_package_cleanly(tmp_path):
+    for name in ("day2", "m2_planned", "m3_blackstart", "m6_contract"):
+        rep = run_case(ROOT / "examples" / name / "case.json", tmp_path / name)
+        assert rep["passed"], (name, rep)
+
+
+# ------------------------------------------------------------------ open items 12 / 14 as parameters
+def test_curtail_split_rules():
+    assert _split_curtail(3.0, 1.0, 2.0, "pro_rata") == pytest.approx((1.5, 0.5))
+    assert _split_curtail(3.0, 1.0, 2.0, ["PV", "WIND"]) == pytest.approx((2.0, 0.0))
+    assert _split_curtail(3.0, 1.0, 3.5, ["WIND", "PV"]) == pytest.approx((2.5, 1.0))
+    with pytest.raises(PackageError):
+        _split_curtail(1.0, 1.0, 1.0, ["PV"])
+
+
+def test_rated_group_max_and_override():
+    case = load_case(ROOT / "examples" / "m7_package" / "case.json")
+    a = [{"pv_mw": 1.0, "wt_mw": 2.0, "load_imp_mw": 3.0, "load_non_mw": 0.5}]
+    b = [{"pv_mw": 4.0, "wt_mw": 0.5, "load_imp_mw": 2.0, "load_non_mw": 0.7}]
+    el = {e["type_id"]: e for e in elements(case, [a, b])}
+    assert (el["PV"]["rated_MW"], el["WIND"]["rated_MW"], el["LOAD_IMP"]["rated_MW"]) == (4.0, 2.0, 3.0)
+    assert el["DG"]["rated_MW"] == 2.0 and el["DG"]["unit_rated_MW"] == 1.0 and el["DG"]["n_installed"] == 2
+    assert (el["GRID"]["pcc_import_limit_MW"], el["GRID"]["pcc_export_limit_MW"]) == (5.0, 2.0)
+    el = {e["type_id"]: e for e in elements(case, [a, b], {"PV": 6.0})}
+    assert el["PV"]["rated_MW"] == 6.0 and el["PV"]["ext__rated_source"] == "override"
+    with pytest.raises(PackageError):
+        elements(case, [a], {"ESS": 3.0})
+
+
+def test_state_codes():
+    codes = [s["code"] for s in state_codes()]
+    assert codes[:4] == ["G", "I", "D", "B"] and len(codes) == 4 + 4 * 4 and len(set(codes)) == len(codes)
+    assert state_code("I", ["gen_unit_failure"]) == "I_DG_N1"
+    with pytest.raises(PackageError):
+        state_code("I", ["gen_unit_failure", "bess_derate"])
+
+
+def test_cli_package_and_check(tmp_path):
+    assert main(["package", str(SPEC), "--out", str(tmp_path)]) == 0
+    assert main(["check", str(tmp_path / WIN)]) == 0
+    assert main(["run", str(ROOT / "examples" / "day2" / "case.json"), "--out", str(tmp_path / "r"),
+                 "--package", "--scenario-id", "DAY2"]) == 0
+    assert (tmp_path / "r" / "package" / "DAY2" / "checks.json").exists()

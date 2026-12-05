@@ -1,5 +1,7 @@
 """Command line:
-  python -m fsm_mg run <case.json> --out <dir> [--template ID]
+  python -m fsm_mg run <case.json> --out <dir> [--template ID] [--package [--scenario-id ID]]
+  python -m fsm_mg package <package.json> --out <dir>
+  python -m fsm_mg check <package dir> [--write]
   python -m fsm_mg batch <batch.json> --out <dir> [--workers N]
   python -m fsm_mg templates
   python -m fsm_mg schema validate <file.json> [--kind case|template|batch]
@@ -26,6 +28,15 @@ def main(argv=None) -> int:
     r.add_argument("case")
     r.add_argument("--out", required=True)
     r.add_argument("--template", help="override template (preset id)")
+    r.add_argument("--package", action="store_true",
+                   help="also write a balance-output.v1 year package to <out>/package/<scenario_id>")
+    r.add_argument("--scenario-id", help="scenario_id of the package (default: the case folder name)")
+    pk = sub.add_parser("package", help="balance-output.v1: export a group of packages from a package spec")
+    pk.add_argument("spec")
+    pk.add_argument("--out", required=True)
+    ck = sub.add_parser("check", help="balance-output.v1: self-check a written package directory")
+    ck.add_argument("dir")
+    ck.add_argument("--write", action="store_true", help="(re)write checks.json")
     bt = sub.add_parser("batch", help="combination enumeration: scenarios x event plans x templates")
     bt.add_argument("spec")
     bt.add_argument("--out", required=True)
@@ -44,6 +55,18 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "schema":
         return _schema_cmd(a)
+    if a.cmd == "package":
+        from .package import run_spec
+        rep = run_spec(a.spec, a.out)
+        print(json.dumps(rep, ensure_ascii=False, indent=1))
+        return 0 if all(r["passed"] for r in rep) else 1
+    if a.cmd == "check":
+        from .checks import check_dir
+        chk = check_dir(a.dir, write=a.write)
+        print(json.dumps({"dir": a.dir, "passed": chk["passed"],
+                          "items": {i["id"]: i["passed"] for i in chk["items"]},
+                          "extras": {x["id"]: x["passed"] for x in chk["extras"]}}, ensure_ascii=False))
+        return 0 if chk["passed"] else 1
     if a.cmd == "batch":
         from pathlib import Path
 
@@ -64,7 +87,13 @@ def main(argv=None) -> int:
     reg = check_run(case, res.rows)
     out = write_outputs(res, a.out, reg)
     s = res.summary()
-    print(json.dumps({"out": str(out), "eens_mwh": s["eens_mwh"], "island_hours": s["island_hours"],
+    pkg = None
+    if a.package:
+        from pathlib import Path
+
+        from .package import run_case
+        pkg = run_case(a.case, Path(a.out) / "package", a.scenario_id, a.template)
+    print(json.dumps({"out": str(out), **({"package": pkg} if pkg else {}), "eens_mwh": s["eens_mwh"], "island_hours": s["island_hours"],
                       "max_balance_error_mw": s["max_balance_error_mw"],
                       "feasibility_violations": len(reg.violations),
                       "event_soc": [{k: x[k] for k in ("kind", "t_h", "soc_req", "soc_start", "margin", "status")}

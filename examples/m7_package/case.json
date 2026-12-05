@@ -1,0 +1,15 @@
+{
+ "_note": "合成数据（synthetic），只用于打通 balance-output.v1 交付包，不能用于工程结论。一周 168 h，Δt = 1 h。第 114 h（第 5 天 18:00）起非计划离网 12 h，离网 2 h 后 1 台常用柴发故障 6 h（2 台常用、无备用）。profiles 由 package.json 按场景指定，这里的值只在 run 单独运行时使用。",
+ "horizon": {"step_h": 1.0, "hours": 168},
+ "profiles": "profiles_typical.csv",
+ "bess": {"p_mw": 2.0, "e_mwh": 8.0, "soc0": 0.6, "soc_min": 0.1, "soc_max": 0.95,
+          "soc_isl": 0.5, "soc_bs": 0.15, "eta_ch": 0.95, "eta_dis": 0.95},
+ "grid": {"p_import_max_mw": 5.0, "p_export_max_mw": 2.0},
+ "gen": {"p_unit_mw": 1.0, "n_duty": 2, "n_standby": 0, "p_min_pu": 0.3,
+         "start_soc": 0.3, "stop_soc": 0.5, "min_run_h": 1.0},
+ "template": "reserve_first__load_following",
+ "events": [
+  {"kind": "unplanned_islanding", "t_h": 114.0, "dur_h": 12.0},
+  {"kind": "gen_unit_failure", "t_h": 116.0, "dur_h": 6.0, "units": 1}
+ ]
+}
