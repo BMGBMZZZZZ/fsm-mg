@@ -102,6 +102,20 @@ def test_31c_hand_check_soc_cut_and_partial_takeover(pkg):
     assert set(b["binding"].split(";")) == {"SOC_MIN", "DG_P_LIMIT", "SHED", "UNSERVED"}
 
 
+def test_31h_curtail_pro_rata_hand_check(pkg):
+    """Year package, 600 min (10 h, G): PV 4.3301 + WT 2.4919 - P_imp 2.3741 - P_non 0.8 = 3.6479 MW surplus;
+    BESS full (SOC_max, P = 0), export capped at 2.0 MW -> curtail 1.6479 MW, split by available output:
+    PV 1.6479 x 4.3301 / 6.8220 = 1.045965 MW, WIND 1.6479 x 2.4919 / 6.8220 = 0.601935 MW."""
+    out, _ = pkg
+    r = next(r for r in _ts(out / YEAR) if float(r["t_start_min"]) == 600.0)
+    curt = 4.3301 + 2.4919 - 2.3741 - 0.8 - 2.0
+    assert float(r["P__GRID__MW"]) == -2.0 and float(r["P__ESS__MW"]) == 0.0
+    assert float(r["Pcurt__PV__MW"]) == pytest.approx(curt * 4.3301 / 6.8220, abs=1e-9)
+    assert float(r["Pcurt__WIND__MW"]) == pytest.approx(curt * 2.4919 / 6.8220, abs=1e-9)
+    assert float(r["Pcurt__PV__MW"]) == pytest.approx(1.045965, abs=1e-6)
+    assert set(r["binding"].split(";")) == {"PCC_EXPORT_LIMIT", "SOC_MAX", "CURTAIL"}
+
+
 def test_31d_events_and_snapshots(pkg):
     out, _ = pkg
     with open(out / WIN / "events.csv", newline="", encoding="utf-8") as f:
@@ -208,3 +222,6 @@ def test_cli_package_and_check(tmp_path):
     assert main(["run", str(ROOT / "examples" / "day2" / "case.json"), "--out", str(tmp_path / "r"),
                  "--package", "--scenario-id", "DAY2"]) == 0
     assert (tmp_path / "r" / "package" / "DAY2" / "checks.json").exists()
+    assert main(["run", str(ROOT / "examples" / "day2" / "case.json"), "--out", str(tmp_path / "r2"),
+                 "--package", str(tmp_path / "pk")]) == 0
+    assert (tmp_path / "pk" / "day2" / "checks.json").exists()

@@ -257,8 +257,9 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
         on_re = int(re_on and not re_k0)
         on_ess = int(mode != "D" and r["b_bess_p_max"] > EPS)
         on_dg = int(r["gen_state"] == "ON" or r["p_gen"] > EPS)
-        ref = "GRID" if mode == "G" else "ESS" if mode == "B" else \
-            ("ESS" if on_ess else "DG" if on_dg else "") if mode == "I" else ""
+        # ESS is the only grid-forming source off-grid; gen units run grid-following (v0.15, item 19):
+        # an island interval without an online ESS has no reference (C07 then fails, as it should)
+        ref = "GRID" if mode == "G" else "ESS" if (mode in ("I", "B") and on_ess) else ""
         eid = by_start.get(round(t0, 9), "")
         if not eid:
             eid = next((x for e, x in dev_ids if e.active(t0 + EPS)), "")

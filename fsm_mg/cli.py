@@ -28,8 +28,9 @@ def main(argv=None) -> int:
     r.add_argument("case")
     r.add_argument("--out", required=True)
     r.add_argument("--template", help="override template (preset id)")
-    r.add_argument("--package", action="store_true",
-                   help="also write a balance-output.v1 year package to <out>/package/<scenario_id>")
+    r.add_argument("--package", nargs="?", const="", default=None, metavar="DIR",
+                   help="also write a balance-output.v1 year package to DIR/<scenario_id> "
+                        "(DIR defaults to <out>/package)")
     r.add_argument("--scenario-id", help="scenario_id of the package (default: the case folder name)")
     pk = sub.add_parser("package", help="balance-output.v1: export a group of packages from a package spec")
     pk.add_argument("spec")
@@ -88,11 +89,11 @@ def main(argv=None) -> int:
     out = write_outputs(res, a.out, reg)
     s = res.summary()
     pkg = None
-    if a.package:
+    if a.package is not None:
         from pathlib import Path
 
         from .package import run_case
-        pkg = run_case(a.case, Path(a.out) / "package", a.scenario_id, a.template)
+        pkg = run_case(a.case, a.package or Path(a.out) / "package", a.scenario_id, a.template)
     print(json.dumps({"out": str(out), **({"package": pkg} if pkg else {}), "eens_mwh": s["eens_mwh"], "island_hours": s["island_hours"],
                       "max_balance_error_mw": s["max_balance_error_mw"],
                       "feasibility_violations": len(reg.violations),

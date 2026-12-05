@@ -64,8 +64,8 @@ python -m fsm_mg run examples/m3_blackstart/case.json --out out/m3 --package
 
 一周合成样例包已生成在 `examples/m7_package/out/`（year + window 各一个），可直接用于第 2 步联调。
 
-## 状态（v0.14）
+## 状态（v0.15）
 
 已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延；`grid_available_during` 必填）、M05（同刻提交）、M11（黑启动预留）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试；M11 之后按前瞻判断准入，可选简化 K16；黑启动成功后预留门槛降为 blackstart.soc_min；柴发容量不足时部分接管、记缺供；柴发在线时储能放到 blackstart.soc_min）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界，记义务中断 `obligation_break`）、事件窗口所需 SOC（轻量版全局可行集：每个离网事件的 `soc_req` 与裕度，进 `summary.json` 与批算 `combos.csv`）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算；前端契约（case / template / batch 的 JSON Schema、无依赖校验器、Schema 单字段 + Python 跨字段两层校验、template.json 文件引用；契约版本、停用键迁移 `schema migrate`、与 Ajv 的一致性夹具）；交付包 balance-output.v1（M7a：列映射、元件登记、状态码、事件与 PRE / POST 快照、窗口级恢复段、10 项自检 + 4 项附加，一周样例包）。
 
-待实现与待确认：见 [docs/open-items.md](docs/open-items.md)（M7b 批量导出、时序蒙特卡洛等；设计稿第 16 节问题 10–14、16–18）。
+待实现与待确认：见 [docs/open-items.md](docs/open-items.md)（M7b 批量导出、柴发跟网细节、时序蒙特卡洛等；设计稿第 16 节问题 10、12–14、16、19）。
