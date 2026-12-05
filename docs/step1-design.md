@@ -1033,7 +1033,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 数据同 `examples/day2`，无柴发，`storage_first__load_following`，SOC₀ = 0.25、SOC_bs = 0.2，黑启动 `k16_mode = off`；10 h 起非计划离网 12 h，同刻 `re_drop`（k = 0.5，2 h）。
 - 引擎在 10 h 依次提交 M01 → M11 → M07。events.csv 在 600 min 的四行依次为 `RE_DROP`、`UNPLANNED_ISLANDING`（M01，G → I）、`M11`（I → D）、`BLACKSTART`（M07，D → B），转换首尾相接；v0.18 为 `EV01`、`EV02`、`TR_M07`、`TR_M11`，I → D 排在 D → B 之后。
 - 把 M11 与 M07 两行对调（即 v0.18 的顺序）后 X3 判不通过（`transition chain broken`）。
-- 无柴发全量批算的 144 个 v0.18 包中有 32 个按新 X3 不通过（M08 → M05 同刻被排成 M05 在前）；v0.19 重新导出后全部通过，数值逐项相同。
+- 无柴发全量批算的 144 个 v0.18 包中有 32 个按新 X3 不通过（M08 → M05 同刻被排成 M05 在前）；v0.19 重新导出后全部通过，17 960 个组合的指标逐项相同；这 32 个包的 timeseries.csv 只差一格 `event_id`：该区间起点同刻有 M08 → M05，`event_id` 取本时刻的第一个事件，现为 `TR_M08_…`（原为字母序在前的 `TR_M05_…`）。
 
 ## 13 标准依据
 
