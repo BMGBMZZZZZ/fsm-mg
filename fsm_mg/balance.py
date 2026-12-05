@@ -95,11 +95,12 @@ def _gate_soc(case: Case, t: Template, action: str, mode: Mode, key: str, defaul
     return case.param(v) if isinstance(v, str) else float(v)
 
 
-def soc_floor(case: Case, t: Template, mode: Mode) -> float:
-    """Discharge floor = template gate, raised to SOC_bs when black-start reserve is kept (G and I)."""
+def soc_floor(case: Case, t: Template, mode: Mode, reserve: float | None = None) -> float:
+    """Discharge floor = template gate, raised to the black-start reserve when it is kept (G and I).
+    reserve: SOC_bs normally; blackstart.soc_min in I after a successful black start (v0.9)."""
     f = _gate_soc(case, t, "bess.discharge", mode, "soc_min", case.bess.soc_min)
     if case.blackstart.enabled and mode in (Mode.G, Mode.I):
-        f = max(f, case.bess.soc_bs)
+        f = max(f, case.bess.soc_bs if reserve is None else reserve)
     return f
 
 
@@ -115,9 +116,10 @@ def gen_policy(case: Case, t: Template, b: Bounds) -> str:
     return b.gen_policy or t.gen_policy_I or case.gen.policy_I
 
 
-def template_limits(case: Case, t: Template, mode: Mode) -> dict:
+def template_limits(case: Case, t: Template, mode: Mode, reserve: float | None = None) -> dict:
     """Everything L1 needs from the template for one mode (pure function, cacheable per run)."""
-    return {"floor": soc_floor(case, t, mode), "ceil_ch": _soc_ceil(case, t, mode),
+    reserve = case.bess.soc_bs if reserve is None else reserve
+    return {"floor": soc_floor(case, t, mode, reserve), "reserve": reserve, "ceil_ch": _soc_ceil(case, t, mode),
             "ceil_cfg": _cfg_ceil(case, t, mode) if mode == Mode.G else None,
             "deficit": t.actions(mode.value, "deficit"), "surplus": t.actions(mode.value, "surplus"),
             "cfg": t.has_charge_from_grid(mode.value), "policy": t.gen_policy_I or case.gen.policy_I}
@@ -194,8 +196,9 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
             if got > EPS:
                 taken.append((act, got))
                 remaining -= got
-        if case.blackstart.enabled and remaining > EPS and floor <= case.bess.soc_bs + EPS \
-                and soc <= case.bess.soc_bs + 1e-6 and "bess.discharge" in lim["deficit"]:
+        rsv = lim.get("reserve", case.bess.soc_bs)
+        if case.blackstart.enabled and remaining > EPS and floor <= rsv + EPS \
+                and soc <= rsv + 1e-6 and "bess.discharge" in lim["deficit"]:
             a.flags.append("BLACKSTART_RESERVE_HELD")
         # fixed fallback: shed whole non-critical block, then critical unserved
         if remaining > EPS and p_non > EPS:
@@ -209,6 +212,8 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
         if remaining > EPS:
             a.p_unserved_imp = remaining
             a.flags.append("CRITICAL_UNSERVED")
+            if mode == Mode.I and a.p_gen > EPS:
+                a.flags.append("GEN_PARTIAL_SUPPLY")     # island held by the gen units (v0.9): no M05
     elif residual < -EPS:
         remaining = -residual
         for act in lim["surplus"]:

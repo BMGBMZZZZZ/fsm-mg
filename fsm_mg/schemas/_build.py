@@ -179,9 +179,9 @@ def case_schema() -> dict:
             "retry_interval_h": num("重试间隔", "h", 1.0 / 6.0, minimum=0),
             "k16_mode": {"enum": ["lookahead", "simple", "off"], "default": "lookahead",
                          "title": "M11 后的黑启动准入",
-                         "description": "lookahead：预演 T_bs 内整个黑启动，任何一级功率或电量不足则等待；"
+                         "description": "lookahead：预演 T_bs 内整个黑启动，任何一级功率或电量不足、或结束时 SOC 不高于 blackstart.soc_min 则等待；"
                                         "simple：当前步 P_RE ≥ P_imp（v0.3–v0.6）；off：不加条件"},
-            "hold_h": num("前瞻：M08 后孤网须再维持的时长（储能不低于 SOC_bs）", "h", 0.0, minimum=0),
+            "hold_h": num("前瞻：M08 后孤网须再全额维持的时长（储能不低于 blackstart.soc_min）", "h", 0.0, minimum=0),
         }, group="blackstart",
             cross=["enabled 时：soc_min ≤ bess.soc_bs < bess.soc_isl；blackstart.soc_min ∈ [bess.soc_min, bess.soc_bs)"]),
         "template": {"title": "分配模板", "default": "storage_first__load_following", "oneOf": [

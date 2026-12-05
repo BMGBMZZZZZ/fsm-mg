@@ -25,7 +25,10 @@ def _case(dur=4.0, hours=6, disabled=(), **over):
         "events": [{"kind": "unplanned_islanding", "t_h": 1.0, "dur_h": dur}],
     }
     for k, v in over.items():
-        raw[k].update(v)
+        if isinstance(raw.get(k), dict):
+            raw[k].update(v)
+        else:
+            raw[k] = v
     return case_from_dict(raw)
 
 

@@ -13,6 +13,10 @@ window after a controlled shutdown (M11).
 v0.7: after M11 the black-start entry check is a look-ahead by default (blackstart.k16_mode =
 "lookahead"): the whole B attempt over T_bs is pre-simulated with the B allocation itself, and M07
 fires only if no stage would run short of power or energy (docs §4, §5.7).
+v0.9: after a successful black start (M08) of an outage the reserve threshold (discharge floor in I
+and M11) is blackstart.soc_min instead of SOC_bs; gen units too small to take over the critical load
+keep running (partial takeover, GEN_PARTIAL_TAKEOVER) and while a unit is online a critical
+shortfall is recorded (GEN_PARTIAL_SUPPLY) without M05.
 """
 from __future__ import annotations
 
@@ -78,6 +82,8 @@ class _BsState:
     attempts: int = 0             # attempts in the current outage
     t_fail: float | None = None   # last M09 instant
     controlled: bool = False      # D reached by M11 (controlled shutdown) -> K16 window check
+    restored: bool = False        # a black start of this outage succeeded (M08): reserve -> blackstart.soc_min
+    partial: bool = False         # gen units hold the island at the reserve without full takeover (logged once)
     wait: str | None = None       # last BLACKSTART_WAITING reason (logged on change)
 
 
@@ -213,6 +219,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             elif t >= t_done - EPS and fsm.can("M08"):
                 fsm.fire("M08", t, "black-start fixed duration completed")
                 t_dead = None
+                bs.restored = True
         # ---- return to grid (M04 / M06); may follow M08 at the same instant
         if fsm.mode in (Mode.I, Mode.D) and src is not None:
             t_ret = _return_time(case, src, fsm.mode, t_dead)
@@ -256,8 +263,10 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             if wait is not None and wait != bs.wait:
                 codes.append("BLACKSTART_WAITING:" + wait)
             bs.wait = wait
-        # M11 may follow M08 at the same instant (B ended below SOC_bs); v0.7 fix: before, I idled one step
-        if fsm.mode == Mode.I and case.blackstart.enabled and soc <= bc.soc_bs + 1e-9 \
+        # reserve threshold: SOC_bs; after a successful black start of this outage blackstart.soc_min (v0.9)
+        rsv = case.bs_soc_min if bs.restored else bc.soc_bs
+        # M11 may follow M08 at the same instant (B ended at / below the reserve); v0.7 fix
+        if fsm.mode == Mode.I and case.blackstart.enabled and soc <= rsv + 1e-9 \
                 and (len(fsm.history) == n_hist or fsm.history[-1]["rule"] == "M08"):
             p_need = max(0.0, prof["load_imp_mw"] - (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor)
             gen_ready = gen.state == "ON" or gc.t_start_h <= EPS
@@ -265,6 +274,13 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                 if gen.state != "ON":
                     gen.state, gen.t_on = "ON", t
                     codes.append("GEN_TAKEOVER_SOC_BS")
+            elif gen_ready and n_avail > 0 and gc.p_unit_mw > 0:
+                # v0.9: units keep the island alive with partial supply; the shortfall is critical unserved
+                if gen.state != "ON":
+                    gen.state, gen.t_on = "ON", t
+                if not bs.partial:
+                    codes.append("GEN_PARTIAL_TAKEOVER")
+                    bs.partial = True
             elif fsm.can("M11"):
                 fsm.fire("M11", t, "SOC at SOC_bs, no unit can take over")
                 t_dead = t
@@ -333,9 +349,10 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         dyn = {x for x in dyn if x > t + T_MIN}
 
         # ---- L1: allocate, then cut at SOC-limit hits and guard-threshold crossings
-        lk = (id(tpl_now), fsm.mode)
+        rsv = case.bs_soc_min if bs.restored else bc.soc_bs
+        lk = (id(tpl_now), fsm.mode, rsv)
         if lk not in lim_cache:
-            lim_cache[lk] = template_limits(case, tpl_now, fsm.mode)
+            lim_cache[lk] = template_limits(case, tpl_now, fsm.mode, rsv)
         b.lim = lim_cache[lk]
 
         def alloc(dt_seg: float) -> Allocation:
@@ -385,7 +402,9 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         if "SHED_NON_CRITICAL" in a.flags and non_on:
             non_on, t_shed = False, t
         mode_seg = b.mode
-        if "CRITICAL_UNSERVED" in a.flags and fsm.mode == Mode.I and fsm.can("M05"):
+        # M05 only when no gen unit holds the island (v0.9: with units online the shortfall is recorded)
+        if "CRITICAL_UNSERVED" in a.flags and fsm.mode == Mode.I and "GEN_PARTIAL_SUPPLY" not in a.flags \
+                and fsm.can("M05"):
             fsm.fire("M05", t1, "critical unserved after shedding")
             t_dead = t1
             post.append("M05@segment_end")
@@ -519,9 +538,10 @@ def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: 
     Returns (None, soc_end) if every stage is supplied, else (wait reason, soc at the shortfall):
     K16_LOOKAHEAD_POWER_SHORT  a stage needs more BESS power than available
     K16_LOOKAHEAD_ENERGY_SHORT the BESS would reach SOC_min before T_bs ends
-    K16_LOOKAHEAD_END_SOC_BS   B is supplied but ends with SOC <= SOC_bs: M11 would trip again at M08
-    K16_LOOKAHEAD_HOLD_SHORT   (k16_hold_h > 0) after M08 the island cannot hold P_imp for k16_hold_h
-                               with the BESS above SOC_bs, RE and the gen units that start at once."""
+    K16_LOOKAHEAD_END_SOC_LOW  B is supplied but ends with SOC <= blackstart.soc_min (the reserve
+                               after a successful black start, v0.9): M11 would trip again at M08
+    K16_LOOKAHEAD_HOLD_SHORT   (hold_h > 0) after M08 the island cannot hold P_imp in full for hold_h
+                               with the BESS above blackstart.soc_min, RE and the gen units that start at once."""
     bsc, dt = case.blackstart, case.horizon.step_h
     n = bsc.stages
     t_end = min(t + bsc.duration_h, n_steps * dt)
@@ -541,8 +561,9 @@ def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: 
             need = b.bs_restore_frac * pr["load_imp_mw"] - (p_re if b.re_available else 0.0)
             return ("K16_LOOKAHEAD_POWER_SHORT" if need > b.bess_p_max + EPS else "K16_LOOKAHEAD_ENERGY_SHORT"), soc
         soc = a.soc_end
-    if soc <= case.bess.soc_bs + 1e-9:
-        return "K16_LOOKAHEAD_END_SOC_BS", soc
+    rsv = case.bs_soc_min
+    if soc <= rsv + 1e-9:
+        return "K16_LOOKAHEAD_END_SOC_LOW", soc
     hold_end = min(t_end + bsc.hold_h, n_steps * dt)
     g = case.gen
     gen_cap = b.gen_units_total * g.p_unit_mw if g.t_start_h <= EPS else 0.0
@@ -556,7 +577,7 @@ def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: 
         net = pr["load_imp_mw"] - (pr["pv_mw"] + pr["wt_mw"]) * b.re_factor - gen_cap
         h = t1 - t0
         if net > EPS:
-            if net > b.bess_p_max + EPS or soc - net * h / (case.bess.eta_dis * e) < case.bess.soc_bs - 1e-9:
+            if net > b.bess_p_max + EPS or soc - net * h / (case.bess.eta_dis * e) < rsv - 1e-9:
                 return "K16_LOOKAHEAD_HOLD_SHORT", soc
             soc -= net * h / (case.bess.eta_dis * e)
         elif net < -EPS:

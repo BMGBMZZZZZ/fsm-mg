@@ -7,7 +7,8 @@ columns b_* of timeseries rows). It is a relaxation: unit commitment, minimum lo
 delay and template order are ignored, so every physically valid A curve must lie inside B.
 Forced obligations (physical, not policy):
   I : critical load must be served (otherwise the island collapses, M05):
-      P_bess >= P_imp - P_RE - gen_cap
+      P_bess >= P_imp - P_RE - gen_cap; v0.9: not while a gen unit is online (the island is held
+      by the units and a shortfall is recorded as critical unserved, no M05)
   B : the restored share must be served: P_bess >= lambda * P_imp - P_RE,available
   D : P_bess = 0
 Hard SOC window is [soc_min, soc_max] (policy floors SOC_bs / SOC_isl are not physics).
@@ -59,7 +60,9 @@ def power_box(case: Case, r: dict) -> dict[str, tuple[float, float]]:
         bess = (max(-p_av, -(p_re + g_imp + gen)), min(p_av, imp + non + g_exp))
         grid = (max(-g_exp, -(p_re + p_av + gen)), min(g_imp, imp + non + p_av))
     elif mode == "I":
-        bess = (max(-p_av, imp - p_re - gen), min(p_av, imp + non))
+        # obligation only while no gen unit holds the island (v0.9: with units online the shortfall is recorded)
+        held = r.get("n_gen_on", 0) > 0
+        bess = (max(-p_av, -(p_re + gen) if held else imp - p_re - gen), min(p_av, imp + non))
         grid = (0.0, 0.0)
     elif mode == "B":
         lam = r["b_bs_lambda"]

@@ -79,7 +79,7 @@ class Blackstart:
                                          #  lookahead: pre-simulate B over T_bs, start only if no stage runs short
                                          #  simple   : P_RE >= P_imp at the current step (v0.3-v0.6 behaviour)
                                          #  off      : no extra check (start as soon as the other M07 conditions hold)
-    hold_h: float = 0.0                  # lookahead: after M08 the island must also hold P_imp this long (BESS >= SOC_bs)
+    hold_h: float = 0.0                  # lookahead: after M08 the island must also hold P_imp this long in full (BESS >= blackstart.soc_min)
 
 
 @dataclass
