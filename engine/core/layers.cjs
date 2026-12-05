@@ -251,7 +251,7 @@ class IslandLayers {
     return ok({sourceRule});
   }
   sourceEvent(e) {
-    if (!['F01','F03','F04','F05','F06','F08'].includes(e.rule)) return stop('DERIVED_FROM_UNIT_FEEDBACK');
+    if (!['F01','F03','F04','F05','F06','F08','F09'].includes(e.rule)) return stop('DERIVED_FROM_UNIT_FEEDBACK');
     const gate = proof(e.actual,'SOURCE_FEEDBACK_REQUIRED') || proof(e.approved,'SOURCE_GUARDS_REQUIRED');
     if (gate) return gate;
     // 退出掩码改变可用性，不能单凭检修结束推断并机或带载。
@@ -277,6 +277,14 @@ class IslandLayers {
       return ok({changed});
     }
     if (this.mode !== 'I') return stop('SOURCE_WRONG_MODE');
+    if (e.rule === 'F09') {
+      // V1.12：参考机组已失去（跳闸、油尽或退出）时，在线储能无缝转为构网并接管参考。其余在线机组保留。
+      if (this.reference.kind !== 'genset') return stop('F09_REQUIRES_GENSET_REFERENCE');
+      if (this.online(this.reference.id)) return stop('REFERENCE_GENSET_STILL_ONLINE');
+      if (!idOk(e.id) || this.masked(e.id) || (this.sources.size && !this.validEss(e.id))) return stop('REFERENCE_TRANSFER_UNAVAILABLE');
+      this.setMode('I',{kind:'ess',id:e.id});
+      return ok();
+    }
     if (e.rule === 'F04') {
       // V1.11：IE 中已起动、暖机并处于同期待并（READY）的机组合闸后直接接替参考，不经 IEG。
       const unit = this.units.get(e.id);

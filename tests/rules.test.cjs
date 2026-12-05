@@ -213,6 +213,10 @@ const scenarios = {
   directGensetTakeover() {
     return example('genset-handover.json');
   },
+  // V1.12: F09, storage takes the reference when both gensets on a shared tank run dry.
+  storageTakeoverAfterReferenceLoss() {
+    return example('shared-tank-takeover.json');
+  },
   blackstartFailureAndRetry() {
     const input = example('blackstart.json');
     // The retry 0.5 min after the failure needs an explicit interval below the 10 min typical default.
@@ -1088,7 +1092,7 @@ test('examples and synthetic cases commit every rule enabled in phase 1', () => 
   }
   const enabled = rulesTable.transitions.filter(rule => rule.phase1_enabled).map(rule => rule.id);
   assert.deepEqual(enabled.filter(id => !seen.has(id)), []);
-  assert.equal(enabled.length, 37);
+  assert.equal(enabled.length, 38);
 });
 
 function assertCloseMWh(actual, expected) {

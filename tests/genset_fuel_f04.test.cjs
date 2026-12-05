@@ -55,7 +55,8 @@ test('the handover example: F04, charging, F05, unloading and F02 with fuel and 
   const used = (20 * 4 + 212 * 15 + 44 * 2 + 20 * 1 + 20 * 5) / 60;
   near(used, 57.8);
   near(result.fuel.units.DG1.consumedL, used);
-  near(result.fuel.units.DG1.levelL, 300 - used);
+  near(result.fuel.tanks.DG1.levelL, 300 - used);
+  assert.deepEqual([result.fuel.tanks.DG1.shared, result.fuel.tanks.DG1.unitIds, result.fuel.units.DG1.tankId], [false, ['DG1'], 'DG1']);
   near(result.fuel.units.DG1.runHours, 27 / 60);
   // Below the 0.3 MW minimum from 25 min until the breaker opens at 28 min, within the 10 min allowance.
   assert.deepEqual(result.unitLowLoad.episodes, [{ id: 'DG1', startMin: 25, endMin: 28, maxMin: 10, exceeded: false }]);
@@ -171,9 +172,9 @@ test('the reference genset running out of fuel trips and blacks out the island a
   assert.deepEqual(rules(result), [['U10', 30], ['M05', 30]]);
   assert.deepEqual(codes(result), ['GENSET_FUEL_LOW', 'GENSET_FUEL_EXHAUSTED']);
   const out = result.findings[1];
-  assert.deepEqual([out.timeMin, out.detail.id, out.detail.outcome, out.detail.wasReference], [30, 'DG1', 'M05', true]);
-  near(result.fuel.units.DG1.levelL, 20);
-  assert.equal(result.fuel.units.DG1.usableL, 0);
+  assert.deepEqual([out.timeMin, out.detail.unitIds, out.detail.outcome, out.detail.wasReference], [30, ['DG1'], 'M05', true]);
+  near(result.fuel.tanks.DG1.levelL, 20);
+  assert.equal(result.fuel.tanks.DG1.usableL, 0);
   near(result.fuel.units.DG1.consumedL, 70);
   near(result.totals.dieselMWh, 0.25);
   assert.equal(result.final.mode, 'D');
@@ -191,7 +192,7 @@ test('the low-fuel mark is recorded when it is crossed and re-armed by refuellin
   const low = result.findings.filter(row => row.code === 'GENSET_FUEL_LOW');
   // After the refuel: 210 − 140×40/60 + 100 = 216.67 L usable; 140 L is reached 32.86 min later.
   assert.deepEqual(low.map(row => round(row.timeMin)), [30, round(40 + (216.6666666667 - 140) / 140 * 60)]);
-  near(result.fuel.units.DG1.refuelledL, 100);
+  near(result.fuel.tanks.DG1.refuelledL, 100);
   near(result.fuel.units.DG1.consumedL, 140 * 2);
   assert.deepEqual(rules(result), []);
 
@@ -202,9 +203,10 @@ test('the low-fuel mark is recorded when it is crossed and re-armed by refuellin
   measured.endMin = 20;
   measured.events.push({ id: 'dip', timeMin: 10, fuel: { DG1: { levelL: 200 } } });
   const dipped = replay(measured);
-  near(dipped.fuel.units.DG1.levelL, 200 - 140 * 10 / 60);
-  // The book value at 10 min was 206.67 L; the 6.67 L difference is booked as consumption.
-  near(dipped.fuel.units.DG1.consumedL, 30 + 140 * 10 / 60);
+  near(dipped.fuel.tanks.DG1.levelL, 200 - 140 * 10 / 60);
+  // The book value at 10 min was 206.67 L; the 6.67 L difference is booked to the tank, not to the genset.
+  near(dipped.fuel.tanks.DG1.consumedL, 30 + 140 * 10 / 60);
+  near(dipped.fuel.units.DG1.consumedL, 140 * 20 / 60);
 });
 
 test('a non-reference genset running out of fuel only trips; another on-line genset leaves the outcome open', () => {

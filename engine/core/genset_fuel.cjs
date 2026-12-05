@@ -9,23 +9,63 @@ const num = (value, min, label) => {
   return value;
 };
 
+function tankModel(row, label) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) fail('燃料参数无效 ' + label);
+  const tankL = num(row.tankL, Number.MIN_VALUE, label + ' tankL');
+  const unusableL = num(row.unusableL ?? 0, 0, label + ' unusableL');
+  const levelL = num(row.levelL, 0, label + ' levelL');
+  if (unusableL >= tankL || levelL > tankL) fail(label + ' 油量须满足 unusableL < tankL 且 levelL ≤ tankL');
+  const lowHours = row.lowHours === undefined ? null : num(row.lowHours, Number.MIN_VALUE, label + ' lowHours');
+  return {tankL, unusableL, levelL, lowHours};
+}
+function fuelCurve(curve, label) {
+  if (!Array.isArray(curve) || !curve.length) fail(label + ' fuel.curve 须为非空数组');
+  const rows = curve.map((point, i) => ({mw:num(point?.mw, 0, label + ' fuel.curve[' + i + '].mw'),
+    lph:num(point?.lph, 0, label + ' fuel.curve[' + i + '].lph')}));
+  if (rows[0].mw !== 0) fail(label + ' fuel.curve 首点须为 0 MW 的空载油耗');
+  for (let i = 1; i < rows.length; i++) {
+    if (!(rows[i].mw > rows[i-1].mw) || rows[i].lph < rows[i-1].lph) fail(label + ' fuel.curve 须按出力递增且油耗不减');
+  }
+  return rows;
+}
+// 单机自带油箱：fuel 同时给出油箱参数与油耗曲线，油箱编号取机组编号。
 function fuelModel(row) {
   const fuel = row.fuel;
   if (fuel === undefined) return null;
   if (!fuel || typeof fuel !== 'object' || Array.isArray(fuel)) fail('机组燃料参数无效 ' + row.id);
-  const tankL = num(fuel.tankL, Number.MIN_VALUE, row.id + ' fuel.tankL');
-  const unusableL = num(fuel.unusableL ?? 0, 0, row.id + ' fuel.unusableL');
-  const levelL = num(fuel.levelL, 0, row.id + ' fuel.levelL');
-  if (unusableL >= tankL || levelL > tankL) fail(row.id + ' 油量须满足 unusableL < tankL 且 levelL ≤ tankL');
-  if (!Array.isArray(fuel.curve) || !fuel.curve.length) fail(row.id + ' fuel.curve 须为非空数组');
-  const curve = fuel.curve.map((point, i) => ({mw:num(point?.mw, 0, row.id + ' fuel.curve[' + i + '].mw'),
-    lph:num(point?.lph, 0, row.id + ' fuel.curve[' + i + '].lph')}));
-  if (curve[0].mw !== 0) fail(row.id + ' fuel.curve 首点须为 0 MW 的空载油耗');
-  for (let i = 1; i < curve.length; i++) {
-    if (!(curve[i].mw > curve[i-1].mw) || curve[i].lph < curve[i-1].lph) fail(row.id + ' fuel.curve 须按出力递增且油耗不减');
+  return {id:row.id, ...tankModel(fuel, row.id + ' fuel'), curve:fuelCurve(fuel.curve, row.id)};
+}
+// V1.12：油箱与机组的对应。config.fuelTanks 为共用储油罐，机组以 fuel.tank 指向；未指向的机组自带油箱。
+function fuelSystem(config) {
+  const tanks = new Map(), units = new Map();
+  const shared = config.fuelTanks ?? [];
+  if (!Array.isArray(shared)) fail('config.fuelTanks 须为数组');
+  for (const row of shared) {
+    if (typeof row?.id !== 'string' || !row.id || tanks.has(row.id)) fail('储油罐编号无效或重复 ' + row?.id);
+    tanks.set(row.id, {id:row.id, shared:true, ...tankModel(row, '储油罐 ' + row.id), unitIds:[]});
   }
-  const lowHours = fuel.lowHours === undefined ? null : num(fuel.lowHours, Number.MIN_VALUE, row.id + ' fuel.lowHours');
-  return {id:row.id, tankL, unusableL, levelL, curve, lowHours};
+  for (const row of config.units ?? []) {
+    const fuel = row.fuel;
+    if (fuel === undefined) continue;
+    if (!fuel || typeof fuel !== 'object' || Array.isArray(fuel)) fail('机组燃料参数无效 ' + row.id);
+    if (fuel.tank !== undefined) {
+      const tank = tanks.get(fuel.tank);
+      if (!tank || !tank.shared) fail(row.id + ' fuel.tank 指向的储油罐未在 config.fuelTanks 中配置');
+      for (const key of ['tankL','levelL','unusableL','lowHours']) {
+        if (fuel[key] !== undefined) fail(row.id + ' 使用共用储油罐时 fuel.' + key + ' 须在 config.fuelTanks 中给出');
+      }
+      tank.unitIds.push(row.id);
+      units.set(row.id, {tankId:tank.id, curve:fuelCurve(fuel.curve, row.id)});
+    } else {
+      if (tanks.has(row.id)) fail('机组自带油箱与储油罐编号重复 ' + row.id);
+      const model = fuelModel(row);
+      tanks.set(row.id, {id:row.id, shared:false, tankL:model.tankL, unusableL:model.unusableL, levelL:model.levelL,
+        lowHours:model.lowHours, unitIds:[row.id]});
+      units.set(row.id, {tankId:row.id, curve:model.curve});
+    }
+  }
+  for (const tank of tanks.values()) if (!tank.unitIds.length) fail('储油罐未被任何机组使用 ' + tank.id);
+  return {tanks, units};
 }
 
 // 出力 mw 时的油耗（L/h）。
@@ -51,4 +91,4 @@ function lowLoadLimit(row) {
   return {maxMin};
 }
 
-module.exports = { fuelModel, fuelRate, fuelHours, lowLoadLimit };
+module.exports = { fuelModel, fuelSystem, fuelRate, fuelHours, lowLoadLimit };

@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.11
+# 单岛状态机模型 V1.12
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -78,16 +78,23 @@
 - **低负荷运行时限。** `config.units[].lowLoad.maxMin` 允许机组在线出力低于 `unitRanges.minMW`（含空载带母线）运行，超过时限记 `UNIT_LOW_LOAD_DURATION_EXCEEDED`，只留痕。未配置时沿用原规则，低于 `minMW` 即停算。时段见 `result.unitLowLoad`。
 - **只核稳态与账面量。** F04 不核切换瞬间的频率与电压暂态；燃料不计启动耗油、油温与海拔修正；低负荷时限不替代厂家对积碳和湿堆积的运行限制。
 
-[岛级模型原文](../engine/model/TR4_V1_11.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.12（2026-12-05）。** 岛级转换结构不变，规则表新增 F09。未配置或未使用时结果与 V1.11 相同。
+
+- **F09（IG → IE 或 IEG）。** 孤网参考机组已失去（跳闸、油尽或退出）时，在线储能转为构网并接管参考。宿主可在同一帧上报 F09。配置 `config.essTakeover` 后，宿主未给出接管或失电结论时由引擎派生：储能放电功率上限不小于所需出力乘以 `1 + reserveRatio`，且能量高于有效放电下限。接管后该储能成为平衡源，记 `REFERENCE_GENSET_LOST_STORAGE_TAKEOVER`。不满足时仍按 M05 或停算。参考机组仍在线时用 F05，不用 F09。
+- **共用储油罐。** `config.fuelTanks` 给出储油罐，机组以 `fuel.tank` 指向。油量按油箱记账，同罐在运机组的油耗相加；罐内油尽时这些机组在同一帧派生 U10。加油按油箱编号上报。`result.fuel` 分列 `tanks` 与 `units`。
+- **低负荷超时只告警。** 经用户确认，`UNIT_LOW_LOAD_DURATION_EXCEEDED` 不派生停机。
+- **只核稳态。** F09 不核参考失去瞬间的频率与电压暂态，也不核储能由跟网转构网的切换时间。
+
+[岛级模型原文](../engine/model/TR4_V1_12.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
-规则表共有 39 行，分为以下五层。M 由 SCXML 提交。回放器按实际开关位置、设备反馈、负荷状态和运行许可处理其余各层。
+规则表共有 40 行，分为以下五层。M 由 SCXML 提交。回放器按实际开关位置、设备反馈、负荷状态和运行许可处理其余各层。
 
 | 层 | 行号 | 读法 |
 | --- | --- | --- |
 | M 岛级主模式 | M01～M11 | 对应上表四个物理状态 |
-| F 在线源组合及参考源 | F01～F08 | G0、GG 分别为并网无／有在线柴发。IE 为储能参考、无在线柴发，IEG 为储能参考且有在线柴发，IG 为柴发参考。BS、NONE 分别对应 B、D |
+| F 在线源组合及参考源 | F01～F09 | G0、GG 分别为并网无／有在线柴发。IE 为储能参考、无在线柴发，IEG 为储能参考且有在线柴发，IG 为柴发参考。BS、NONE 分别对应 B、D |
 | U 单台机组 | U01～U10 | 启动依次经过 OFF、STARTING、WARMING、READY、ONLINE。卸载、冷却、闭锁由后续规则处理 |
 | X 元件与开关 | X01～X06 | 记录故障隔离、转供、倒闸和修复。按实际位置及仍生效的退出原因重建拓扑 |
 | L 负荷组与减载级别 | L01～L04 | 按容量或 SOC 条件触发减载，恢复需满足分组许可及保持时间。当前减载级别为 L0～L3。L04 在无剩余在供可切组时受理，不要求项目配满三级 |
@@ -107,6 +114,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.12 可选参数 | 动作 `F09`（`id` 为储能）、`config.essTakeover`（`enabled`、`storageIds`、`reserveRatio`）、`config.fuelTanks`（`id`、`tankL`、`levelL`、`unusableL`、`lowHours`）与 `config.units[].fuel.tank` | 参考机组失去后的储能接管；共用储油罐。未配置 `essTakeover` 时引擎不派生 F09 |
 | V1.11 可选参数 | 动作 `F04`（`id` 为机组，配 `unitRanges`）、`config.units[].fuel`（`tankL`、`levelL`、`unusableL` 升，`curve` 为 `{mw, lph}` 数组，`lowHours` 小时）、事件帧 `fuel`（`addL` 或 `levelL`）、`config.blackstart.genset.fuelBasisMW`（MW）、`config.units[].lowLoad.maxMin`（分钟） | F04 直接接替、燃料核减与低负荷时限。未配置时不核燃料，低于 `minMW` 即停算 |
 | V1.10 可选参数 | `config.blackstart.genset`（`unitId`、`steps`、`minFuelHours` 小时、`maxLoadStepMW`）、`config.blackstart.sourcePriority`（`ess`、`genset` 的次序）、`recovery.k11Genset`（布尔）、`recovery.gensetFuelHours`（小时） | 柴发黑启动的电源、步序与判据。未配置时只有储能黑启动 |
 | V1.9 可选参数 | `config.reconnection`（`syncLimits`、`requireSyncCheck`、`gridStableAfterUnplannedMin`）与 `facts.syncCheck`、`config.islandReserve`（`minMW`、`minRatio`、`coverLargestUnit`）、`config.edo`（`reserveRatio`、`renewables`）、`config.settingGroups`（`required`、`initial`）与 `facts.settingGroup`、`config.loads[].customers`、`config.reliability.sustainedMin` | 依次对应再并网同期与非计划离网后的 T_stab、孤网备用裕度、EDO 预案、保护定值区，以及 IEEE 报告中可靠性指标的用户数和持续停电界限。单位与默认值见[对照 IEEE 标准的差距分析](ieee-alignment.md)第 3 节 |

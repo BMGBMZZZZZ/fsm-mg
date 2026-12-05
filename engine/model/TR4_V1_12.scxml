@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV111" initial="UNINITIALIZED">
+       name="TR4IslandModeV112" initial="UNINITIALIZED">
   <!--
+    V1.12（2026-12-05）相对 V1.11 的改动：岛级转换结构不变。规则表新增 F09（孤网参考机组失去后由在线储能构网接管，IG→IE 或 IEG），
+    由宿主上报，或在配置 essTakeover 后由回放引擎按稳态容量派生；储能不能接管时仍按 M05 或停算。
+    多台机组可共用储油罐（config.fuelTanks），罐内油尽时同罐在运机组一并派生 U10。低负荷超时经用户确认只告警。
+
     V1.11（2026-12-05）相对 V1.10 的改动：转换结构不变。以下由回放引擎执行，未配置或未使用时结果不变：
     启用 F04（IE 中已处于 READY 的机组合闸后直接接替参考，IE→IG），与 F03 一样使 SOC_bs 边沿不走 M11；
     机组燃料按油耗曲线逐区间核减，柴发黑启动的燃料可用时长由账面油量折算，油尽时派生 U10，参考机组油尽且无其他在线机组时派生 M05；

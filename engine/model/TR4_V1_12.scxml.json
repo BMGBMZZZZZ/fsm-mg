@@ -453,7 +453,7 @@
     "attrs": {
       "version": "1.0",
       "datamodel": "ecmascript",
-      "name": "TR4IslandModeV111",
+      "name": "TR4IslandModeV112",
       "initial": "UNINITIALIZED"
     },
     "text": "\n  \n  ",

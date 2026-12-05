@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "ruleTableVersion": "1.11",
+  "ruleTableVersion": "1.12",
   "cases": [
     {
       "name": "grid-loss-bridge",
@@ -92,7 +92,7 @@
   ],
   "totals": {
     "observed": 18,
-    "unobserved": 19,
+    "unobserved": 20,
     "disabled": 2
   },
   "ruleCoverage": [
@@ -323,6 +323,18 @@
       },
       "total": 5,
       "status": "observed"
+    },
+    {
+      "id": "F09",
+      "layer": "F",
+      "enabled": true,
+      "counts": {
+        "grid-loss-bridge": 0,
+        "ems-day": 0,
+        "blackstart": 0
+      },
+      "total": 0,
+      "status": "unobserved"
     },
     {
       "id": "U01",

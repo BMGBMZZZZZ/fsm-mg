@@ -15,6 +15,8 @@
 // 柴发路径以燃料可用时长代替 K16 的光伏接续窗口，M08 后参考源为该机组（IG）。
 // V1.11：启用 F04（IE 中处于 READY 的机组合闸后直接接替参考）；机组燃料按油耗曲线逐区间核减，油尽时派生 U10；
 // 机组低于最小稳定负荷（含空载）运行可设时限。
+// V1.12：F09，孤网参考机组失去后由在线储能构网接管（宿主上报，或配置 essTakeover 后由引擎按稳态容量派生）；
+// 多台机组可共用储油罐（config.fuelTanks）。
 // 详见 docs/engine-review.md 与 docs/ieee-alignment.md。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -297,16 +299,30 @@ function runScenario(input, options = {}) {
   let recovery = {}, pvSince = null, sequence = null, bsStatus = null;
   // V1.10：本次黑启动选用的电源，'ess' 或 'genset'；不在 B 中时为 null。
   let bsSource = null;
-  // V1.11：机组燃料与低负荷时限。fuelState 记各机组油量与累计量；lowLoadState 记当前低负荷时段。
-  const fuelModels = new Map(), lowLoadLimits = new Map();
+  // V1.11：机组燃料与低负荷时限。V1.12：油量按油箱记账，多台机组可共用储油罐。
+  // fuelState.tanks 记各油箱油量与累计量，fuelState.units 记各机组耗油量与运行小时；lowLoadState 记当前低负荷时段。
+  const {tanks:fuelTanks, units:fuelModels} = gensetFuel.fuelSystem(config);
+  const lowLoadLimits = new Map();
   for (const row of config.units ?? []) {
-    const model = gensetFuel.fuelModel(row), limit = gensetFuel.lowLoadLimit(row);
-    if (model) fuelModels.set(row.id, model);
+    const limit = gensetFuel.lowLoadLimit(row);
     if (limit) lowLoadLimits.set(row.id, limit);
   }
-  let fuelState = Object.fromEntries([...fuelModels].map(([id,m]) =>
-    [id,{initialL:m.levelL,levelL:m.levelL,consumedL:0,refuelledL:0,runHours:0,low:false}]));
+  let fuelState = {tanks:Object.fromEntries([...fuelTanks].map(([id,t]) =>
+      [id,{initialL:t.levelL,levelL:t.levelL,consumedL:0,refuelledL:0,low:false}])),
+    units:Object.fromEntries([...fuelModels.keys()].map(id => [id,{consumedL:0,runHours:0}]))};
   let fuelEvents = [], lowLoadState = {}, lowLoadEpisodes = [];
+  // V1.12：参考机组失去后的储能接管（F09）。未配置时引擎不派生，仍可由宿主上报 F09。
+  const essTakeover = config.essTakeover === undefined || config.essTakeover.enabled === false ? null :
+    {storageIds:config.essTakeover.storageIds ?? stores.map(s => s.id), reserveRatio:config.essTakeover.reserveRatio ?? 0};
+  if (config.essTakeover !== undefined) {
+    check(typeof config.essTakeover === 'object' && config.essTakeover !== null && !Array.isArray(config.essTakeover), 'config.essTakeover 须为对象');
+    if (config.essTakeover.enabled !== undefined) check(typeof config.essTakeover.enabled === 'boolean', 'essTakeover.enabled 须为布尔值');
+    if (config.essTakeover.reserveRatio !== undefined) finite(config.essTakeover.reserveRatio, 'essTakeover.reserveRatio', 0);
+    if (config.essTakeover.storageIds !== undefined) {
+      check(Array.isArray(config.essTakeover.storageIds) && config.essTakeover.storageIds.length &&
+        config.essTakeover.storageIds.every(id => stores.some(s => s.id === id)), 'essTakeover.storageIds 须为已配置的储能');
+    }
+  }
   if (bsGenset?.fuelBasisMW !== undefined) {
     check(fuelModels.has(bsGenset.unitId), 'blackstart.genset.fuelBasisMW 须同时配置该机组的 fuel');
     finite(bsGenset.fuelBasisMW, 'blackstart.genset.fuelBasisMW', 0);
@@ -873,15 +889,22 @@ function runScenario(input, options = {}) {
     if (['ONLINE','UNLOADING'].includes(unit.phase) && !unit.needsOnlineFeedback) return {mw:layers.online(id) ? unitMW?.[id] ?? 0 : 0};
     return null;
   }
+  // 某油箱上正在耗油的机组及合计油耗（L/h）。
+  function tankBurn(tank, unitMW) {
+    const burning = [];
+    for (const id of tank.unitIds) {
+      const burn = fuelBurn(id, unitMW);
+      if (burn) burning.push({id,mw:burn.mw,lph:gensetFuel.fuelRate(fuelModels.get(id).curve, burn.mw)});
+    }
+    return {burning,lph:burning.reduce((sum,row) => sum + row.lph, 0)};
+  }
   const fuelSnap = 1e-9;
   function fuelBoundary(flows) {
     let due = Infinity;
-    for (const [id,m] of fuelModels) {
-      const burn = fuelBurn(id, flows.unitMW);
-      if (!burn) continue;
-      const rate = gensetFuel.fuelRate(m.curve, burn.mw), usable = fuelState[id].levelL - m.unusableL;
+    for (const [id,tank] of fuelTanks) {
+      const rate = tankBurn(tank, flows.unitMW).lph, usable = fuelState.tanks[id].levelL - tank.unusableL;
       if (!(rate > 0) || usable <= fuelSnap) continue;
-      for (const target of [0, ...(m.lowHours === null ? [] : [rate * m.lowHours])]) {
+      for (const target of [0, ...(tank.lowHours === null ? [] : [rate * tank.lowHours])]) {
         const t = now + (usable - target) / rate * 60;
         if (t > now + eps) due = Math.min(due, t);
       }
@@ -893,71 +916,103 @@ function runScenario(input, options = {}) {
     return due;
   }
   function burnFuel(interval) {
-    for (const [id,m] of fuelModels) {
-      const burn = fuelBurn(id, interval.unitMW);
-      if (!burn) continue;
-      const st = fuelState[id], used = gensetFuel.fuelRate(m.curve, burn.mw) * interval.durationHours;
-      st.levelL -= used; st.consumedL += used; st.runHours += interval.durationHours;
-      if (Math.abs(st.levelL - m.unusableL) <= fuelSnap) st.levelL = m.unusableL;
-      if (st.levelL < m.unusableL) {
-        throw unresolved('GENSET_FUEL_OVERDRAWN','机组可用油量已为负，区间未在油尽时刻截断',{id,levelL:st.levelL,unusableL:m.unusableL});
+    for (const [id,tank] of fuelTanks) {
+      const st = fuelState.tanks[id];
+      for (const row of tankBurn(tank, interval.unitMW).burning) {
+        const used = row.lph * interval.durationHours;
+        st.levelL -= used; st.consumedL += used;
+        fuelState.units[row.id].consumedL += used; fuelState.units[row.id].runHours += interval.durationHours;
+      }
+      if (Math.abs(st.levelL - tank.unusableL) <= fuelSnap) st.levelL = tank.unusableL;
+      if (st.levelL < tank.unusableL) {
+        throw unresolved('GENSET_FUEL_OVERDRAWN','可用油量已为负，区间未在油尽时刻截断',{tankId:id,levelL:st.levelL,unusableL:tank.unusableL});
       }
     }
   }
-  // 油量低于 lowHours（按当前出力折算）时留痕一次，回到阈值以上后重新武装。
+  // 油量低于 lowHours（按该油箱上各机组当前出力的合计油耗折算）时留痕一次，回到阈值以上后重新武装。
   function checkFuelLow(flows) {
-    for (const [id,m] of fuelModels) {
-      if (m.lowHours === null) continue;
-      const burn = fuelBurn(id, flows.unitMW), st = fuelState[id];
-      const hours = burn ? gensetFuel.fuelHours(m, st.levelL, burn.mw) : Infinity;
-      const low = hours <= m.lowHours + 1e-9;
+    for (const [id,tank] of fuelTanks) {
+      if (tank.lowHours === null) continue;
+      const {burning,lph} = tankBurn(tank, flows.unitMW), st = fuelState.tanks[id];
+      const usable = Math.max(0, st.levelL - tank.unusableL);
+      const hours = !burning.length ? Infinity : lph > 0 ? usable / lph : usable > 0 ? Infinity : 0;
+      const low = hours <= tank.lowHours + 1e-9;
       if (low && !st.low) {
-        fuelEvents.push({timeMin:now,id,kind:'low',levelL:st.levelL,hours,lowHours:m.lowHours,mw:burn.mw});
-        finding('GENSET_FUEL_LOW',{id,levelL:st.levelL,usableL:st.levelL-m.unusableL,hours,lowHours:m.lowHours,mw:burn.mw});
+        const detail = {tankId:id,unitIds:burning.map(row => row.id),levelL:st.levelL,usableL:usable,hours,lowHours:tank.lowHours,rateLph:lph};
+        fuelEvents.push({timeMin:now,kind:'low',...detail});
+        finding('GENSET_FUEL_LOW',detail);
       }
       st.low = low;
     }
   }
   function applyRefuel(update) {
-    check(update && typeof update === 'object' && !Array.isArray(update), '事件帧的 fuel 须为按机组编号给出的映射');
+    check(update && typeof update === 'object' && !Array.isArray(update), '事件帧的 fuel 须为按油箱编号给出的映射');
     for (const [id,row] of Object.entries(update)) {
-      const m = fuelModels.get(id);
-      check(m, '未配置燃料模型的机组不能加油 ' + id);
+      const tank = fuelTanks.get(id);
+      check(tank, fuelModels.has(id) ? '机组 ' + id + ' 使用共用储油罐，加油须按储油罐编号 ' + fuelModels.get(id).tankId + ' 上报' :
+        '未配置的油箱不能加油 ' + id);
       check(row && (row.addL === undefined) !== (row.levelL === undefined), '加油须给出 addL 或 levelL 之一 ' + id);
-      const st = fuelState[id];
+      const st = fuelState.tanks[id];
       const next = row.addL !== undefined ? st.levelL + finite(row.addL, id + ' fuel.addL', 0) : finite(row.levelL, id + ' fuel.levelL', 0);
-      check(next <= m.tankL + fuelSnap, '加油后油量超过油箱容积 ' + id);
-      // levelL 为实测油位：高于账面值的部分计入加油量，低于账面值的部分计入耗油量。
+      check(next <= tank.tankL + fuelSnap, '加油后油量超过油箱容积 ' + id);
+      // levelL 为实测油位：高于账面值的部分计入加油量，低于账面值的部分计入耗油量（不分摊到机组）。
       if (next >= st.levelL) st.refuelledL += next - st.levelL; else st.consumedL += st.levelL - next;
-      fuelEvents.push({timeMin:now,id,kind:row.addL !== undefined ? 'refuel' : 'measured',fromL:st.levelL,toL:next});
+      fuelEvents.push({timeMin:now,tankId:id,kind:row.addL !== undefined ? 'refuel' : 'measured',fromL:st.levelL,toL:next});
       st.levelL = next;
     }
   }
-  // 油尽：正在耗油的机组可用油量为零时派生 U10。参考机组油尽且无其他在线机组时按物理失电派生 M05；
-  // 仍有其他在线机组、或黑启动步序中的黑启动机组油尽时，后续结论未知，停算。
+  // V1.12：参考机组失去后，在线储能能否按稳态容量接管。所需出力 = 失去机组在上一区间的出力 + 该储能上一区间的交流出力；
+  // 条件：放电功率上限不小于所需出力 ×（1 + reserveRatio），且能量高于有效放电下限。
+  function essTakeoverPlan(lostIds) {
+    if (!essTakeover) return null;
+    const last = ledger.intervals.at(-1);
+    if (!last || Math.abs(last.endMin - now) > eps) return {status:'unknown',detail:{reason:'NO_PRIOR_INTERVAL'}};
+    const lostMW = lostIds.reduce((sum,id) => sum + (last.unitMW?.[id] ?? 0), 0);
+    const tried = [];
+    for (const id of essTakeover.storageIds) {
+      const store = storageById.get(id), row = last.storage.find(x => x.id === id);
+      if (!layers.referenceEssValid(id) || !row) { tried.push({storageId:id,reason:'NOT_ONLINE'}); continue; }
+      const requiredMW = Math.max(0, lostMW + row.acMW);
+      const floorMWh = row.dischargeFloorMWh ?? store.minMWh, energyMWh = ledger.energy(id);
+      const detail = {storageId:id,lostUnitIds:lostIds,lostMW,storageMWBefore:row.acMW,requiredMW,dischargeMaxMW:store.dischargeMaxMW ?? null,
+        reserveRatio:essTakeover.reserveRatio,energyMWh,floorMWh};
+      if (!Number.isFinite(store.dischargeMaxMW)) { tried.push({storageId:id,reason:'DISCHARGE_LIMIT_UNKNOWN'}); continue; }
+      if (store.dischargeMaxMW + eps < requiredMW * (1 + essTakeover.reserveRatio)) { tried.push({storageId:id,reason:'POWER_INSUFFICIENT',requiredMW}); continue; }
+      if (!(energyMWh - floorMWh > 1e-9)) { tried.push({storageId:id,reason:'ENERGY_AT_FLOOR',energyMWh,floorMWh}); continue; }
+      return {status:'takeover',storageId:id,detail};
+    }
+    return {status:tried.some(x => x.reason === 'DISCHARGE_LIMIT_UNKNOWN') ? 'unknown' : 'insufficient',detail:{lostUnitIds:lostIds,lostMW,tried}};
+  }
+  // 油尽：某油箱可用油量为零时，该油箱上正在耗油的机组一并派生 U10。其中含孤网参考机组时：配置 essTakeover 且储能可接管，
+  // 由本帧稍后的 F09 接管；否则无其他在线机组按物理失电派生 M05，仍有其他在线机组则后续结论未知，停算。
+  // 黑启动步序中的黑启动机组油尽，停算。
   function fuelExhausted() {
-    for (const [id,m] of fuelModels) {
-      const st = fuelState[id];
-      if (!fuelBurn(id) || st.levelL - m.unusableL > fuelSnap) continue;
-      const wasReference = layers.mode === 'I' && layers.reference.kind === 'genset' && layers.reference.id === id;
-      const others = [...layers.units.keys()].filter(other => other !== id && layers.online(other));
-      const detail = {id,levelL:st.levelL,unusableL:m.unusableL,mode:layers.mode,F:layers.F,wasReference};
-      if (layers.mode === 'B' && bsSource === 'genset' && bsGenset.unitId === id) {
+    for (const [tankId,tank] of fuelTanks) {
+      const st = fuelState.tanks[tankId];
+      const tripping = tankBurn(tank).burning.map(row => row.id);
+      if (!tripping.length || st.levelL - tank.unusableL > fuelSnap) continue;
+      const wasReference = layers.mode === 'I' && layers.reference.kind === 'genset' && tripping.includes(layers.reference.id);
+      const others = [...layers.units.keys()].filter(other => !tripping.includes(other) && layers.online(other));
+      const detail = {tankId,unitIds:tripping,levelL:st.levelL,unusableL:tank.unusableL,mode:layers.mode,F:layers.F,wasReference};
+      if (layers.mode === 'B' && bsSource === 'genset' && tripping.includes(bsGenset.unitId)) {
         throw unresolved('BLACKSTART_FUEL_EXHAUSTED','黑启动机组在步序中油尽，须由宿主按步序失败上报',detail);
       }
-      if (wasReference && others.length) {
+      const plan = wasReference ? essTakeoverPlan(tripping.filter(id => layers.online(id))) : null;
+      const blackout = wasReference && plan?.status !== 'takeover';
+      if (blackout && others.length) {
         throw unresolved('GENSET_FUEL_EXHAUSTED_UNRESOLVED','参考机组油尽，其余在线机组能否接管未知',
-          {...detail,onlineGensets:others,required:['F03/F05 实际接管','facts.physicalBlackout']});
+          {...detail,onlineGensets:others,...(plan ? {essTakeover:plan.detail} : {}),
+            required:['F03/F05/F09 实际接管','facts.physicalBlackout']});
       }
       const unitMW = {...supply.unitMW};
-      delete unitMW[id];
+      for (const id of tripping) delete unitMW[id];
       seq++;
       sample = null;
-      fuelEvents.push({timeMin:now,id,kind:'exhausted',levelL:st.levelL});
-      advance({id:'fuel-exhausted@' + now + '/' + id, timeMin:now,
-        actions:[{rule:'U10',id,token:'fuel-exhausted-' + id + '-' + seq,actual:true}],
-        ...(wasReference ? {facts:{physicalBlackout:true}} : {}),supply:{...supply,unitMW}});
-      finding('GENSET_FUEL_EXHAUSTED',{...detail,outcome:wasReference ? 'M05' : 'U10'});
+      fuelEvents.push({timeMin:now,kind:'exhausted',tankId,unitIds:tripping,levelL:st.levelL});
+      advance({id:'fuel-exhausted@' + now + '/' + tankId, timeMin:now,
+        actions:tripping.map(id => ({rule:'U10',id,token:'fuel-exhausted-' + id + '-' + seq,actual:true})),
+        ...(blackout ? {facts:{physicalBlackout:true}} : {}),supply:{...supply,unitMW}});
+      finding('GENSET_FUEL_EXHAUSTED',{...detail,outcome:blackout ? 'M05' : wasReference ? 'F09' : 'U10'});
       return true;
     }
     return false;
@@ -1002,7 +1057,13 @@ function runScenario(input, options = {}) {
       }
       const fuelBasisMW = !fuelMeter ? null : bsGenset.fuelBasisMW ??
         [...layers.loads.values()].filter(g => g.stage === 0).reduce((sum, g) => sum + (demand[g.id] ?? 0), 0);
-      const fuelHours = fuelMeter ? gensetFuel.fuelHours(fuelMeter, fuelState[unit.id].levelL, fuelBasisMW) : recovery.gensetFuelHours;
+      // V1.12：共用储油罐时，分母另加同罐其他机组当前的油耗。
+      const fuelTank = fuelMeter ? fuelTanks.get(fuelMeter.tankId) : null;
+      const otherLph = !fuelTank ? 0 : tankBurn(fuelTank, supply.unitMW).burning.filter(row => row.id !== unit.id)
+        .reduce((sum,row) => sum + row.lph, 0);
+      const fuelLph = !fuelMeter ? null : gensetFuel.fuelRate(fuelMeter.curve, fuelBasisMW) + otherLph;
+      const fuelUsableL = !fuelMeter ? null : Math.max(0, fuelState.tanks[fuelTank.id].levelL - fuelTank.unusableL);
+      const fuelHours = !fuelMeter ? recovery.gensetFuelHours : fuelLph > 0 ? fuelUsableL / fuelLph : fuelUsableL > 0 ? Infinity : 0;
       if (fuelHours !== undefined) finite(fuelHours === Infinity ? Number.MAX_VALUE : fuelHours,'recovery.gensetFuelHours',0);
       const fuelRequired = bsGenset.minFuelHours !== undefined;
       const fuelOK = fuelRequired ? fuelHours !== undefined && fuelHours + eps >= bsGenset.minFuelHours : true;
@@ -1013,7 +1074,8 @@ function runScenario(input, options = {}) {
       return {kind,id:unit.id,reported,ready:reported && issue === null,
         k16:(fuelRequired && fuelOK) || recovery.dieselContinuation === true,issue,
         detail:{unitPhase:unit.phase,fuelHours:fuelHours ?? null,minFuelHours:bsGenset.minFuelHours ?? null,
-          ...(fuelMeter ? {fuelLevelL:fuelState[unit.id].levelL,fuelBasisMW} : {})}};
+          ...(fuelMeter ? {fuelLevelL:fuelState.tanks[fuelTank.id].levelL,fuelBasisMW,
+            ...(fuelTank.shared ? {fuelTankId:fuelTank.id,otherUnitsLph:otherLph} : {})} : {})}};
     });
   }
   function pvWindow() {
@@ -1559,10 +1621,27 @@ function runScenario(input, options = {}) {
     if (layers.mode === 'I') checkIslandPcc();
     if (layers.mode === 'B') checkIslandPcc(false,'B');
     if (layers.mode === 'G') checkGrid(layers.reference);
-    // 孤网参考源跳闸或退出后，若本帧既无 F03/F05 接管也无 M05 失电事实，稳态断面无法成立。
+    // V1.12：参考机组失去且宿主未给出接管或失电结论时，配置 essTakeover 的项目按稳态容量派生 F09，由储能构网接管。
+    let essPlan = null;
+    if (layers.mode === 'I' && !layers.F && layers.reference.kind === 'genset' && essTakeover) {
+      const lostId = layers.reference.id;
+      const last = ledger.intervals.at(-1);
+      const lostIds = [...layers.units.keys()].filter(id => !layers.online(id) && (last?.unitMW?.[id] ?? 0) > 0 || id === lostId);
+      essPlan = essTakeoverPlan([...new Set(lostIds)]);
+      if (essPlan.status === 'takeover') {
+        applyLayer({rule:'F09',id:essPlan.storageId,token:'reference-lost-f09-' + seq,actual:true,approved:true});
+        const unitMW = {...supply.unitMW}, storageMW = {...supply.storageMW};
+        for (const id of lostIds) delete unitMW[id];
+        delete storageMW[essPlan.storageId];
+        supply = {...supply,unitMW,storageMW,balanceBy:essPlan.storageId};
+        finding('REFERENCE_GENSET_LOST_STORAGE_TAKEOVER',{reference:{kind:'genset',id:lostId},...essPlan.detail,F:layers.F});
+      }
+    }
+    // 孤网参考源跳闸或退出后，若本帧既无 F03/F05/F09 接管也无 M05 失电事实，稳态断面无法成立。
     if (layers.mode === 'I' && !layers.F) {
       throw unresolved('REFERENCE_SOURCE_LOST','孤网参考源已失效，缺少接管或物理失电结论',
-        {reference:{...layers.reference},required:['F03/F04/F05 实际接管','facts.physicalBlackout']});
+        {reference:{...layers.reference},required:['F03/F04/F05/F09 实际接管','facts.physicalBlackout'],
+          ...(essPlan ? {essTakeover:essPlan.detail} : {})});
     }
     if (frame || modeChanged) {
       const fields = hasLoadPF ? {loadInjections:[...layers.loads.values()].map(g => loadInjection(g))} : {};
@@ -1747,10 +1826,13 @@ function runScenario(input, options = {}) {
     ...(settingPolicy ? {settingGroups:{status:settingEpisodes.length ? 'mismatch' : 'consistent',required:settingPolicy.required,
       active:activeSettingGroup,episodes:ieee.withoutKey(settingEpisodes),
       totals:{mismatchHours:settingEpisodes.reduce((sum,e)=>sum+(e.endMin-e.startMin)/60,0)}}} : {}),
-    ...(fuelModels.size ? {fuel:{units:Object.fromEntries([...fuelModels].map(([id,m]) => {
-      const {low, ...st} = fuelState[id];
-      return [id,{tankL:m.tankL,unusableL:m.unusableL,...st,usableL:Math.max(0,st.levelL-m.unusableL)}];
-    })),events:fuelEvents}} : {}),
+    ...(fuelModels.size ? {fuel:{
+      tanks:Object.fromEntries([...fuelTanks].map(([id,t]) => {
+        const {low, ...st} = fuelState.tanks[id];
+        return [id,{shared:t.shared,unitIds:[...t.unitIds],tankL:t.tankL,unusableL:t.unusableL,...st,usableL:Math.max(0,st.levelL-t.unusableL)}];
+      })),
+      units:Object.fromEntries([...fuelModels].map(([id,m]) => [id,{tankId:m.tankId,...fuelState.units[id]}])),
+      events:fuelEvents}} : {}),
     ...(lowLoadLimits.size ? {unitLowLoad:{episodes:[...lowLoadEpisodes,
       ...Object.entries(lowLoadState).map(([id,st]) => ({id,startMin:st.startMin,endMin:null,
         maxMin:lowLoadLimits.get(id).maxMin,exceeded:st.exceeded}))]}} : {}),

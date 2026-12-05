@@ -1,0 +1,180 @@
+{
+  "title": "共用储油罐油尽后储能构网接管的合成回放",
+  "description": "纯离网孤岛，两台柴发共用一个储油罐，DG1 为参考，DG2 定出力，储能跟网充电。15 分钟油量降到低油量阈值，30 分钟罐内油尽，两台机组同时跳闸，储能按 F09 无缝转为构网并接管全部负荷（IG→IE）。40 分钟向储油罐加油。功率、油量和反馈均为合成条件。",
+  "islandId": "ISLAND-TANK-SIM",
+  "stepMin": 15,
+  "endMin": 45,
+  "init": {
+    "projectType": "off_grid",
+    "initialMode": "I",
+    "approved": true
+  },
+  "config": {
+    "reference": {
+      "kind": "genset",
+      "id": "DG1"
+    },
+    "sources": [
+      {
+        "id": "ESS1",
+        "kind": "ess",
+        "online": true
+      }
+    ],
+    "storage": [
+      {
+        "id": "ESS1",
+        "baseMWh": 1,
+        "energyMWh": 0.5,
+        "minMWh": 0.05,
+        "maxMWh": 1,
+        "chargeEfficiency": 1,
+        "dischargeEfficiency": 1,
+        "dischargeMaxMW": 1,
+        "chargeMaxMW": 1
+      }
+    ],
+    "soc": {
+      "ids": [
+        "ESS1"
+      ],
+      "bs": 0.2,
+      "shed": 0.25,
+      "start": null,
+      "delta": 0.02
+    },
+    "units": [
+      {
+        "id": "DG1",
+        "phase": "ONLINE",
+        "minOffMs": 0,
+        "startMs": 60000,
+        "warmMs": 60000,
+        "minOnMs": 0,
+        "coolMs": 300000,
+        "retryMs": 120000,
+        "maxAttempts": 3,
+        "fuel": {
+          "tank": "TANK1",
+          "curve": [
+            {
+              "mw": 0,
+              "lph": 20
+            },
+            {
+              "mw": 0.5,
+              "lph": 140
+            },
+            {
+              "mw": 1,
+              "lph": 260
+            }
+          ]
+        }
+      },
+      {
+        "id": "DG2",
+        "phase": "ONLINE",
+        "minOffMs": 0,
+        "startMs": 60000,
+        "warmMs": 60000,
+        "minOnMs": 0,
+        "coolMs": 300000,
+        "retryMs": 120000,
+        "maxAttempts": 3,
+        "fuel": {
+          "tank": "TANK1",
+          "curve": [
+            {
+              "mw": 0,
+              "lph": 20
+            },
+            {
+              "mw": 0.5,
+              "lph": 140
+            },
+            {
+              "mw": 1,
+              "lph": 260
+            }
+          ]
+        }
+      }
+    ],
+    "fuelTanks": [
+      {
+        "id": "TANK1",
+        "tankL": 2000,
+        "levelL": 156,
+        "unusableL": 40,
+        "lowHours": 0.25
+      }
+    ],
+    "essTakeover": {
+      "reserveRatio": 0.1
+    },
+    "switches": [],
+    "loads": [
+      {
+        "id": "CRIT",
+        "stage": "never",
+        "served": true
+      },
+      {
+        "id": "S1",
+        "stage": 1,
+        "served": true
+      }
+    ],
+    "blackstart": {
+      "genset": {
+        "unitId": "DG1",
+        "minFuelHours": 1,
+        "steps": [
+          {
+            "id": "BS-DG-START",
+            "dynamic_required": false,
+            "hold_s": 0,
+            "timeout_s": 300,
+            "on_failure": "abort"
+          }
+        ]
+      }
+    }
+  },
+  "unitRanges": {
+    "DG1": {
+      "minMW": 0,
+      "maxMW": 1
+    },
+    "DG2": {
+      "minMW": 0,
+      "maxMW": 1
+    }
+  },
+  "demandMW": {
+    "CRIT": 0.4,
+    "S1": 0.3
+  },
+  "supply": {
+    "balanceBy": "DG1",
+    "unitMW": {
+      "DG2": 0.3
+    },
+    "storageMW": {
+      "ESS1": -0.1
+    }
+  },
+  "events": [
+    {
+      "id": "tank/refuel",
+      "timeMin": 40,
+      "source_class": "synthetic_feedback",
+      "fuel": {
+        "TANK1": {
+          "addL": 500
+        }
+      }
+    }
+  ]
+}
