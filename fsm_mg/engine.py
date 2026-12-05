@@ -387,6 +387,14 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         row["soc_total_end"] = _e_stored(case, soc, f_now, pools) / bc.e_mwh
         row["e_stored_mwh"] = _e_stored(case, soc, f_now, pools)
         row["gen_state"] = gen.state
+        # boundaries L2 wrote for this segment (used by the feasible region B, feasibility.py)
+        gen_phys = mode_seg == Mode.I or (mode_seg == Mode.G and gc.allow_in_G)
+        row.update({"b_bess_p_max": b.bess_p_max, "b_bess_e_mwh": b.bess_e_mwh,
+                    "b_grid_import_max": b.grid_import_max,
+                    "b_grid_export_max": b.grid_export_max if case.grid.allow_export else 0.0,
+                    "b_gen_cap_mw": b.gen_units_total * gc.p_unit_mw if gen_phys else 0.0,
+                    "b_bs_lambda": b.bs_restore_frac if mode_seg == Mode.B else 1.0,
+                    "b_re_available": b.re_available if mode_seg == Mode.B else True})
         row["flags"] = "|".join(a.flags)
         row["l2_codes"] = "|".join(all_codes)
         row["balance_err"] = a.balance_error(seg, b.re_factor)

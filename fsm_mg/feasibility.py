@@ -1,32 +1,155 @@
-"""Feasible region B: per-instant [P_min, P_max] for BESS, grid exchange and gen.
+"""Feasible region B: per-segment [P_min, P_max] for BESS, grid exchange and gen, with the
+BESS reachable SOC band from a forward pass (what can be reached from SOC0) intersected with a
+backward pass (what still lets every later segment meet its forced obligations).
 
-v0.1: single-segment bounds only. TODO (M4): backward recursion of the reachable
-SOC band so that "discharge now" stays feasible for the rest of the horizon.
+B is built along the mode trajectory of an A run (its segment grid, modes and boundaries,
+columns b_* of timeseries rows). It is a relaxation: unit commitment, minimum load, start-up
+delay and template order are ignored, so every physically valid A curve must lie inside B.
+Forced obligations (physical, not policy):
+  I : critical load must be served (otherwise the island collapses, M05):
+      P_bess >= P_imp - P_RE - gen_cap
+  B : the restored share must be served: P_bess >= lambda * P_imp - P_RE,available
+  D : P_bess = 0
+Hard SOC window is [soc_min, soc_max] (policy floors SOC_bs / SOC_isl are not physics).
+Energy is tracked as total stored energy E_tot (MWh) so that BESS derating (frozen pools)
+stays continuous. See docs/step1-design.md §9.
 """
 from __future__ import annotations
 
-from .balance import Bounds, bess_charge_cap, bess_discharge_cap
+from dataclasses import dataclass, field
+
 from .config import Case
 
-EPS = 1e-6
+TOL = 1e-6
 
 
-def segment_bounds(case: Case, b: Bounds, soc: float, dt_h: float) -> dict[str, tuple[float, float]]:
+@dataclass
+class Region:
+    rows: list[dict] = field(default_factory=list)       # per segment bounds
+    violations: list[dict] = field(default_factory=list)  # {t_h, element, value, lo, hi}
+    empty_segments: int = 0
+
+    def summary(self) -> dict:
+        by: dict[str, int] = {}
+        for v in self.violations:
+            by[v["element"]] = by.get(v["element"], 0) + 1
+        return {"feasibility_violations": len(self.violations), "by_element": by,
+                "empty_band_segments": self.empty_segments}
+
+
+def _de(case: Case, p: float, dt: float) -> float:
+    """Stored-energy change (MWh) for BESS power p (discharge +) over dt."""
+    return -p / case.bess.eta_dis * dt if p >= 0 else -p * case.bess.eta_ch * dt
+
+
+def _p_of(case: Case, de: float, dt: float) -> float:
+    """Inverse of _de: power that produces stored-energy change de over dt."""
+    return -de * case.bess.eta_dis / dt if de <= 0 else -de / (case.bess.eta_ch * dt)
+
+
+def power_box(case: Case, r: dict) -> dict[str, tuple[float, float]]:
+    """Per-segment boxes before the SOC coupling."""
+    mode = r["mode"]
+    p_av = r["b_bess_p_max"]
+    p_re = r["p_pv"] + r["p_wt"]
+    imp, non = r["p_load_imp"], r["p_load_non"]
+    gen = r["b_gen_cap_mw"]
+    g_imp, g_exp = r["b_grid_import_max"], r["b_grid_export_max"]
+    if mode == "G":
+        bess = (max(-p_av, -(p_re + g_imp + gen)), min(p_av, imp + non + g_exp))
+        grid = (max(-g_exp, -(p_re + p_av + gen)), min(g_imp, imp + non + p_av))
+    elif mode == "I":
+        bess = (max(-p_av, imp - p_re - gen), min(p_av, imp + non))
+        grid = (0.0, 0.0)
+    elif mode == "B":
+        lam = r["b_bs_lambda"]
+        re_av = p_re if r["b_re_available"] else 0.0
+        bess = (max(-p_av, lam * imp - re_av), min(p_av, lam * imp))
+        grid, gen = (0.0, 0.0), 0.0
+    else:
+        bess, grid, gen = (0.0, 0.0), (0.0, 0.0), 0.0
+    return {"p_bess": bess, "p_grid": grid, "p_gen": (0.0, gen)}
+
+
+def feasible_region(case: Case, rows: list[dict], e0_mwh: float | None = None,
+                    e_end_min_mwh: float | None = None) -> Region:
+    n = len(rows)
+    e0 = case.bess.soc0 * case.bess.e_mwh if e0_mwh is None else e0_mwh
+    smin, smax = case.bess.soc_min, case.bess.soc_max
+    boxes = [power_box(case, r) for r in rows]
+    # hard energy window per segment: frozen pool + [smin, smax] x available energy
+    hard = []
+    for r in rows:
+        pool = r["e_stored_mwh"] - r["soc_end"] * r["b_bess_e_mwh"]
+        hard.append((pool + smin * r["b_bess_e_mwh"], pool + smax * r["b_bess_e_mwh"]))
+
+    # forward reachable set (boundary k = start of segment k; k = n is the end)
+    f_lo, f_hi = [0.0] * (n + 1), [0.0] * (n + 1)
+    f_lo[0] = f_hi[0] = e0
+    for k, r in enumerate(rows):
+        lo, hi = max(f_lo[k], hard[k][0]), min(f_hi[k], hard[k][1])
+        pmin, pmax = boxes[k]["p_bess"]
+        f_hi[k + 1] = min(hard[k][1], hi + _de(case, pmin, r["dt_h"]))
+        f_lo[k + 1] = max(hard[k][0], lo + _de(case, pmax, r["dt_h"]))
+    # backward: energy at boundary k from which all later obligations can still be met
+    b_lo, b_hi = [0.0] * (n + 1), [0.0] * (n + 1)
+    b_lo[n], b_hi[n] = (hard[-1] if n else (e0, e0))
+    if e_end_min_mwh is not None:
+        b_lo[n] = max(b_lo[n], e_end_min_mwh)
+    for k in range(n - 1, -1, -1):
+        pmin, pmax = boxes[k]["p_bess"]
+        dt = rows[k]["dt_h"]
+        b_lo[k] = max(hard[k][0], b_lo[k + 1] - _de(case, pmin, dt))
+        b_hi[k] = min(hard[k][1], b_hi[k + 1] - _de(case, pmax, dt))
+
+    reg = Region()
+    e_cap = case.bess.e_mwh
+    for k, r in enumerate(rows):
+        lo0, hi0 = max(f_lo[k], b_lo[k]), min(f_hi[k], b_hi[k])
+        lo1, hi1 = max(f_lo[k + 1], b_lo[k + 1]), min(f_hi[k + 1], b_hi[k + 1])
+        empty = lo0 > hi0 + TOL or lo1 > hi1 + TOL
+        reg.empty_segments += empty
+        dt = r["dt_h"]
+        pmin, pmax = boxes[k]["p_bess"]
+        if not empty:
+            pmin = max(pmin, _p_of(case, hi1 - lo0, dt))
+            pmax = min(pmax, _p_of(case, lo1 - hi0, dt))
+        out = {"t_h": r["t_h"], "dt_h": dt, "mode": r["mode"],
+               "soc_total_lo": lo0 / e_cap, "soc_total_hi": hi0 / e_cap, "band_empty": empty,
+               "p_bess_min": pmin, "p_bess_max": pmax,
+               "p_grid_min": boxes[k]["p_grid"][0], "p_grid_max": boxes[k]["p_grid"][1],
+               "p_gen_min": boxes[k]["p_gen"][0], "p_gen_max": boxes[k]["p_gen"][1]}
+        reg.rows.append(out)
+    return reg
+
+
+def check_run(case: Case, rows: list[dict], e0_mwh: float | None = None,
+              e_end_min_mwh: float | None = None) -> Region:
+    """Build B along an A run and flag every A value outside it (FEASIBILITY_VIOLATION)."""
+    reg = feasible_region(case, rows, e0_mwh, e_end_min_mwh)
+    e_cap = case.bess.e_mwh
+    e_start = case.bess.soc0 * e_cap if e0_mwh is None else e0_mwh
+    for r, b in zip(rows, reg.rows):
+        checks = [("p_bess", r["p_bess"], b["p_bess_min"], b["p_bess_max"]),
+                  ("p_grid", r["p_grid"], b["p_grid_min"], b["p_grid_max"]),
+                  ("p_gen", r["p_gen"], b["p_gen_min"], b["p_gen_max"]),
+                  ("soc_total", e_start / e_cap, b["soc_total_lo"], b["soc_total_hi"])]
+        bad = []
+        for name, v, lo, hi in checks:
+            if not (lo - TOL <= v <= hi + TOL):
+                bad.append(name)
+                reg.violations.append({"t_h": r["t_h"], "element": name, "value": v, "lo": lo, "hi": hi})
+        b["violations"] = "|".join("FEASIBILITY_VIOLATION:" + x for x in bad)
+        e_start = r["e_stored_mwh"]
+    return reg
+
+
+def segment_bounds(case, b, soc: float, dt_h: float) -> dict[str, tuple[float, float]]:
+    """Single-segment bounds (v0.1 API, kept for callers): equipment limits only."""
+    from .balance import bess_charge_cap, bess_discharge_cap
     return {
         "p_bess": (-bess_charge_cap(case, b, soc, case.bess.soc_max, dt_h),
                    bess_discharge_cap(case, b, soc, case.bess.soc_min, dt_h)),
         "p_grid": (-b.grid_export_max, b.grid_import_max),
         "p_gen": (0.0, b.gen_units_avail * case.gen.p_unit_mw),
     }
-
-
-def check_row(row: dict, bounds: dict[str, tuple[float, float]]) -> list[str]:
-    bad = []
-    for k, (lo, hi) in bounds.items():
-        if not (lo - EPS <= row[k] <= hi + EPS):
-            bad.append(f"FEASIBILITY_VIOLATION:{k}")
-    return bad
-
-
-def soc_reachable_band(*_a, **_k):   # TODO (M4)
-    raise NotImplementedError

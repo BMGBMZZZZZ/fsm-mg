@@ -7,6 +7,7 @@ import sys
 
 from .config import load_case
 from .engine import run
+from .feasibility import check_run
 from .io import read_profiles, write_outputs
 from .templates import PRESETS, resolve_template
 
@@ -32,8 +33,10 @@ def main(argv=None) -> int:
     profiles = read_profiles(case.base_dir / case.profiles)
     tpl = resolve_template(a.template or case.template)
     res = run(case, profiles, tpl)
-    out = write_outputs(res, a.out)
+    reg = check_run(case, res.rows)
+    out = write_outputs(res, a.out, reg)
     s = res.summary()
     print(json.dumps({"out": str(out), "eens_mwh": s["eens_mwh"], "island_hours": s["island_hours"],
-                      "max_balance_error_mw": s["max_balance_error_mw"]}, ensure_ascii=False))
+                      "max_balance_error_mw": s["max_balance_error_mw"],
+                      "feasibility_violations": len(reg.violations)}, ensure_ascii=False))
     return 0

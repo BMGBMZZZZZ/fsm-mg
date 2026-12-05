@@ -1,6 +1,6 @@
 [project]
 name = "fsm-mg"
-version = "0.3.0"
+version = "0.4.0"
 description = "两层状态机驱动的 8760h 电力电量平衡（Step 1）：L1 平衡层 + L2 事件层"
 requires-python = ">=3.10"
 dependencies = []
