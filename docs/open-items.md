@@ -8,7 +8,7 @@
 ## 本次更新（v0.15 → v0.16）
 
 - ✅ **问题 19 关闭**：(a) 柴发给储能充电只用 `cycle_charging`，引擎不改；(b) 新增 `bess.gf_headroom_mw`（构网功率裕度：I、B 态储能双向保留这部分功率、不参与分配；默认 0，现有结果完全不变）；(c) 没有在役储能时柴发可单独接岛（保留现有 M01 判定），交付包孤网参考源改为“储能在役取 ESS，否则 DG”。验算见例 32（`tests/test_gf_headroom.py`）。
-- ✅ **M7b 完成**：`batch.json` 加 `package` 块（`export_top` 默认 3，另可给 `probability`、`rated_mw`、`curtail_split`）即按 §9.3 批量导出交付包、全部自检，并在 `batch_summary.json` 记录耗时与磁盘占用；`combos.csv` 加 `package_id`。事件组合用精确窗口拼接导出，与整年重算逐行一致。验算见例 33（`tests/test_m7b.py`）。全量实测见设计稿 §14。
+- ✅ **M7b 完成**：`batch.json` 加 `package` 块（`export_top` 默认 3，另可给 `probability`、`rated_mw`、`curtail_split`）即按 §9.3 批量导出交付包、全部自检，并在 `batch_summary.json` 记录耗时与磁盘占用；`combos.csv` 加 `package_id`。事件组合用精确窗口拼接导出，与整年重算逐行一致。验算见例 33（`tests/test_m7b.py`）。全量实测（设计稿 §14）：144 个包，墙钟 376 s（4 进程，含自检 15.6 s），磁盘 203.8 MiB，全部自检通过。
 - ✏️ 多窗口的恢复段改为逐段判定（每个窗口只在“本窗口结束 → 下一窗口开始”之间找回归点），压力窗口 + 事件窗口的组合包不再依赖整段尾部比对。
 - ✏️ 契约夹具 +5 条（构网裕度、batch 的 `package` 块），Ajv 交叉核对 46 条、0 处不一致。
 
