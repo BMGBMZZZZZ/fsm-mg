@@ -3,6 +3,9 @@
 Sign convention: BESS discharge +, charge -; grid import +, export -;
 gen, loads, curtailment, shedding are non-negative. MW, MWh, h.
 See docs/step1-design.md §5.
+
+L1 has no memory. Everything stateful (gen commitment, reserve overlays, black-start
+reserve) arrives through `Bounds` (written by L2) or through the template passed in.
 """
 from __future__ import annotations
 
@@ -11,9 +14,10 @@ from dataclasses import dataclass, field
 
 from .config import Case
 from .modes import Mode
-from .templates import Template, gate_for
+from .templates import CHARGE_FROM_GRID, Template, gate_for
 
 EPS = 1e-9
+INF = float("inf")
 
 
 @dataclass
@@ -24,9 +28,13 @@ class Bounds:
     grid_export_max: float = 0.0
     bess_p_max: float = 0.0
     bess_e_mwh: float = 0.0
-    gen_units_avail: int = 0
+    gen_units_avail: int = 0        # units L1 may dispatch in this segment
+    gen_units_total: int = 0        # units not failed (duty + standby replacing failed duty)
+    gen_on: bool = False            # L2 guard: station committed (I only) -> policy sets gen output
+    gen_policy: str | None = None   # overrides template / case policy when set
     re_factor: float = 1.0
     non_critical_on: bool = True
+    bs_restore_frac: float = 1.0    # B mode: fraction of load restored (M3)
 
 
 @dataclass
@@ -49,6 +57,8 @@ class Allocation:
     p_unserved_imp: float = 0.0
     p_overshed: float = 0.0
     soc_end: float = 0.0
+    tau_limit_h: float = INF        # time until the BESS hits the SOC limit of an engaged action
+    bess_energy_limited: bool = False   # a BESS action was bound by energy (not power) over dt
     flags: list[str] = field(default_factory=list)
 
     def balance_error(self, seg: Segment, re_factor: float = 1.0) -> float:
@@ -78,16 +88,29 @@ def next_soc(case: Case, b: Bounds, soc: float, p_bess: float, dt_h: float) -> f
     return soc + de / b.bess_e_mwh
 
 
-def _soc_floor(case: Case, t: Template, mode: Mode) -> float:
-    g = gate_for(t, "bess.discharge", mode.value)
-    v = g.get("soc_min", case.bess.soc_min)
+def _gate_soc(case: Case, t: Template, action: str, mode: Mode, key: str, default) -> float:
+    v = gate_for(t, action, mode.value).get(key, default)
     return case.param(v) if isinstance(v, str) else float(v)
+
+
+def soc_floor(case: Case, t: Template, mode: Mode) -> float:
+    """Discharge floor = template gate, raised to SOC_bs when black-start reserve is kept (G and I)."""
+    f = _gate_soc(case, t, "bess.discharge", mode, "soc_min", case.bess.soc_min)
+    if case.blackstart.enabled and mode in (Mode.G, Mode.I):
+        f = max(f, case.bess.soc_bs)
+    return f
 
 
 def _soc_ceil(case: Case, t: Template, mode: Mode) -> float:
-    g = gate_for(t, "bess.charge", mode.value)
-    v = g.get("soc_max", case.bess.soc_max)
-    return case.param(v) if isinstance(v, str) else float(v)
+    return _gate_soc(case, t, "bess.charge", mode, "soc_max", case.bess.soc_max)
+
+
+def _cfg_ceil(case: Case, t: Template, mode: Mode) -> float:
+    return min(_gate_soc(case, t, CHARGE_FROM_GRID, mode, "soc_max", "SOC_isl"), case.bess.soc_max)
+
+
+def gen_policy(case: Case, t: Template, b: Bounds) -> str:
+    return b.gen_policy or t.gen_policy_I or case.gen.policy_I
 
 
 def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: float) -> Allocation:
@@ -99,39 +122,68 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
         a.p_shed_non = seg.p_load_non
 
     if b.mode in (Mode.D, Mode.B):
-        # v0.1: no allocatable source. B linear restoration is TODO (M3).
+        # v0.2: no allocatable source. B linear restoration is M3.
         a.p_unserved_imp = seg.p_load_imp
         a.p_shed_non = seg.p_load_non
         a.p_curt = p_re
         a.flags.append("NO_SOURCE_" + b.mode.value)
         return a
 
+    g = case.gen
+    pu = g.p_unit_mw
+    mode = b.mode
     p_net = seg.p_load_imp + p_non - p_re
-    mode = b.mode.value
+    gen_ok = b.gen_units_avail > 0 and pu > 0 and not (mode == Mode.G and not g.allow_in_G)
+    floor = soc_floor(case, t, mode)
+    ceil_ch = _soc_ceil(case, t, mode)
     taken: list[tuple[str, float]] = []
+    ceilings: list[float] = []      # SOC ceilings of engaged charging actions
 
-    if p_net > EPS:
-        remaining = p_net
-        for act in t.actions(mode, "deficit"):
+    # ---- 1. committed units (L2 boundary, I only): policy fixes the gen set-point first;
+    #         the template chain then allocates the residual, BESS remaining the slack.
+    if mode == Mode.I and b.gen_on and gen_ok:
+        n = min(b.gen_units_avail, max(1, math.ceil(max(p_net, 0.0) / pu - EPS)))
+        lo, hi = n * g.p_min_pu * pu, n * pu
+        target = p_net
+        if gen_policy(case, t, b) == "cycle_charging":
+            ch = bess_charge_cap(case, b, soc, g.soc_set, dt)
+            target = p_net + ch
+            a.bess_energy_limited |= ch < b.bess_p_max - EPS and g.soc_set > soc + EPS
+        p_g = min(hi, max(lo, target))
+        if gen_policy(case, t, b) == "cycle_charging" and p_g > p_net + EPS:
+            ceilings.append(g.soc_set)
+        a.p_gen = p_g
+        taken.append(("gen", p_g))
+        a.flags.append("GEN_POLICY_" + gen_policy(case, t, b).upper())
+    residual = p_net - a.p_gen
+
+    if residual > EPS:
+        remaining = residual
+        for act in t.actions(mode.value, "deficit"):
             if remaining <= EPS:
                 break
             got = 0.0
             if act == "bess.discharge":
-                cap = bess_discharge_cap(case, b, soc, _soc_floor(case, t, b.mode), dt)
+                if a.p_bess < -EPS:
+                    continue
+                cap = bess_discharge_cap(case, b, soc, floor, dt)
                 got = min(remaining, cap)
                 a.p_bess += got
-            elif act == "grid.import" and b.mode == Mode.G:
-                got = min(remaining, b.grid_import_max)
+                a.bess_energy_limited |= cap < min(remaining, b.bess_p_max) - EPS
+            elif act == "grid.import" and mode == Mode.G:
+                got = min(remaining, b.grid_import_max - a.p_grid)
                 a.p_grid += got
             elif act == "gen":
-                if b.mode == Mode.G and not case.gen.allow_in_G:
+                if not gen_ok:
                     continue
-                cap = b.gen_units_avail * case.gen.p_unit_mw
-                got = min(remaining, cap)
+                got = min(remaining, b.gen_units_avail * pu - a.p_gen)
                 a.p_gen += got
             if got > EPS:
                 taken.append((act, got))
                 remaining -= got
+        if case.blackstart.enabled and remaining > EPS and floor <= case.bess.soc_bs + EPS \
+                and soc <= case.bess.soc_bs + 1e-6 and "bess.discharge" in t.actions(mode.value, "deficit"):
+            a.flags.append("BLACKSTART_RESERVE_HELD")
         # fixed fallback: shed whole non-critical block, then critical unserved
         if remaining > EPS and p_non > EPS:
             a.p_shed_non += p_non
@@ -144,31 +196,71 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
         if remaining > EPS:
             a.p_unserved_imp = remaining
             a.flags.append("CRITICAL_UNSERVED")
-    elif p_net < -EPS:
-        remaining = -p_net
-        for act in t.actions(mode, "surplus"):
+    elif residual < -EPS:
+        remaining = -residual
+        for act in t.actions(mode.value, "surplus"):
             if remaining <= EPS:
                 break
             got = 0.0
             if act == "bess.charge":
-                cap = bess_charge_cap(case, b, soc, _soc_ceil(case, t, b.mode), dt)
-                got = min(remaining, cap)
+                if a.p_bess > EPS:
+                    continue
+                cap = bess_charge_cap(case, b, soc, ceil_ch, dt) - max(-a.p_bess, 0.0)
+                got = max(min(remaining, cap), 0.0)
+                a.bess_energy_limited |= cap < min(remaining, b.bess_p_max + a.p_bess) - EPS
                 a.p_bess -= got
-            elif act == "grid.export" and b.mode == Mode.G and case.grid.allow_export:
+                if got > EPS:
+                    ceilings.append(ceil_ch)
+            elif act == "grid.export" and mode == Mode.G and case.grid.allow_export:
                 got = min(remaining, b.grid_export_max)
                 a.p_grid -= got
             remaining -= got
         if remaining > EPS:
-            a.p_curt = remaining
-            a.flags.append("CURTAIL")
+            cut = min(remaining, p_re)
+            a.p_curt = cut
+            remaining -= cut
+            if cut > EPS:
+                a.flags.append("CURTAIL")
+        if remaining > EPS:
+            # only committed units at minimum load can leave a surplus nobody absorbs
+            a.p_gen -= remaining
+            a.flags.append("GEN_MIN_LOAD_FORCED")
 
-    # gen unit commitment (discrete units, load-following)
-    if a.p_gen > EPS:
-        a.n_gen_on = min(b.gen_units_avail, math.ceil(a.p_gen / case.gen.p_unit_mw - 1e-9))
-        if a.p_gen < a.n_gen_on * case.gen.p_min_pu * case.gen.p_unit_mw - EPS:
+    # ---- post action: BESS recharge from grid towards SOC_isl (template opt-in, G only)
+    if mode == Mode.G and t.has_charge_from_grid(mode.value) and a.p_bess <= EPS \
+            and a.p_unserved_imp <= EPS and "SHED_NON_CRITICAL" not in a.flags:
+        ceil_cfg = _cfg_ceil(case, t, mode)
+        cap = bess_charge_cap(case, b, soc, ceil_cfg, dt) - max(-a.p_bess, 0.0)
+        got = max(0.0, min(cap, b.grid_import_max - a.p_grid))
+        a.bess_energy_limited |= cap < min(b.bess_p_max + a.p_bess, b.grid_import_max - a.p_grid) - EPS
+        if got > EPS:
+            a.p_bess -= got
+            a.p_grid += got
+            ceilings.append(ceil_cfg)
+            a.flags.append("BESS_CHARGE_FROM_GRID")
+
+    # gen unit commitment (discrete units)
+    if a.p_gen > EPS or (b.gen_on and mode == Mode.I and gen_ok):
+        n_min = 1 if (b.gen_on and mode == Mode.I and gen_ok) else 0
+        a.n_gen_on = min(b.gen_units_avail, max(n_min, math.ceil(a.p_gen / pu - EPS)))
+        if a.p_gen < a.n_gen_on * g.p_min_pu * pu - EPS:
             a.flags.append("GEN_BELOW_MIN")
     a.soc_end = next_soc(case, b, soc, a.p_bess, dt)
+    a.tau_limit_h = _tau_limit(case, b, soc, a.p_bess, floor, ceilings)
     return a
+
+
+def _tau_limit(case: Case, b: Bounds, soc: float, p_bess: float, floor: float, ceilings: list[float]) -> float:
+    """Time (h) at the allocated power until the BESS reaches the nearest SOC limit in force."""
+    e = b.bess_e_mwh
+    if e <= 0:
+        return INF
+    if p_bess > EPS:
+        return max(0.0, (soc - floor) * e * case.bess.eta_dis / p_bess)
+    if p_bess < -EPS:
+        taus = [(c - soc) * e / (case.bess.eta_ch * -p_bess) for c in ceilings if c > soc - EPS]
+        return max(0.0, min(taus)) if taus else INF
+    return INF
 
 
 def _back_off(a: Allocation, taken: list[tuple[str, float]], amount: float) -> None:

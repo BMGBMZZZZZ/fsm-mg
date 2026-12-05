@@ -1,20 +1,26 @@
 """Time-sequential main loop: event splitting, L2 mode transitions and guards, L1 allocation.
 
-v0.1 implements: unplanned islanding (M01/M03, M04/M06 with enter-service delay),
-M05 (I->D on critical unserved), device events, non-critical shed / restore guard,
-snapshots at event instants. TODO markers list what M2/M3 add.
+v0.2 (M2) implements: unplanned islanding (M01/M03, M04/M06 with enter-service delay),
+planned islanding (prep overlay, M02 with SOC_isl and deferral), M05, M11 (black-start
+reserve), gen commitment guards (start by SOC / by deficit, start-up delay, minimum run,
+stop by SOC), load_following / cycle_charging, non-critical shed / restore guard,
+energy-conserving BESS derating, and segment cutting at the actual instant of every
+event, guard deadline, SOC-limit hit and SOC-threshold crossing. Snapshots are taken at
+each such instant. Black start (M07-M10) is M3.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from .balance import Bounds, Segment, allocate_segment, bess_discharge_cap
+from .balance import Allocation, Bounds, Segment, allocate_segment, bess_discharge_cap
 from .config import Case
 from .events import Event, check_stacking, parse_events
 from .modes import Mode, ModeMachine
-from .templates import Template, resolve_template
+from .templates import Template, resolve_template, with_reserve
 
 EPS = 1e-9
+T_MIN = 1e-7          # h; shorter cuts are ignored (0.36 ms)
+PROBE_H = 1e-6        # h; probe length for power-limited (not energy-limited) allocation
 
 
 @dataclass
@@ -22,19 +28,25 @@ class RunResult:
     rows: list[dict] = field(default_factory=list)
     snapshots: list[dict] = field(default_factory=list)
     transitions: list[dict] = field(default_factory=list)
+    e_stored0_mwh: float = 0.0
+    eta_ch: float = 1.0
+    eta_dis: float = 1.0
 
     def summary(self) -> dict:
         def e(key):
             return sum(r[key] * r["dt_h"] for r in self.rows)
+        dis = sum(max(r["p_bess"], 0) * r["dt_h"] for r in self.rows)
+        ch = sum(max(-r["p_bess"], 0) * r["dt_h"] for r in self.rows)
+        e_end = self.rows[-1]["e_stored_mwh"] if self.rows else self.e_stored0_mwh
         return {
             "hours": sum(r["dt_h"] for r in self.rows),
+            "segments": len(self.rows),
             "energy_mwh": {
                 "pv": e("p_pv"), "wt": e("p_wt"),
                 "load_imp": e("p_load_imp"), "load_non": e("p_load_non"),
                 "grid_import": sum(max(r["p_grid"], 0) * r["dt_h"] for r in self.rows),
                 "grid_export": sum(max(-r["p_grid"], 0) * r["dt_h"] for r in self.rows),
-                "bess_discharge": sum(max(r["p_bess"], 0) * r["dt_h"] for r in self.rows),
-                "bess_charge": sum(max(-r["p_bess"], 0) * r["dt_h"] for r in self.rows),
+                "bess_discharge": dis, "bess_charge": ch,
                 "gen": e("p_gen"), "curtail": e("p_curt"),
                 "shed_non": e("p_shed_non"), "unserved_imp": e("p_unserved_imp"),
                 "overshed": e("p_overshed"),
@@ -42,112 +54,358 @@ class RunResult:
             "eens_mwh": e("p_unserved_imp"),
             "island_hours": sum(r["dt_h"] for r in self.rows if r["mode"] == "I"),
             "dead_hours": sum(r["dt_h"] for r in self.rows if r["mode"] == "D"),
+            "gen_run_hours": sum(r["dt_h"] for r in self.rows if r["n_gen_on"] > 0),
             "max_balance_error_mw": max((abs(r["balance_err"]) for r in self.rows), default=0.0),
+            # stored-energy ledger: E_end - E_0 - (eta_ch*charge - discharge/eta_dis), must be ~0
+            "bess_energy_residual_mwh": e_end - self.e_stored0_mwh - (self.eta_ch * ch - dis / self.eta_dis),
             "transitions": len(self.transitions),
         }
 
 
+@dataclass
+class _GenState:
+    state: str = "OFF"            # OFF | STARTING | ON
+    t_ready: float | None = None
+    t_on: float | None = None
+
+
 def run(case: Case, profiles: list[dict], template: Template | None = None) -> RunResult:
-    t = template or resolve_template(case.template)
+    tpl = template or resolve_template(case.template)
+    tpl_res = with_reserve(tpl)
     events = parse_events(case.events)
-    check_stacking(events)
+    check_stacking(events, case.max_device_events)
     dt = case.horizon.step_h
     n_steps = min(len(profiles), int(round(case.horizon.hours / dt)))
     horizon = n_steps * dt
+    bc, gc = case.bess, case.gen
 
-    # breakpoints: step grid + event instants (+ grid return after enter-service delay)
-    cuts = {i * dt for i in range(n_steps + 1)}
-    grid_back: dict[float, Event] = {}
+    static = {i * dt for i in range(n_steps + 1)}
     for ev in events:
-        cuts.update({ev.t_h, ev.t_end})
-        if ev.kind == "unplanned_islanding":
-            tb = ev.t_end + case.grid.t_enter_h
-            cuts.add(tb)
-            grid_back[round(tb, 9)] = ev
-    cuts = sorted(c for c in cuts if 0 <= c <= horizon + EPS)
-    event_instants = {round(x, 9) for ev in events for x in (ev.t_h, ev.t_end)} | set(grid_back)
+        static.update({ev.t_h, ev.t_end})
+        if ev.kind == "planned_islanding":
+            static.add(max(0.0, ev.t_h - ev.prep_h))
+    static = sorted(c for c in static if 0 <= c <= horizon + EPS)
+    event_instants = {round(x, 9) for ev in events for x in (ev.t_h, ev.t_end)}
 
     fsm = ModeMachine(Mode.G, disabled=set(case.disabled_rules))
-    soc = case.bess.soc0
+    soc = bc.soc0                     # SOC of the available (non-derated) part
+    pools: dict[int, float] = {}      # frozen energy (MWh) of derated parts, keyed by event index
+    f_prev = 0.0
     non_on, t_shed = True, None
-    res = RunResult()
+    gen = _GenState()
+    handled: set[int] = set()         # mode events already acted on
+    plan_state: dict[int, str] = {}   # planned event -> pending | islanded | cancelled | done
+    src: Event | None = None          # mode event that caused current I/D
+    t_dead: float | None = None
+    res = RunResult(e_stored0_mwh=bc.soc0 * bc.e_mwh, eta_ch=bc.eta_ch, eta_dis=bc.eta_dis)
+    dyn: set[float] = set()
+    t = 0.0
+    si = 0
 
-    for t0, t1 in zip(cuts, cuts[1:]):
-        seg_dt = t1 - t0
-        if seg_dt <= EPS:
-            continue
-        step = min(int((t0 + EPS) // dt), n_steps - 1)
+    while t < horizon - T_MIN:
+        codes: list[str] = []
+        n_hist = len(fsm.history)
+        key = round(t, 9)
+        step = min(int((t + EPS) // dt), n_steps - 1)
         prof = profiles[step]
-        active = [e for e in events if e.active(t0)]
-        islanded = any(e.kind == "unplanned_islanding" for e in active)
-        b = _bounds(case, fsm.mode, active, non_on)
+        active = [e for e in events if e.active(t)]
+        idx = {id(e): i for i, e in enumerate(events)}
+
+        # ---- BESS derating: energy-conserving repartition (frozen pools per event)
+        f_now = sum(e.fraction for e in active if e.kind == "bess_derate")
+        act_ids = {idx[id(e)]: e for e in active if e.kind == "bess_derate"}
+        if f_now != f_prev or set(act_ids) != set(pools):
+            e_av = soc * bc.e_mwh * (1 - f_prev)
+            f_tmp = f_prev
+            for i in [i for i in pools if i not in act_ids]:
+                e_av += pools.pop(i)
+                f_tmp -= events[i].fraction
+                codes.append("BESS_DERATE_END")
+            soc_tmp = e_av / (bc.e_mwh * (1 - f_tmp)) if f_tmp < 1 else soc
+            for i, ev in act_ids.items():
+                if i not in pools:
+                    pools[i] = soc_tmp * bc.e_mwh * ev.fraction
+                    e_av -= pools[i]
+                    codes.append("BESS_DERATE_START")
+            soc = e_av / (bc.e_mwh * (1 - f_now))
+            f_prev = f_now
+
+        b = _bounds(case, fsm.mode, active, non_on, gen, f_now)
+        n_avail = b.gen_units_total
 
         # ---- L2: mode transitions at segment start
-        key = round(t0, 9)
-        if islanded and fsm.mode == Mode.G:
-            can_pick_up = bess_discharge_cap(case, b, soc, case.bess.soc_min, seg_dt) > EPS or b.gen_units_avail > 0
-            fsm.fire("M01" if can_pick_up else "M03", t0, "unplanned_islanding")
-        if key in grid_back and fsm.mode in (Mode.I, Mode.D):
-            fsm.fire("M04" if fsm.mode == Mode.I else "M06", t0, "grid back + enter-service delay")
-        # TODO M2: planned islanding (M02), SOC_bs (M11), gen start-by-SOC & min-run, cycle_charging
-        # TODO M3: black start D->B->I (M07-M10)
+        if fsm.mode == Mode.G:
+            for ev in events:
+                i = idx[id(ev)]
+                if i in handled or ev.kind not in ("unplanned_islanding", "planned_islanding"):
+                    continue
+                if not (ev.t_h - EPS <= t < ev.t_end - EPS):
+                    continue
+                if ev.kind == "planned_islanding" and ev.grid_available_during:
+                    if soc >= bc.soc_isl - 1e-9 and fsm.can("M02"):
+                        fsm.fire("M02", t, "planned islanding, SOC >= SOC_isl")
+                        handled.add(i)
+                        plan_state[i] = "islanded"
+                        src = ev
+                    elif not fsm.can("M02"):
+                        handled.add(i)
+                        plan_state[i] = "cancelled"
+                        codes.append("PLAN_ISLAND_RULE_DISABLED")
+                    elif plan_state.get(i) != "pending":
+                        plan_state[i] = "pending"
+                        codes.append("PLAN_ISLAND_SOC_INSUFFICIENT")
+                    break
+                # unplanned, or planned with the grid going away at t_h (forced)
+                handled.add(i)
+                src = ev
+                if ev.kind == "planned_islanding" and soc >= bc.soc_isl - 1e-9 and fsm.can("M02"):
+                    fsm.fire("M02", t, "planned islanding (grid outage), SOC >= SOC_isl")
+                    break
+                if ev.kind == "planned_islanding":
+                    codes.append("PLAN_ISLAND_SOC_INSUFFICIENT_FORCED")
+                cap = bess_discharge_cap(case, b, soc, bc.soc_min, PROBE_H)
+                can_pick_up = cap > EPS or (n_avail > 0 and gc.t_start_h <= EPS)
+                rule = "M01" if can_pick_up else "M03"
+                if fsm.can(rule):
+                    fsm.fire(rule, t, ev.kind)
+                    if rule == "M03":
+                        t_dead = t
+                else:
+                    codes.append(f"{rule}_DISABLED")
+                break
+            # deferred planned islanding whose window has closed
+            for ev in events:
+                i = idx[id(ev)]
+                if plan_state.get(i) == "pending" and t >= ev.t_end - EPS:
+                    plan_state[i] = "cancelled"
+                    handled.add(i)
+                    codes.append("PLAN_ISLAND_CANCELLED")
+        if fsm.mode in (Mode.I, Mode.D) and src is not None:
+            t_ret = _return_time(case, src, fsm.mode, t_dead)
+            dyn.add(t_ret)
+            if t >= t_ret - EPS:
+                rule = "M04" if fsm.mode == Mode.I else "M06"
+                if fsm.can(rule):
+                    fsm.fire(rule, t, "grid available" + ("" if _is_planned_soft(src) and rule == "M04"
+                                                           else " + enter-service delay"))
+                    if src.kind == "planned_islanding":
+                        plan_state[idx[id(src)]] = "done"
+                    src, t_dead = None, None
+        if fsm.mode == Mode.I and case.blackstart.enabled and soc <= bc.soc_bs + 1e-9:
+            p_need = max(0.0, prof["load_imp_mw"] - (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor)
+            gen_ready = gen.state == "ON" or gc.t_start_h <= EPS
+            if gen_ready and n_avail > 0 and n_avail * gc.p_unit_mw >= p_need - EPS:
+                if gen.state != "ON":
+                    gen.state, gen.t_on = "ON", t
+                    codes.append("GEN_TAKEOVER_SOC_BS")
+            elif fsm.can("M11"):
+                fsm.fire("M11", t, "SOC at SOC_bs, no unit can take over")
+                t_dead = t
+            else:
+                codes.append("BLACKSTART_RESERVE_HELD")
+
+        codes += [h["rule"] for h in fsm.history[n_hist:]]
+
+        # ---- L2 guards: gen commitment (I only)
+        if fsm.mode != Mode.I:
+            if gen.state != "OFF":
+                codes.append("GEN_STOP_MODE")
+            gen = _GenState()
+        else:
+            if gen.state == "STARTING" and t >= gen.t_ready - EPS:
+                gen.state, gen.t_on = "ON", t
+                codes.append("GEN_READY")
+            if gen.state == "ON":
+                stop_thr = gc.soc_set if _policy(case, tpl) == "cycle_charging" else gc.stop_soc
+                if t - gen.t_on >= gc.min_run_h - EPS and soc >= stop_thr - 1e-9:
+                    gen = _GenState()
+                    codes.append("GEN_STOP_SOC")
+                else:
+                    dyn.add(gen.t_on + gc.min_run_h)
+            if gen.state == "OFF" and n_avail > 0 and soc <= gc.start_soc + 1e-9:
+                codes.append("GEN_START_SOC")
+                _start(gen, gc, t, dyn)
 
         # ---- guard: non-critical restore
         if not non_on:
             if fsm.mode == Mode.G:
                 non_on = True
-            elif fsm.mode == Mode.I and t_shed is not None and t0 - t_shed >= case.loads.t_off_min_h - EPS:
-                margin = (bess_discharge_cap(case, b, soc, case.bess.soc_min, seg_dt)
-                          + b.gen_units_avail * case.gen.p_unit_mw
-                          - (prof["load_imp_mw"] - (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor))
-                if soc >= case.loads.soc_restore - EPS and margin >= prof["load_non_mw"] - EPS:
-                    non_on = True
-        b = _bounds(case, fsm.mode, active, non_on)
+                codes.append("RESTORE_NON_CRITICAL")
+            elif fsm.mode == Mode.I and t_shed is not None:
+                if t - t_shed >= case.loads.t_off_min_h - EPS:
+                    b = _bounds(case, fsm.mode, active, non_on, gen, f_now)
+                    margin = (bess_discharge_cap(case, b, soc, bc.soc_min, PROBE_H)
+                              + b.gen_units_avail * gc.p_unit_mw
+                              - (prof["load_imp_mw"] - (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor))
+                    if soc >= case.loads.soc_restore - EPS and margin >= prof["load_non_mw"] - EPS:
+                        non_on = True
+                        codes.append("RESTORE_NON_CRITICAL")
+                else:
+                    dyn.add(t_shed + case.loads.t_off_min_h)
+        b = _bounds(case, fsm.mode, active, non_on, gen, f_now)
 
-        if key in event_instants:
-            res.snapshots.append({"t_h": t0, "mode": fsm.mode.value, "soc": soc,
-                                  "active_events": [e.kind for e in active],
-                                  "gen_units_avail": b.gen_units_avail, "bess_p_max": b.bess_p_max,
-                                  "non_critical_on": non_on})
+        # template in force: reserve overlay inside a planned-islanding prep window / deferral
+        reserve = fsm.mode == Mode.G and any(
+            ev.kind == "planned_islanding" and idx[id(ev)] not in handled
+            and ev.t_h - ev.prep_h - EPS <= t < ev.t_end - EPS for ev in events)
+        tpl_now = tpl_res if reserve else tpl
 
-        # ---- L1: allocate
-        seg = Segment(prof["pv_mw"], prof["wt_mw"], prof["load_imp_mw"], prof["load_non_mw"], seg_dt)
-        a = allocate_segment(case, t, b, seg, soc)
+        # ---- segment end: next static cut or dynamic deadline
+        while si < len(static) and static[si] <= t + T_MIN:
+            si += 1
+        t1 = min([static[si]] if si < len(static) else [horizon])
+        later = [x for x in dyn if x > t + T_MIN]
+        if later:
+            t1 = min(t1, min(later))
+        dyn = {x for x in dyn if x > t + T_MIN}
+
+        # ---- L1: allocate, then cut at SOC-limit hits and guard-threshold crossings
+        def alloc(dt_seg: float) -> Allocation:
+            seg = Segment(prof["pv_mw"], prof["wt_mw"], prof["load_imp_mw"], prof["load_non_mw"], dt_seg)
+            return allocate_segment(case, tpl_now, b, seg, soc)
+
+        a = alloc(t1 - t)
+        if a.bess_energy_limited or a.tau_limit_h <= (t1 - t) + EPS:
+            # energy-limited over the whole segment: run at the power-limited set-point until the limit
+            tau = alloc(PROBE_H).tau_limit_h
+            if T_MIN < tau < (t1 - t) - T_MIN:
+                t1 = t + tau
+                a = alloc(t1 - t)
+                codes.append("SOC_LIMIT_CUT")
+        if fsm.mode == Mode.I and gen.state == "OFF" and a.p_gen > EPS:
+            gen.state, gen.t_on = "ON", t           # on-demand emergency start (t_start = 0)
+            codes.append("GEN_START_DEFICIT")
+        tx = _threshold_crossing(case, tpl, fsm.mode, gen, non_on, t_shed, events, plan_state, idx,
+                                 n_avail, soc, a.soc_end, t, t1)
+        if tx is not None:
+            t1 = tx
+            a = alloc(t1 - t)
+            codes.append("SOC_THRESHOLD_CUT")
+
+        # ---- L2 post-guards
+        post: list[str] = []
+        if fsm.mode == Mode.I and gen.state == "OFF" and n_avail > 0 and gc.t_start_h > EPS \
+                and ("SHED_NON_CRITICAL" in a.flags or "CRITICAL_UNSERVED" in a.flags):
+            post.append("GEN_START_DEFICIT")
+            _start(gen, gc, t, dyn)
+            if gen.t_ready < t1 - T_MIN:
+                t1 = gen.t_ready
+                a = alloc(t1 - t)
         if "SHED_NON_CRITICAL" in a.flags and non_on:
-            non_on, t_shed = False, t0
+            non_on, t_shed = False, t
+        mode_seg = b.mode
         if "CRITICAL_UNSERVED" in a.flags and fsm.mode == Mode.I and fsm.can("M05"):
             fsm.fire("M05", t1, "critical unserved after shedding")
-        row = {"t_h": t0, "dt_h": seg_dt, "mode": b.mode.value,
+            t_dead = t1
+            post.append("M05@segment_end")
+
+        all_codes = codes + post
+        if key in event_instants or all_codes:
+            res.snapshots.append({"t_h": t, "mode": mode_seg.value, "soc": soc,
+                                  "soc_total": _e_stored(case, soc, f_now, pools) / bc.e_mwh,
+                                  "active_events": [e.kind for e in active], "codes": all_codes,
+                                  "gen_state": gen.state, "gen_units_avail": n_avail,
+                                  "bess_p_max": b.bess_p_max, "non_critical_on": non_on,
+                                  "template": tpl_now.id})
+        seg = Segment(prof["pv_mw"], prof["wt_mw"], prof["load_imp_mw"], prof["load_non_mw"], t1 - t)
+        row = {"t_h": t, "dt_h": t1 - t, "mode": mode_seg.value,
                "p_pv": seg.p_pv * b.re_factor, "p_wt": seg.p_wt * b.re_factor,
                "p_load_imp": seg.p_load_imp, "p_load_non": seg.p_load_non}
-        row.update({k: v for k, v in asdict(a).items() if k != "flags"})
+        row.update({k: v for k, v in asdict(a).items() if k not in ("flags", "tau_limit_h")})
+        soc = a.soc_end
+        row["soc_total_end"] = _e_stored(case, soc, f_now, pools) / bc.e_mwh
+        row["e_stored_mwh"] = _e_stored(case, soc, f_now, pools)
+        row["gen_state"] = gen.state
         row["flags"] = "|".join(a.flags)
+        row["l2_codes"] = "|".join(all_codes)
         row["balance_err"] = a.balance_error(seg, b.re_factor)
         res.rows.append(row)
-        soc = a.soc_end
+        t = t1
 
     res.transitions = fsm.history
     return res
 
 
-def _bounds(case: Case, mode: Mode, active: list[Event], non_on: bool) -> Bounds:
+def _e_stored(case: Case, soc: float, f: float, pools: dict[int, float]) -> float:
+    return soc * case.bess.e_mwh * (1 - f) + sum(pools.values())
+
+
+def _policy(case: Case, tpl: Template) -> str:
+    return tpl.gen_policy_I or case.gen.policy_I
+
+
+def _start(gen: _GenState, gc, t: float, dyn: set[float]) -> None:
+    if gc.t_start_h <= EPS:
+        gen.state, gen.t_on = "ON", t
+    else:
+        gen.state, gen.t_ready = "STARTING", t + gc.t_start_h
+        dyn.add(gen.t_ready)
+
+
+def _is_planned_soft(ev: Event) -> bool:
+    return ev.kind == "planned_islanding" and ev.grid_available_during
+
+
+def _return_time(case: Case, ev: Event, mode: Mode, t_dead: float | None) -> float:
+    """Earliest re-connection instant (§4 M04/M06)."""
+    te = case.grid.t_enter_h
+    if _is_planned_soft(ev):
+        # grid healthy all along: planned re-close at t_end; after a collapse, enter service after T_enter
+        if mode == Mode.I:
+            return ev.t_end
+        return min(ev.t_end, (t_dead if t_dead is not None else ev.t_h)) + te
+    t_back = ev.t_end
+    if mode == Mode.D and t_dead is not None:
+        t_back = max(t_back, t_dead)
+    return t_back + te
+
+
+def _threshold_crossing(case, tpl, mode, gen, non_on, t_shed, events, plan_state, idx,
+                        n_avail, soc0, soc1, t0, t1) -> float | None:
+    """Earliest instant in (t0, t1) where SOC crosses an armed guard threshold (linear SOC)."""
+    gc = case.gen
+    th: list[tuple[float, int]] = []          # (threshold, -1 down / +1 up)
+    if mode == Mode.I:
+        if gen.state == "OFF" and n_avail > 0:
+            th.append((gc.start_soc, -1))
+        if gen.state == "ON" and t0 - gen.t_on >= gc.min_run_h - EPS:
+            th.append((gc.soc_set if _policy(case, tpl) == "cycle_charging" else gc.stop_soc, +1))
+        if not non_on and t_shed is not None and t0 - t_shed >= case.loads.t_off_min_h - EPS:
+            th.append((case.loads.soc_restore, +1))
+    if mode == Mode.G and any(plan_state.get(idx[id(e)]) == "pending" for e in events):
+        th.append((case.bess.soc_isl, +1))
+    best = None
+    for v, d in th:
+        if (d < 0 and soc0 > v + 1e-12 and soc1 <= v) or (d > 0 and soc0 < v - 1e-12 and soc1 >= v):
+            tx = t0 + (v - soc0) / (soc1 - soc0) * (t1 - t0)
+            if t0 + T_MIN < tx < t1 - T_MIN and (best is None or tx < best):
+                best = tx
+    return best
+
+
+def _bounds(case: Case, mode: Mode, active: list[Event], non_on: bool, gen: _GenState, f: float) -> Bounds:
     imp, exp = case.grid.p_import_max_mw, case.grid.p_export_max_mw
-    p_max, e = case.bess.p_mw, case.bess.e_mwh
     failed, k = 0, 1.0
     for ev in active:
         if ev.kind == "grid_derate":
             imp = ev.import_max_mw if ev.import_max_mw is not None else imp
             exp = ev.export_max_mw if ev.export_max_mw is not None else exp
-        elif ev.kind == "bess_derate":
-            p_max *= (1 - ev.fraction)
-            e *= (1 - ev.fraction)     # v0.1: SOC kept as fraction of the derated E (TODO: energy-conserving)
         elif ev.kind == "gen_unit_failure":
             failed += ev.units
         elif ev.kind == "re_drop":
             k *= ev.k
     g = case.gen
     units = max(0, g.n_duty - failed) + min(failed, g.n_standby)   # standby only replaces failed duty units
-    return Bounds(mode=mode, grid_import_max=imp if mode == Mode.G else 0.0,
-                  grid_export_max=exp if mode == Mode.G else 0.0,
-                  bess_p_max=p_max, bess_e_mwh=e, gen_units_avail=units,
-                  re_factor=k, non_critical_on=non_on)
+    instant = g.t_start_h <= EPS
+    if mode == Mode.I:
+        usable = units if (gen.state == "ON" or instant) else 0
+    elif mode == Mode.G:
+        usable = units if instant else 0
+    else:
+        usable = 0
+    b = Bounds(mode=mode, grid_import_max=imp if mode == Mode.G else 0.0,
+               grid_export_max=exp if mode == Mode.G else 0.0,
+               bess_p_max=case.bess.p_mw * (1 - f), bess_e_mwh=case.bess.e_mwh * (1 - f),
+               gen_units_avail=usable, gen_on=(mode == Mode.I and gen.state == "ON"),
+               re_factor=k, non_critical_on=non_on, gen_units_total=units)
+    return b

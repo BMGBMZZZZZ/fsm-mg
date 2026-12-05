@@ -21,3 +21,4 @@ jobs:
       - run: python -m pip install pytest
       - run: python -m pytest -q
       - run: python -m fsm_mg run examples/day2/case.json --out out/day2
+      - run: python -m fsm_mg run examples/m2_planned/case.json --out out/m2_planned

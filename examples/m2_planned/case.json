@@ -1,0 +1,73 @@
+{
+ "_note": "合成数据（synthetic），只用于打通流程，不能用于工程结论。48 h，Δt = 15 min。第 8–12 h 储能 40% 降额（并网）；第 20 h 计划离网 6 h（提前 6 h 进入预充窗口，回充至 SOC_isl），期间第 22 h 起 1 台常用柴发故障 2 h（有 1 台备用补位）；第 36 h 起非计划离网 3 h。",
+ "horizon": {
+  "step_h": 0.25,
+  "hours": 48
+ },
+ "profiles": "profiles.csv",
+ "bess": {
+  "p_mw": 1.5,
+  "e_mwh": 6.0,
+  "soc0": 0.35,
+  "soc_min": 0.1,
+  "soc_max": 0.95,
+  "soc_isl": 0.6,
+  "soc_bs": 0.15,
+  "eta_ch": 0.95,
+  "eta_dis": 0.95
+ },
+ "grid": {
+  "p_import_max_mw": 4.0,
+  "p_export_max_mw": 1.0,
+  "allow_export": true
+ },
+ "gen": {
+  "p_unit_mw": 0.8,
+  "n_duty": 2,
+  "n_standby": 1,
+  "p_min_pu": 0.3,
+  "allow_in_G": false,
+  "policy_I": "cycle_charging",
+  "start_soc": 0.3,
+  "stop_soc": 0.5,
+  "soc_set": 0.7,
+  "min_run_h": 1.0,
+  "t_start_h": 0.0
+ },
+ "loads": {
+  "soc_restore": 0.6,
+  "soc_shed": 0.2,
+  "t_off_min_h": 1.0
+ },
+ "blackstart": {
+  "enabled": true,
+  "duration_h": 1.0,
+  "soc_min": 0.2
+ },
+ "template": "storage_first__cycle_charging",
+ "events": [
+  {
+   "kind": "bess_derate",
+   "t_h": 8.0,
+   "dur_h": 4.0,
+   "fraction": 0.4
+  },
+  {
+   "kind": "planned_islanding",
+   "t_h": 20.0,
+   "dur_h": 6.0,
+   "prep_h": 6.0
+  },
+  {
+   "kind": "gen_unit_failure",
+   "t_h": 22.0,
+   "dur_h": 2.0,
+   "units": 1
+  },
+  {
+   "kind": "unplanned_islanding",
+   "t_h": 36.0,
+   "dur_h": 3.0
+  }
+ ]
+}

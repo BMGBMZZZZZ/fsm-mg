@@ -50,10 +50,12 @@ class Gen:
     n_standby: int = 0
     p_min_pu: float = 0.3
     allow_in_G: bool = True
-    policy_I: str = "load_following"     # load_following | cycle_charging (TODO)
-    soc_set: float = 0.8                 # cycle_charging target
-    start_soc: float = 0.3               # guard (TODO M2)
-    min_run_h: float = 1.0               # guard (TODO M2)
+    policy_I: str = "load_following"     # load_following | cycle_charging
+    soc_set: float = 0.8                 # cycle_charging: charge target and stop threshold
+    start_soc: float = 0.3               # L2 guard (I): start when SOC <= start_soc
+    stop_soc: float = 0.5                # L2 guard (I, load_following): stop when SOC >= stop_soc after min run
+    min_run_h: float = 1.0               # L2 guard: station minimum run time
+    t_start_h: float = 0.0               # start-up delay; 0 = available at once (on-demand emergency start allowed)
 
 
 @dataclass
@@ -83,6 +85,7 @@ class Case:
     events: list[dict] = field(default_factory=list)
     profiles: str | None = None
     disabled_rules: list[str] = field(default_factory=list)
+    max_device_events: int = 1           # stacking: islanding x at most this many concurrent device events
     base_dir: Path = Path(".")
 
     def param(self, name: str) -> float:
@@ -127,6 +130,7 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".") -> Case:
         events=list(raw.get("events", [])),
         profiles=raw.get("profiles"),
         disabled_rules=list(raw.get("disabled_rules", [])),
+        max_device_events=int(raw.get("max_device_events", 1)),
         base_dir=Path(base_dir),
     )
     validate_case(case)
@@ -152,6 +156,21 @@ def validate_case(case: Case) -> None:
         errs.append("gen: unit counts must be >= 0")
     if case.gen.policy_I not in ("load_following", "cycle_charging"):
         errs.append("gen.policy_I must be load_following or cycle_charging")
+    g = case.gen
+    if not (0 <= g.p_min_pu <= 1):
+        errs.append("gen.p_min_pu must be in [0, 1]")
+    if g.min_run_h < 0 or g.t_start_h < 0:
+        errs.append("gen: min_run_h and t_start_h must be >= 0")
+    if g.n_duty + g.n_standby > 0:
+        if not (b.soc_min <= g.start_soc < g.stop_soc <= b.soc_max):
+            errs.append("gen: need soc_min <= start_soc < stop_soc <= soc_max")
+        if not (g.start_soc < g.soc_set <= b.soc_max):
+            errs.append("gen: need start_soc < soc_set <= soc_max")
+    if case.blackstart.enabled:
+        if not (b.soc_min <= b.soc_bs < b.soc_isl):
+            errs.append("blackstart enabled: need soc_min <= soc_bs < soc_isl")
+    if case.max_device_events < 0:
+        errs.append("max_device_events must be >= 0")
     if l.soc_restore - l.soc_shed < l.dsoc_min:
         errs.append("loads: soc_restore - soc_shed must be >= dsoc_min (hysteresis)")
     if errs:
