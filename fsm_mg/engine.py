@@ -294,6 +294,11 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                 fsm.fire("M11", t, "SOC at SOC_bs, no unit can take over")
                 t_dead = t
                 bs.controlled = True
+                # v0.17 (item 16): like M05, evaluate the same instant again in D so that M07 / M06 can
+                # follow at once instead of waiting for the next segment start (step-size independent)
+                carry = [c for c in codes if c not in ("SOC_LIMIT_CUT", "SOC_THRESHOLD_CUT")] + \
+                    [h["rule"] for h in fsm.history[n_hist:]]
+                continue
             else:
                 codes.append("BLACKSTART_RESERVE_HELD")
 
