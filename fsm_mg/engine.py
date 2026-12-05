@@ -540,7 +540,7 @@ def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: 
     K16_LOOKAHEAD_ENERGY_SHORT the BESS would reach SOC_min before T_bs ends
     K16_LOOKAHEAD_END_SOC_LOW  B is supplied but ends with SOC <= blackstart.soc_min (the reserve
                                after a successful black start, v0.9): M11 would trip again at M08
-    K16_LOOKAHEAD_HOLD_SHORT   (hold_h > 0) after M08 the island cannot hold P_imp in full for hold_h
+    K16_LOOKAHEAD_HOLD_SHORT   (hold, default T_bs) after M08 the island cannot hold P_imp in full for hold_h
                                with the BESS above blackstart.soc_min, RE and the gen units that start at once."""
     bsc, dt = case.blackstart, case.horizon.step_h
     n = bsc.stages
@@ -564,7 +564,7 @@ def bs_lookahead(case: Case, profiles: list[dict], n_steps: int, t: float, soc: 
     rsv = case.bs_soc_min
     if soc <= rsv + 1e-9:
         return "K16_LOOKAHEAD_END_SOC_LOW", soc
-    hold_end = min(t_end + bsc.hold_h, n_steps * dt)
+    hold_end = min(t_end + case.bs_hold_h, n_steps * dt)
     g = case.gen
     gen_cap = b.gen_units_total * g.p_unit_mw if g.t_start_h <= EPS else 0.0
     pts = [t_end] + sorted({i * dt for i in range(int((t_end + EPS) // dt) + 1, n_steps + 1)

@@ -418,11 +418,14 @@
      "description": "lookahead：预演 T_bs 内整个黑启动，任何一级功率或电量不足、或结束时 SOC 不高于 blackstart.soc_min 则等待；simple：当前步 P_RE ≥ P_imp（v0.3–v0.6）；off：不加条件"
     },
     "hold_h": {
-     "type": "number",
-     "title": "前瞻：M08 后孤网须再全额维持的时长（储能不低于 blackstart.soc_min）",
-     "x-unit": "h",
+     "type": [
+      "number",
+      "null"
+     ],
      "minimum": 0,
-     "default": 0.0
+     "x-unit": "h",
+     "default": null,
+     "title": "前瞻：M08 后孤网须再全额维持的时长（储能不低于 blackstart.soc_min）；null = 黑启动时长 duration_h"
     }
    },
    "patternProperties": {

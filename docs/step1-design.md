@@ -1,6 +1,6 @@
 # Step 1 双层状态机 · 8760h 电力电量平衡 — 设计中间稿
 
-> 版本 v0.9（2026-12-05）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.8 相同。
+> 版本 v0.10（2026-12-05）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.9 相同。
 > 思路来源：白板《Step 1 双层状态机 · 8760h 电力电量平衡 思路框架》（定稿）。
 > 示例数据全部为合成数据，只用于打通流程，不能用于工程结论。
 
@@ -16,7 +16,8 @@
 | v0.6 | M6 | 前端契约：`case` / `template` / `batch` 三份 JSON Schema（2020-12 子集）、无依赖校验器、两层校验（Schema 单字段 + Python 跨字段）、`template.json` 文件引用、`schema validate / dump` 命令；例 22–25 |
 | v0.7 | — | 按第 16 节确认结果修订：M11 之后的黑启动准入改为**前瞻判断**（`k16_mode = lookahead`，默认）；修正 M08 后 SOC ≤ SOC_bs 时 I 态空转一个步长的缺陷（M11 可在 M08 同刻提交）；第 16 节问题 1 已确认；例 26 |
 | v0.8 | — | 前端契约保持严格，并加防护：契约版本 `schema_version`、停用键迁移提示与 `schema migrate`、拒绝 NaN / Infinity、oneOf 按所指分支报错、错误带字段中文名、读文件兼容 BOM、整数 2.0 按整数存、与 Ajv 的一致性夹具（CI 交叉校验）；第 16 节问题 8 已确认；例 27 |
-| 🆕 v0.9 | — | 按第 16 节问题 5 的确认结果修订：同一次停电中黑启动成功（M08）后，孤网放电下限与 M11 门槛降为 `blackstart.soc_min`，前瞻条件 ③ 相应改为末 SOC > `blackstart.soc_min`；柴发容量不足以单独接管时**继续运行、记缺供**（不再 M11），孤网中有柴发在线时重要负荷缺供不触发 M05；可行域 B 的孤网义务相应放宽；例 26 重算、例 28 |
+| v0.9 | — | 按第 16 节问题 5 的确认结果修订：同一次停电中黑启动成功（M08）后，孤网放电下限与 M11 门槛降为 `blackstart.soc_min`，前瞻条件 ③ 相应改为末 SOC > `blackstart.soc_min`；柴发容量不足以单独接管时**继续运行、记缺供**（不再 M11），孤网中有柴发在线时重要负荷缺供不触发 M05；可行域 B 的孤网义务相应放宽；例 26 重算、例 28 |
+| 🆕 v0.10 | — | 按第 16 节问题 9 的确认结果：前瞻准入的 `hold_h` 默认与黑启动时长 T_bs 绑定（`null` = `duration_h`，默认 1 h），显式填写时以填写值为准；例 26 调整、新增 26e |
 
 ## 0 结论
 
@@ -92,27 +93,27 @@ flowchart LR
 | M02 | G → I | 计划离网事件到时，且 SOC ≥ SOC_isl。SOC 不足时**顺延**：保持 G、继续回充，SOC 到达 SOC_isl 的实际时刻再执行 M02；窗口结束仍未到达则取消（`PLAN_ISLAND_CANCELLED`） | 调度许可、PCC 预调到 5% 以内 |
 | M03 | G → D | 非计划离网，且无可接管电源 | — |
 | M04 | I → G | 非计划离网：电网恢复后再满足 T_enter；计划离网（电网全程可用）：到计划结束时刻直接合环，不计 T_enter | 同期合闸反馈、调度许可 |
-| M05 | I → D | 切完非重要负荷后，重要负荷仍有缺供（在该段末尾执行）；✏️ 有柴发在线时不触发，缺额记为重要负荷缺供（`GEN_PARTIAL_SUPPLY`），孤网由柴发维持 | 参考源丧失的证据链 |
+| M05 | I → D | 切完非重要负荷后，重要负荷仍有缺供（在该段末尾执行）；有柴发在线时不触发，缺额记为重要负荷缺供（`GEN_PARTIAL_SUPPLY`），孤网由柴发维持 | 参考源丧失的证据链 |
 | M06 | D → G | 电网恢复时刻与失电时刻取较晚者，再满足 T_enter。优先于 M07 | 检无压许可 |
 | M07 | D → B | 黑启动启用；电网仍未恢复（t < 事件结束时刻；电网已恢复、正在等 T_enter 时让位于 M06）；SOC > `blackstart.soc_min`（默认取 SOC_min）；本次停电尝试次数 < `max_attempts`；距上次 M09 ≥ `retry_interval_h`；若失电由 M11 受控停机造成，还须通过 黑启动准入检查，见下方“M11 之后的黑启动准入” | K11、完整 K16（必保负荷 + 最小充电功率）、步序准备 |
 | M08 | B → I | 黑启动固定时长 T_bs 结束。之后非重要负荷按 5.5 的恢复守卫投入，柴发按 5.4 守卫启动 | 逐步校核 |
 | M09 | B → D | 储能（含已并入的新能源）供不上当级已恢复负荷，功率或能量任一不足；**同刻提交**，该段按 D 计 | 超时、校核失败 |
 | M10 | B → G | 黑启动期间到达再并网时刻（电网恢复 + T_enter）；可关闭，关闭时先走完 B（M08），再在同一时刻 M04 | 中止许可 |
-| M11 | I → D | 黑启动已启用，SOC 降到预留门槛（✏️ 平时为 SOC_bs；本次停电已黑启动成功后为 `blackstart.soc_min`），包括 B 结束时已低于门槛的情形（与 M08 同刻提交），且✏️ **没有柴发能立即运行**（可用台数为 0，或未投运且启动延时 > 0）。柴发能带全部重要负荷净需求时完全接管（`GEN_TAKEOVER_SOC_BS`）；✏️ 带不全时也继续运行、部分接管（`GEN_PARTIAL_TAKEOVER`），缺额记重要负荷缺供；两种情况储能都保持在门槛 | 储备放宽判据、接管裕度 reserveRatio |
+| M11 | I → D | 黑启动已启用，SOC 降到预留门槛（平时为 SOC_bs；本次停电已黑启动成功后为 `blackstart.soc_min`），包括 B 结束时已低于门槛的情形（与 M08 同刻提交），且**没有柴发能立即运行**（可用台数为 0，或未投运且启动延时 > 0）。柴发能带全部重要负荷净需求时完全接管（`GEN_TAKEOVER_SOC_BS`）；带不全时也继续运行、部分接管（`GEN_PARTIAL_TAKEOVER`），缺额记重要负荷缺供；两种情况储能都保持在门槛 | 储备放宽判据、接管裕度 reserveRatio |
 
 **同一时刻的判定顺序**：B 态出口 M10 > M09 > M08（与 legacy 一致；M09 在分配后同刻提交）；随后判返回电网 M04 / M06（可紧接 M08，例 12b）；D 态内 M06 优先于 M07；I 态内依次判 M05（上一段末尾提交）、M04、M11。除“M08 → M04”“M08 → M11”“M05 → M07”这类前一条已在本时刻完成的接续外，每个时刻至多提交一条主模式转换。
 
-黑启动等待原因以 `BLACKSTART_WAITING:<原因>` 记录（只在原因变化时记）：`GRID_RESTORE_PRIORITY`、`RETRY_INTERVAL_PENDING`、`RETRY_LIMIT_REACHED`、`BLACKSTART_RESERVE_INSUFFICIENT`、`K16_WINDOW_PENDING`（simple 口径），命名沿用 legacy；前瞻口径另有 `K16_LOOKAHEAD_POWER_SHORT`、`K16_LOOKAHEAD_ENERGY_SHORT`、✏️ `K16_LOOKAHEAD_END_SOC_LOW`、`K16_LOOKAHEAD_HOLD_SHORT`，通过时记 `K16_LOOKAHEAD_PASS:soc_end=<预演末 SOC>`。
+黑启动等待原因以 `BLACKSTART_WAITING:<原因>` 记录（只在原因变化时记）：`GRID_RESTORE_PRIORITY`、`RETRY_INTERVAL_PENDING`、`RETRY_LIMIT_REACHED`、`BLACKSTART_RESERVE_INSUFFICIENT`、`K16_WINDOW_PENDING`（simple 口径），命名沿用 legacy；前瞻口径另有 `K16_LOOKAHEAD_POWER_SHORT`、`K16_LOOKAHEAD_ENERGY_SHORT`、`K16_LOOKAHEAD_END_SOC_LOW`、`K16_LOOKAHEAD_HOLD_SHORT`，通过时记 `K16_LOOKAHEAD_PASS:soc_end=<预演末 SOC>`。
 
 **M11 之后的黑启动准入**（`blackstart.k16_mode`）：
 
 | 取值 | 条件 | 说明 |
 |---|---|---|
-| `lookahead`（默认） | 在 D 态每个段起点，从当前 SOC 出发，把 [t, t + T_bs) 的整个黑启动按 5.7 的分配逐段**预演**（同一个分配函数：分级 λ_k、新能源经 T_enter 后并入、盈余充电）。须同时满足：① 每一级储能功率够；② 能量够，不触及 SOC_min；③ ✏️ 预演结束时 SOC > `blackstart.soc_min`（M08 后的 M11 门槛）；④ 若 `hold_h` > 0，M08 后再维持 `hold_h`：重要负荷由新能源、可立即启动的柴发和储能**全额**承担，储能不低于 ✏️ `blackstart.soc_min` | 预演用曲线本身作完美预测，设备边界取 t 时刻的值 |
+| `lookahead`（默认） | 在 D 态每个段起点，从当前 SOC 出发，把 [t, t + T_bs) 的整个黑启动按 5.7 的分配逐段**预演**（同一个分配函数：分级 λ_k、新能源经 T_enter 后并入、盈余充电）。须同时满足：① 每一级储能功率够；② 能量够，不触及 SOC_min；③ 预演结束时 SOC > `blackstart.soc_min`（M08 后的 M11 门槛）；④ ✏️ M08 后再维持 T_hold：T_hold = `hold_h`，未填（`null`，默认）时取黑启动时长 T_bs（`duration_h`，默认 1 h）；重要负荷由新能源、可立即启动的柴发和储能**全额**承担，储能不低于 `blackstart.soc_min` | 预演用曲线本身作完美预测，设备边界取 t 时刻的值 |
 | `simple` | 当前步 P_RE ≥ P_imp | v0.3–v0.6 的口径 |
 | `off` | 不加条件 | 只用于对比 |
 
-✏️ **黑启动成功后的预留门槛**（v0.9 确认）：同一次停电中 M08 之后，孤网放电下限和 M11 门槛从 SOC_bs 降为 `blackstart.soc_min`（默认 = SOC_min），直到电网恢复（M04 / M06 / M10）为止。预留在黑启动中已经用过，不再为第二次尝试保留；M11 再次触发后，因 SOC ≤ `blackstart.soc_min`，M07 记 `BLACKSTART_RESERVE_INSUFFICIENT`，不再尝试。条件 ③ 因此只要求 B 结束时 SOC 高于 `blackstart.soc_min`，否则 M08 后会在同一时刻再次 M11（`blackstart.soc_min` > SOC_min 时才可能出现，例 26d）。
+**黑启动成功后的预留门槛**（v0.9 确认）：同一次停电中 M08 之后，孤网放电下限和 M11 门槛从 SOC_bs 降为 `blackstart.soc_min`（默认 = SOC_min），直到电网恢复（M04 / M06 / M10）为止。预留在黑启动中已经用过，不再为第二次尝试保留；M11 再次触发后，因 SOC ≤ `blackstart.soc_min`，M07 记 `BLACKSTART_RESERVE_INSUFFICIENT`，不再尝试。条件 ③ 因此只要求 B 结束时 SOC 高于 `blackstart.soc_min`，否则 M08 后会在同一时刻再次 M11（`blackstart.soc_min` > SOC_min 时才可能出现，例 26d）。
 
 m3 示例实测（同一算例只改准入口径和版本；该算例无柴发）：
 
@@ -121,20 +122,20 @@ m3 示例实测（同一算例只改准入口径和版本；该算例无柴发�
 | simple | M11 20.04 → M07 33 → M08 34 → M04 38.08 | 20.68 |
 | 只要求撑过 T_bs（①②，不含 ③） | M11 20.04 → M07 21 → M08/M11 22 → M07 23 → M08/M11 24 → 预留耗尽 → M06 38.08 | 25.97 |
 | v0.7–v0.8 lookahead（③ 用 SOC_bs） | M11 20.04 → M07 32 → M08 33 → M04 38.08 | 19.18 |
-| 🆕 v0.9 lookahead，`hold_h` = 0（默认） | M11 20.04 → M07 21 → M08 22 → 22.29 放到 SOC_min 再次 M11 → 预留已用完 → M06 38.08 | **26.28** |
-| 🆕 v0.9 lookahead，`hold_h` = 1 h（2 h、4 h 相同） | M11 20.04 → M07 31 → M08 32 → M04 38.08 | **17.68** |
+| v0.9 lookahead，`hold_h` = 0（v0.9 默认） | M11 20.04 → M07 21 → M08 22 → 22.29 放到 SOC_min 再次 M11 → 预留已用完 → M06 38.08 | **26.28** |
+| ✏️ v0.10 默认（T_hold = T_bs = 1 h；2 h、4 h 结果相同） | M11 20.04 → M07 31 → M08 32 → M04 38.08 | **17.68** |
 
-🆕 **v0.9 的代价**：只要求“撑过 T_bs”时，夜间也会启动；本例 21 h 启动后，孤网靠储能只维持了 0.29 h，唯一一次机会用掉，此后 16 h 失电，EENS 比 v0.8 还高 7.1 MWh。加 `hold_h` = 1 h（要求 M08 后至少还能全额带 1 h）则等到 31 h 光伏起来再启动，EENS 比 v0.8 低 1.5 MWh。`hold_h` 的默认值见第 16 节问题 9。
+**v0.9 的代价**：只要求“撑过 T_bs”时，夜间也会启动；本例 21 h 启动后，孤网靠储能只维持了 0.29 h，唯一一次机会用掉，此后 16 h 失电，EENS 比 v0.8 还高 7.1 MWh。加 `hold_h` = 1 h（要求 M08 后至少还能全额带 1 h）则等到 31 h 光伏起来再启动，EENS 比 v0.8 低 1.5 MWh。✏️ v0.10 起默认 T_hold = T_bs（第 16 节问题 9 已确认）：m3 示例 EENS 为 17.68 MWh。T_hold 与 T_bs 绑定的理由：黑启动本身要求储能撑过 T_bs，恢复后孤网至少再撑同样长时间，才算这次机会没有白用；改 T_bs 时两者同步变化，不需另调。M5 批算不受影响（柴发部分接管后基本不再触发 M11，缩减批算结果与 `hold_h` = 0 完全相同）。
 
 lookahead 能在新能源**部分**出力时启动（31–32 h 光伏尚不足以单独带重要负荷），这是 simple 做不到的。
 
-✏️ **M5 全量批算的最恶劣组合不受准入口径影响**（v0.7–v0.8 的结论；v0.9 的变化见下）：在 `examples/m5_batch` 的参数下（TMY，6 月下旬 18 时起离网 8 h），三种准入口径的 EENS 最大值、p90、总和完全相同。原因是预留电量本身不够做一次无光黑启动：B 需要储能放出 ≈ 0.5·P_imp·T_bs/η_dis = 0.5 × 2.07 × 1 / 0.95 ≈ 1.09 MWh，而 SOC_bs 预留只有 (0.2 − 0.1) × 8 = 0.8 MWh（`K16_LOOKAHEAD_ENERGY_SHORT`）。由此得到一个**预留下限的估算式**（无新能源、不含柴发）：
+**M5 全量批算的最恶劣组合不受准入口径影响**（v0.7–v0.8 的结论；v0.9 的变化见下）：在 `examples/m5_batch` 的参数下（TMY，6 月下旬 18 时起离网 8 h），三种准入口径的 EENS 最大值、p90、总和完全相同。原因是预留电量本身不够做一次无光黑启动：B 需要储能放出 ≈ 0.5·P_imp·T_bs/η_dis = 0.5 × 2.07 × 1 / 0.95 ≈ 1.09 MWh，而 SOC_bs 预留只有 (0.2 − 0.1) × 8 = 0.8 MWh（`K16_LOOKAHEAD_ENERGY_SHORT`）。由此得到一个**预留下限的估算式**（无新能源、不含柴发）：
 
 SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 这只保证 B 能走完；M08 之后能撑多久，取决于新能源和柴发。
 
-🆕 **柴发部分接管对 M5 批算的影响**（v0.9，同一 `batch.json`）：
+**柴发部分接管对 M5 批算的影响**（v0.9，同一 `batch.json`）：
 
 | 指标（17 661 组合） | v0.8（M11 全站停机） | v0.9（柴发部分接管） |
 |---|---|---|
@@ -193,7 +194,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 最小运行时间 | ON 后 T_run,min 内不停机 | 到期时刻插入切分点 | — |
 | 按 SOC 停机 | ON，已满 T_run,min，SOC ≥ SOC_stop（load_following）或 ≥ soc_set（cycle_charging） | OFF | `GEN_STOP_SOC` |
 | 模式退出 | 离开 I（M04、M05、M11） | OFF（假设可软停 / 并网后卸载） | `GEN_STOP_MODE` |
-| SOC_bs 接管 | 见 M11 | ON | `GEN_TAKEOVER_SOC_BS`；✏️ 容量不足时 `GEN_PARTIAL_TAKEOVER`（每次停电记一次） |
+| SOC_bs 接管 | 见 M11 | ON | `GEN_TAKEOVER_SOC_BS`；容量不足时 `GEN_PARTIAL_TAKEOVER`（每次停电记一次） |
 
 - **I 态出力策略**（柴发 ON 时，n 为按需开台数 n = clip(⌈max(P_net, 0)/P_unit⌉, 1, 可用台数)）：
   - `load_following`：P_gen⁰ = clip(P_net, n·p_min·P_unit, n·P_unit)。柴发跟随净负荷，储能只吸收残差（最小负载多出部分充电，超出柴发能力部分放电）。
@@ -211,14 +212,14 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 层 | 原因码 | 含义 |
 |---|---|---|
 | L1 `flags` | `SHED_NON_CRITICAL`、`CRITICAL_UNSERVED`、`CURTAIL` | 兜底与弃电 |
-| 🆕 L1 | `GEN_PARTIAL_SUPPLY` | 孤网有柴发在线时的重要负荷缺供（不触发 M05） |
+| L1 | `GEN_PARTIAL_SUPPLY` | 孤网有柴发在线时的重要负荷缺供（不触发 M05） |
 | L1 | `GEN_POLICY_LOAD_FOLLOWING` / `GEN_POLICY_CYCLE_CHARGING` | 本段柴发按策略定出力 |
 | L1 | `GEN_BELOW_MIN`、`GEN_MIN_LOAD_FORCED` | 低于最小负载（回退或无人吸收所致） |
 | L1 | `BESS_CHARGE_FROM_GRID`、`BLACKSTART_RESERVE_HELD`、`NO_SOURCE_D` | 回充、守预留、无电源 |
 | L1 | `BS_RESTORING`、`BS_SUPPLY_INSUFFICIENT` | B 态恢复中；供不上当级负荷（触发 M09） |
 | L2 `l2_codes` | `M01`…`M11`、`M05@segment_end` | 本时刻提交的模式转换 |
 | L2 | `PLAN_ISLAND_SOC_INSUFFICIENT`、`PLAN_ISLAND_SOC_INSUFFICIENT_FORCED`、`PLAN_ISLAND_CANCELLED`、`PLAN_ISLAND_RULE_DISABLED` | 计划离网顺延 / 强制 / 取消 |
-| L2 | `GEN_START_SOC`、`GEN_START_DEFICIT`、`GEN_READY`、`GEN_STOP_SOC`、`GEN_STOP_MODE`、`GEN_TAKEOVER_SOC_BS`、🆕 `GEN_PARTIAL_TAKEOVER` | 柴发守卫 |
+| L2 | `GEN_START_SOC`、`GEN_START_DEFICIT`、`GEN_READY`、`GEN_STOP_SOC`、`GEN_STOP_MODE`、`GEN_TAKEOVER_SOC_BS`、`GEN_PARTIAL_TAKEOVER` | 柴发守卫 |
 | L2 | `RESTORE_NON_CRITICAL`、`BESS_DERATE_START`、`BESS_DERATE_END` | 负荷恢复、降额起止 |
 | L2 | `SOC_LIMIT_CUT`、`SOC_THRESHOLD_CUT` | 本段因 SOC 到限 / 穿越门槛被切短 |
 | L2 | `BLACKSTART_WAITING:<原因>` | 见第 4 节 |
@@ -349,7 +350,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 模式 | 储能功率框 [p_min, p_max]（未计 SOC 耦合） | 强制义务的含义 |
 |---|---|---|
 | G | [max(−P_av, −(P_RE + P_imp,max + 柴发容量)), min(P_av, P_imp + P_non + P_exp,max)] | 无（电网兜底；G 态缺供属限值造成的切负荷，不失稳） |
-| I | [max(−P_av, P_imp − P_RE − 柴发容量), min(P_av, P_imp + P_non)]；✏️ 有柴发在线的段（`n_gen_on` > 0）下限改为 max(−P_av, −(P_RE + 柴发容量)) | 无柴发在线时，重要负荷必须保住，否则孤网失稳（M05）；✏️ 有柴发在线时孤网由柴发维持，缺供只记录，不构成强制义务 |
+| I | [max(−P_av, P_imp − P_RE − 柴发容量), min(P_av, P_imp + P_non)]；有柴发在线的段（`n_gen_on` > 0）下限改为 max(−P_av, −(P_RE + 柴发容量)) | 无柴发在线时，重要负荷必须保住，否则孤网失稳（M05）；有柴发在线时孤网由柴发维持，缺供只记录，不构成强制义务 |
 | B | [max(−P_av, λ·P_imp − P_RE,av), min(P_av, λ·P_imp)] | 当级已恢复负荷必须保住，否则 M09 |
 | D | [0, 0] | — |
 
@@ -411,7 +412,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `loads.soc_restore, soc_shed, dsoc_min, t_off_min_h` | pu、h | 非重要负荷恢复 |
 | `blackstart.enabled, duration_h, soc_min` | h、pu | `enabled` 同时启用 SOC_bs 预留、M11 与 M07–M10；`duration_h` 默认 1 h；`soc_min` 默认 null（取 `bess.soc_min`），须 < SOC_bs |
 | `blackstart.stages, max_attempts, retry_interval_h` | 级、次、h | 默认 4 / 1 / 1/6 h（10 min，legacy 典型值） |
-| `blackstart.k16_mode, hold_h` | —、h | M11 之后的黑启动准入：`lookahead`（默认）/ `simple` / `off`；`hold_h` 默认 0（✏️ 门槛为 `blackstart.soc_min`，要求全额供电），见第 4 节。取代 v0.6 的 `k16_after_m11`（true → `simple`，false → `off`） |
+| `blackstart.k16_mode, hold_h` | —、h | M11 之后的黑启动准入：`lookahead`（默认）/ `simple` / `off`；✏️ `hold_h` 默认 `null` = 取 `duration_h`（T_bs，默认 1 h）；显式填写时以填写值为准，填 0 即只要求撑过 T_bs（门槛为 `blackstart.soc_min`，要求全额供电），见第 4 节。取代 v0.6 的 `k16_after_m11`（true → `simple`，false → `off`） |
 | `template` | — | 预设 id、内联模板，或 `template.json` 路径（以 `.json` 结尾，相对 case.json） |
 | `events[]` | — | `{kind, t_h, dur_h, ...}`，见第 8 节；键名以 `_` 开头的视为注释 |
 | `disabled_rules` | — | 关闭的规则编号，如 `["M11"]` |
@@ -518,7 +519,7 @@ tests/fixtures/
 
 ## 12 验算案例
 
-例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 ✏️ 与例 28 由 `tests/test_k16.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
+例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 与例 28 由 `tests/test_k16.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
 
 **例 1 并网盈余，储能优先（储能充电被能量截断）**
 P_imp = 1.5，P_non = 0.5，P_RE = 3.0 → P_net = −1.0 MW。储能 P_rated = 0.8 MW，E = 4 MWh，SOC = 0.90，SOC_max = 0.95，η_ch = 0.95；上网限值 0.5 MW。
@@ -697,27 +698,28 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 
 示例 `examples/m6_contract`：与 day2 相同的设备、曲线和事件，模板引用同目录的 `template.json`（G 态储能放到 SOC 0.4 为止，孤网柴发按 cycle_charging），同样纳入 ΣP 闭合和 A ⊂ B 的核对。
 
-**例 26 前瞻准入** ✏️（v0.9 重算：M08 后下限为 `blackstart.soc_min` = SOC_min = 0.1）：数据同例 11，离网 1–5 h，光伏自 3 h 起 0.6 MW（< P_imp = 1.0，simple 口径永远不启动）。
-- (a) 默认前瞻：1.38 h、2 h 预演内无光伏 → `ENERGY_SHORT`。3 h 预演：
+**例 26 前瞻准入** ✏️（v0.9 重算：M08 后下限为 `blackstart.soc_min` = SOC_min = 0.1；🆕 v0.10 起 (a)、(c) 显式设 `hold_h` = 0，单独核对“撑过 T_bs”这一条）：数据同例 11，离网 1–5 h，光伏自 3 h 起 0.6 MW（< P_imp = 1.0，simple 口径永远不启动）。
+- (a) ✏️ 前瞻、`hold_h` = 0：1.38 h、2 h 预演内无光伏 → `ENERGY_SHORT`。3 h 预演：
   - 第 1 级前 T_enter：放 0.125 → −0.125 × 0.08333 / 3.8 = −0.002741；
   - 第 1 级其余 0.16667 h：充 0.475 → +0.018802；第 2 级充 0.225 → +0.013359；
   - 第 3 级放 0.025 → −0.001645；第 4 级放 0.275 → −0.018092；
   - 末 SOC = 0.159683 > 0.1 → M07（3 h）、M08（4 h）。
-- ✏️ I 态储能放 1.0 − 0.6 = 0.4 MW，放到 0.1：τ = 0.059683 × 4 × 0.95 / 0.4 = 0.566992 h → 4.566992 h 再次 M11；SOC 已到 `blackstart.soc_min`，不再尝试；5.08333 h M06。
-- ✏️ EENS = (3 − 1.38) + 0.5 + (5.08333 − 4.56699) = 2.636341 MWh（v0.8 为 3.111339）；simple 口径一直等待，EENS = 5.08333 − 1.38 = 3.703333 MWh。
-- (b) `hold_h` = 1 h：M08 后 1 h 需放 0.4 MWh，SOC 0.159683 − 0.4 / 3.8 = 0.054420 < 0.1 → `K16_LOOKAHEAD_HOLD_SHORT`，不启动，结果同 simple。
-- ✏️ (c) 无光伏，SOC_bs = 0.3，SOC₀ = 0.5：
+- I 态储能放 1.0 − 0.6 = 0.4 MW，放到 0.1：τ = 0.059683 × 4 × 0.95 / 0.4 = 0.566992 h → 4.566992 h 再次 M11；SOC 已到 `blackstart.soc_min`，不再尝试；5.08333 h M06。
+- EENS = (3 − 1.38) + 0.5 + (5.08333 − 4.56699) = 2.636341 MWh（v0.8 为 3.111339）；simple 口径一直等待，EENS = 5.08333 − 1.38 = 3.703333 MWh。
+- (b) ✏️ 默认（T_hold = T_bs = 1 h，与显式 `hold_h` = 1 h 相同）：M08 后 1 h 需放 0.4 MWh，SOC 0.159683 − 0.4 / 3.8 = 0.054420 < 0.1 → `K16_LOOKAHEAD_HOLD_SHORT`，不启动，结果同 simple。
+- (c) 无光伏，SOC_bs = 0.3，SOC₀ = 0.5（✏️ `hold_h` = 0；🆕 默认 T_hold = 1 h 时，M08 后需放 1.0 MWh = 0.263 pu > 0.168421 − 0.1，记 `HOLD_SHORT` 不启动）：
   - 1 + 0.2 × 4 × 0.95 / 1.5 = 1.506667 h M11。
   - 2 h 预演：B 放 0.5 MWh，末 SOC = 0.3 − 0.5 / 3.8 = 0.168421 > 0.1 → **夜间启动**（v0.8 在此被条件 ③ 拒绝）。
   - M08（3 h）后储能 1.0 MW 放到 0.1：τ = 0.068421 × 3.8 = 0.26 h → 3.26 h 再次 M11；5.08333 h M06。
   - EENS = 0.493333 + 0.5 + 1.823333 = 2.816667 MWh。
-- 🆕 (d) `blackstart.soc_min` = 0.12，光伏自 2 h 起 0.4 MW。2 h 预演：
+- (d) `blackstart.soc_min` = 0.12，光伏自 2 h 起 0.4 MW。2 h 预演：
   - 第 1 级前 T_enter −0.002741；第 1 级其余充 0.275 → +0.010885；第 2 级充 0.025 → +0.001484；
   - 第 3 级放 0.225 → −0.014803；第 4 级放 0.475 → −0.031250；
   - 末 SOC = 0.113576 ≤ 0.12 → `K16_LOOKAHEAD_END_SOC_LOW`，不启动。
   - 改为 `off`：M07（2 h），M08 与 M11 在 3 h 同刻提交，I 态不空转。
+- 🆕 (e) 绑定关系：`duration_h` = 0.5 / 2 h 且未填 `hold_h` 时 T_hold = 0.5 / 2 h；`duration_h` = 2 h、`hold_h` = 0 时 T_hold = 0。
 
-**例 28 柴发部分接管** 🆕：数据同例 11，另有 1 台常用柴发 0.6 MW（最小负载 0.3，启动延时 0），无光伏，离网 1–5 h。SOC₀ = 0.3 ≤ SOC_start，离网即开机。
+**例 28 柴发部分接管**：数据同例 11，另有 1 台常用柴发 0.6 MW（最小负载 0.3，启动延时 0），无光伏，离网 1–5 h。SOC₀ = 0.3 ≤ SOC_start，离网即开机。
 - (a) [1, 1.633333)：柴发 0.6 MW（load_following，n = 1 满发），储能放 1.5 − 0.6 = 0.9 MW 至 SOC_bs：τ = 0.15 × 4 × 0.95 / 0.9 = 0.633333 h。
   - 1.633333 h：柴发 0.6 < P_imp = 1.0，不能完全接管 → `GEN_PARTIAL_TAKEOVER`，不 M11。
   - 之后切非重要负荷，储能守 SOC_bs（P_bess = 0），重要负荷缺供 0.4 MW（`GEN_PARTIAL_SUPPLY`），不 M05；5.08333 h M04。
@@ -776,8 +778,8 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - 计划离网不建模 PCC 交换功率预调（GB/T 33589 第 10.3.2 条的 5% 要求）和调度许可。
 - 黑启动只核能量与功率，不核步序、冲击电流、变压器励磁涌流和频率暂降；这些属于 Step 5–8 的暂态校核。B 内阶梯离散只保证各级电量与线性斜坡一致，级内功率与斜坡有偏差（最大 0.5/N·P_imp）。
 - 前瞻准入用曲线本身作完美预测（实际工程是带误差的功率预测），设备边界（降额、新能源骤降、柴发故障）取判定时刻的值、预演期间不变；只在段起点（至少每个步长）判定，不在步长内部搜索最早可行时刻。`simple` 口径只比较当前步的 P_RE 与 P_imp，不含 legacy 的“最小充电功率”项。
-- ✏️ 柴发部分接管时，缺额按连续量记为重要负荷缺供，相当于假设重要负荷可以按任意比例分块切除，且柴发能独立构网、带住剩余负荷。实际工程中重要负荷分路有限、切除是离散的，柴发单机构网还受冲击负荷和频率稳定约束（Step 5–8 校核）。B 期间柴发仍不参与（柴发黑启动属后续扩展）。
-- 🆕 M08 后的预留门槛降为 `blackstart.soc_min` 后，同一次停电只有一次有效的黑启动机会；`hold_h` = 0 时可能在夜间过早用掉这次机会（第 4 节 m3 对比）。
+- 柴发部分接管时，缺额按连续量记为重要负荷缺供，相当于假设重要负荷可以按任意比例分块切除，且柴发能独立构网、带住剩余负荷。实际工程中重要负荷分路有限、切除是离散的，柴发单机构网还受冲击负荷和频率稳定约束（Step 5–8 校核）。B 期间柴发仍不参与（柴发黑启动属后续扩展）。
+- M08 后的预留门槛降为 `blackstart.soc_min` 后，同一次停电只有一次有效的黑启动机会；`hold_h` = 0 时可能在夜间过早用掉这次机会（第 4 节 m3 对比）。
 - 可行域 B 依附于 A 的模式轨迹，不是全局可行集；用的是物理 SOC 窗口 [SOC_min, SOC_max]，不含 SOC_bs、SOC_isl 等策略门槛。
 - TMY 用简化 FS 统计量（只看风、光日电量，无温度 / 湿度权重和持续性筛选），各月来自不同年，**月份接缝处** SOC 和负荷会有不连续；接缝附近的事件结果要谨慎解读。
 - 压力窗口按同一日历位置嵌入，窗口两端同样有接缝；窗口不跨年。
@@ -794,8 +796,8 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 2. **计划离网的默认口径**：默认 `grid_available_during = true`（电网可用、SOC 不足顺延、t_end 合环不计 T_enter）。如果项目里“计划离网”主要指上级计划停电，应把默认改为 `false`。
 3. **黑启动预留在 G 态是否生效**：本版沿用 legacy V1.5，`blackstart.enabled` 时 G 态放电也守 SOC_bs。若希望 G 态只守 SOC_min，需要拆一个独立开关。
 4. **M05 的提交时刻**：M05 仍按 v0.1 在“出现重要负荷缺供的段”末尾提交，该段按 I 态记部分缺供；M09 则同刻提交、整段按 D 计。若希望 M05 也同刻提交（物理上更接近“缺供即失稳”），孤网缺供的 EENS 会变大，需要你确认。
-5. ✏️ **K16 口径与黑启动后的下限**：已确认（v0.7 前瞻判断；v0.9 M08 后下限降为 `blackstart.soc_min`）。柴发容量不足时继续运行、记缺供，也已确认（v0.9）。
+5. **K16 口径与黑启动后的下限**：已确认（v0.7 前瞻判断；v0.9 M08 后下限降为 `blackstart.soc_min`）。柴发容量不足时继续运行、记缺供，也已确认（v0.9）。
 6. **B 是否需要“全局可行集”版本**：当前 B 沿单条 A 的模式轨迹构造。若要回答“给定事件方案，无论怎么调度都不缺供的 SOC 下限”，需要把模式轨迹当作已知（不让 A 的失稳改变后续义务），即按事件窗口而非 A 的实际模式施加 I 态义务。实现不难，但口径不同，请确认是否需要。
 7. **窗口回归判据**：拼接要求窗口末 SOC 与基准相差 < 10⁻⁹，结果严格精确，但 grid_first 这类“储能平时不动作”的模板窗口很长，占了大部分批算时间。若允许容差（如 |ΔSOC| < 0.5%，之后沿用基准），速度可再提高数倍，但结果变为近似，误差需单独评估。默认保持精确，是否需要提供容差选项？
 8. **前端契约的严格程度**：已确认保持严格（v0.8），防护见 10.4。
-9. 🆕 **`hold_h` 的默认值**：现为 0，即你确认的“撑过 T_bs 即可”。m3 示例表明，这会在夜间过早用掉唯一一次黑启动机会（EENS 26.28 MWh）；设为 1 h（= T_bs）时 EENS 为 17.68 MWh。是否把默认值改为 1 h，或与 T_bs 绑定？
+9. ✏️ **`hold_h` 的默认值**：已确认（v0.10），默认与 T_bs 绑定（1 h）。
