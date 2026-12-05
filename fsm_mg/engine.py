@@ -6,7 +6,10 @@ reserve), gen commitment guards (start by SOC / by deficit, start-up delay, mini
 stop by SOC), load_following / cycle_charging, non-critical shed / restore guard,
 energy-conserving BESS derating, and segment cutting at the actual instant of every
 event, guard deadline, SOC-limit hit and SOC-threshold crossing. Snapshots are taken at
-each such instant. Black start (M07-M10) is M3.
+each such instant.
+v0.3 (M3) adds black start B: M07 (D -> B), M08 (fixed duration), M09 (supply insufficient,
+committed at the same instant), M10 (grid back during B), retries and the simplified K16
+window after a controlled shutdown (M11).
 """
 from __future__ import annotations
 
@@ -63,6 +66,15 @@ class RunResult:
 
 
 @dataclass
+class _BsState:
+    t0: float = 0.0               # start of the current B attempt
+    attempts: int = 0             # attempts in the current outage
+    t_fail: float | None = None   # last M09 instant
+    controlled: bool = False      # D reached by M11 (controlled shutdown) -> K16 window check
+    wait: str | None = None       # last BLACKSTART_WAITING reason (logged on change)
+
+
+@dataclass
 class _GenState:
     state: str = "OFF"            # OFF | STARTING | ON
     t_ready: float | None = None
@@ -97,6 +109,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
     plan_state: dict[int, str] = {}   # planned event -> pending | islanded | cancelled | done
     src: Event | None = None          # mode event that caused current I/D
     t_dead: float | None = None
+    bs = _BsState()
     res = RunResult(e_stored0_mwh=bc.soc0 * bc.e_mwh, eta_ch=bc.eta_ch, eta_dis=bc.eta_dis)
     dyn: set[float] = set()
     t = 0.0
@@ -180,6 +193,19 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                     plan_state[i] = "cancelled"
                     handled.add(i)
                     codes.append("PLAN_ISLAND_CANCELLED")
+        # ---- black start: B exits (M10 > M09 > M08; M09 is committed at the end of a segment)
+        bsc = case.blackstart
+        if fsm.mode == Mode.B and len(fsm.history) == n_hist:
+            t_ret = _return_time(case, src, Mode.B, None)
+            t_done = bs.t0 + bsc.duration_h
+            dyn.update({t_ret, t_done})
+            if t >= t_ret - EPS and fsm.can("M10"):
+                fsm.fire("M10", t, "grid available during black start")
+                src, t_dead, bs = None, None, _BsState()
+            elif t >= t_done - EPS and fsm.can("M08"):
+                fsm.fire("M08", t, "black-start fixed duration completed")
+                t_dead = None
+        # ---- return to grid (M04 / M06); may follow M08 at the same instant
         if fsm.mode in (Mode.I, Mode.D) and src is not None:
             t_ret = _return_time(case, src, fsm.mode, t_dead)
             dyn.add(t_ret)
@@ -190,8 +216,34 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                                                            else " + enter-service delay"))
                     if src.kind == "planned_islanding":
                         plan_state[idx[id(src)]] = "done"
-                    src, t_dead = None, None
-        if fsm.mode == Mode.I and case.blackstart.enabled and soc <= bc.soc_bs + 1e-9:
+                    src, t_dead, bs = None, None, _BsState()
+        # ---- black start entry (M07): M06 has priority; only while the grid is still down
+        if fsm.mode == Mode.D and bsc.enabled and src is not None and len(fsm.history) == n_hist:
+            grid_down = not _is_planned_soft(src) and t < src.t_end - EPS
+            wait = None
+            if not grid_down or not fsm.can("M07"):
+                wait = "GRID_RESTORE_PRIORITY" if not grid_down else None
+            elif bs.attempts >= bsc.max_attempts:
+                wait = "RETRY_LIMIT_REACHED"
+            elif bs.t_fail is not None and t < bs.t_fail + bsc.retry_interval_h - EPS:
+                wait = "RETRY_INTERVAL_PENDING"
+                dyn.add(bs.t_fail + bsc.retry_interval_h)
+            elif soc <= case.bs_soc_min + 1e-9:
+                wait = "BLACKSTART_RESERVE_INSUFFICIENT"
+            elif bs.controlled and bsc.k16_after_m11 and \
+                    (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor < prof["load_imp_mw"] - EPS:
+                wait = "K16_WINDOW_PENDING"
+            else:
+                fsm.fire("M07", t, f"black start attempt {bs.attempts + 1}")
+                bs.t0, bs.attempts = t, bs.attempts + 1
+                non_on, t_shed = False, t
+                n = bsc.stages
+                dyn.update({t + case.grid.t_enter_h} | {t + k * bsc.duration_h / n for k in range(1, n + 1)})
+            if wait is not None and wait != bs.wait:
+                codes.append("BLACKSTART_WAITING:" + wait)
+            bs.wait = wait
+        if fsm.mode == Mode.I and case.blackstart.enabled and soc <= bc.soc_bs + 1e-9 \
+                and len(fsm.history) == n_hist:
             p_need = max(0.0, prof["load_imp_mw"] - (prof["pv_mw"] + prof["wt_mw"]) * b.re_factor)
             gen_ready = gen.state == "ON" or gc.t_start_h <= EPS
             if gen_ready and n_avail > 0 and n_avail * gc.p_unit_mw >= p_need - EPS:
@@ -201,6 +253,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             elif fsm.can("M11"):
                 fsm.fire("M11", t, "SOC at SOC_bs, no unit can take over")
                 t_dead = t
+                bs.controlled = True
             else:
                 codes.append("BLACKSTART_RESERVE_HELD")
 
@@ -243,6 +296,11 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                 else:
                     dyn.add(t_shed + case.loads.t_off_min_h)
         b = _bounds(case, fsm.mode, active, non_on, gen, f_now)
+        if fsm.mode == Mode.B:
+            n = bsc.stages
+            k = min(n - 1, max(0, int((t - bs.t0) / (bsc.duration_h / n) + 1e-6)))
+            b.bs_restore_frac = (k + 0.5) / n
+            b.re_available = t >= bs.t0 + case.grid.t_enter_h - EPS
 
         # template in force: reserve overlay inside a planned-islanding prep window / deferral
         reserve = fsm.mode == Mode.G and any(
@@ -264,6 +322,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             seg = Segment(prof["pv_mw"], prof["wt_mw"], prof["load_imp_mw"], prof["load_non_mw"], dt_seg)
             return allocate_segment(case, tpl_now, b, seg, soc)
 
+        t1_seg = t1
         a = alloc(t1 - t)
         if a.bess_energy_limited or a.tau_limit_h <= (t1 - t) + EPS:
             # energy-limited over the whole segment: run at the power-limited set-point until the limit
@@ -281,6 +340,18 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             t1 = tx
             a = alloc(t1 - t)
             codes.append("SOC_THRESHOLD_CUT")
+
+        # ---- B fails as soon as it cannot carry the restored load: M09 at the same instant
+        if fsm.mode == Mode.B and "BS_SUPPLY_INSUFFICIENT" in a.flags and fsm.can("M09"):
+            fsm.fire("M09", t, "supply insufficient during black start")
+            t_dead, bs.t_fail = t, t
+            codes = [c for c in codes if c not in ("SOC_LIMIT_CUT", "SOC_THRESHOLD_CUT")] + ["M09"]
+            t1 = t1_seg
+            if bsc.retry_interval_h > T_MIN:
+                dyn.add(t + bsc.retry_interval_h)
+                t1 = min(t1, t + bsc.retry_interval_h)
+            b = _bounds(case, fsm.mode, active, non_on, gen, f_now)
+            a = alloc(t1 - t)
 
         # ---- L2 post-guards
         post: list[str] = []
@@ -354,7 +425,7 @@ def _return_time(case: Case, ev: Event, mode: Mode, t_dead: float | None) -> flo
         if mode == Mode.I:
             return ev.t_end
         return min(ev.t_end, (t_dead if t_dead is not None else ev.t_h)) + te
-    t_back = ev.t_end
+    t_back = ev.t_end                      # D and B: grid back, then enter-service delay
     if mode == Mode.D and t_dead is not None:
         t_back = max(t_back, t_dead)
     return t_back + te

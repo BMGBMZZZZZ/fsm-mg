@@ -42,7 +42,7 @@
  "blackstart": {
   "enabled": true,
   "duration_h": 1.0,
-  "soc_min": 0.2
+  "soc_min": 0.12
  },
  "template": "storage_first__cycle_charging",
  "events": [

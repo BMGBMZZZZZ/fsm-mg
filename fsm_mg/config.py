@@ -68,9 +68,14 @@ class Loads:
 
 @dataclass
 class Blackstart:
-    enabled: bool = False
-    duration_h: float = 1.0
-    soc_min: float = 0.2
+    """B mode (M07-M10): fixed duration, critical load restored on a linear ramp (staged midpoints)."""
+    enabled: bool = False                # also arms the SOC_bs reserve floor in G/I and M11
+    duration_h: float = 1.0              # fixed black-start duration T_bs
+    soc_min: float | None = None         # M07 needs SOC > soc_min; None -> bess.soc_min
+    stages: int = 4                      # ramp discretisation: stage k serves (k - 0.5) / stages of critical load
+    max_attempts: int = 1                # attempts per outage (M09 -> D -> M07 retry)
+    retry_interval_h: float = 1.0 / 6.0  # min time between M09 and the next M07 (legacy typical 10 min)
+    k16_after_m11: bool = True           # after controlled shutdown (M11), M07 waits until P_RE >= P_imp
 
 
 @dataclass
@@ -87,6 +92,10 @@ class Case:
     disabled_rules: list[str] = field(default_factory=list)
     max_device_events: int = 1           # stacking: islanding x at most this many concurrent device events
     base_dir: Path = Path(".")
+
+    @property
+    def bs_soc_min(self) -> float:
+        return self.bess.soc_min if self.blackstart.soc_min is None else self.blackstart.soc_min
 
     def param(self, name: str) -> float:
         """Resolve a symbolic threshold used in template gates (e.g. 'SOC_isl')."""
@@ -166,9 +175,14 @@ def validate_case(case: Case) -> None:
             errs.append("gen: need soc_min <= start_soc < stop_soc <= soc_max")
         if not (g.start_soc < g.soc_set <= b.soc_max):
             errs.append("gen: need start_soc < soc_set <= soc_max")
-    if case.blackstart.enabled:
+    bs = case.blackstart
+    if bs.enabled:
         if not (b.soc_min <= b.soc_bs < b.soc_isl):
             errs.append("blackstart enabled: need soc_min <= soc_bs < soc_isl")
+        if bs.soc_min is not None and not (b.soc_min <= bs.soc_min < b.soc_bs):
+            errs.append("blackstart.soc_min must be in [bess.soc_min, bess.soc_bs)")
+        if bs.duration_h <= 0 or bs.stages < 1 or bs.max_attempts < 1 or bs.retry_interval_h < 0:
+            errs.append("blackstart: need duration_h > 0, stages >= 1, max_attempts >= 1, retry_interval_h >= 0")
     if case.max_device_events < 0:
         errs.append("max_device_events must be >= 0")
     if l.soc_restore - l.soc_shed < l.dsoc_min:

@@ -34,7 +34,8 @@ class Bounds:
     gen_policy: str | None = None   # overrides template / case policy when set
     re_factor: float = 1.0
     non_critical_on: bool = True
-    bs_restore_frac: float = 1.0    # B mode: fraction of load restored (M3)
+    bs_restore_frac: float = 1.0    # B mode: fraction of critical load restored in this segment
+    re_available: bool = True       # B mode: RE enters service only T_enter after the bus is energised
 
 
 @dataclass
@@ -121,13 +122,14 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
     if not b.non_critical_on:
         a.p_shed_non = seg.p_load_non
 
-    if b.mode in (Mode.D, Mode.B):
-        # v0.2: no allocatable source. B linear restoration is M3.
+    if b.mode == Mode.D:
         a.p_unserved_imp = seg.p_load_imp
         a.p_shed_non = seg.p_load_non
         a.p_curt = p_re
-        a.flags.append("NO_SOURCE_" + b.mode.value)
+        a.flags.append("NO_SOURCE_D")
         return a
+    if b.mode == Mode.B:
+        return _allocate_blackstart(case, b, seg, soc, p_re, a)
 
     g = case.gen
     pu = g.p_unit_mw
@@ -245,6 +247,41 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
         a.n_gen_on = min(b.gen_units_avail, max(n_min, math.ceil(a.p_gen / pu - EPS)))
         if a.p_gen < a.n_gen_on * g.p_min_pu * pu - EPS:
             a.flags.append("GEN_BELOW_MIN")
+    a.soc_end = next_soc(case, b, soc, a.p_bess, dt)
+    a.tau_limit_h = _tau_limit(case, b, soc, a.p_bess, floor, ceilings)
+    return a
+
+
+def _allocate_blackstart(case: Case, b: Bounds, seg: Segment, soc: float, p_re: float, a: Allocation) -> Allocation:
+    """B mode (fixed, not template-driven): grid-forming BESS energises the bus and picks up
+    lambda * P_imp; RE joins after T_enter; no gen (joins after M08); non-critical stays off."""
+    dt = seg.dt_h
+    lam = min(1.0, max(0.0, b.bs_restore_frac))
+    p_re_av = p_re if b.re_available else 0.0
+    a.p_shed_non = seg.p_load_non
+    a.p_unserved_imp = (1 - lam) * seg.p_load_imp
+    a.flags.append("BS_RESTORING")
+    net = lam * seg.p_load_imp - p_re_av
+    floor = case.bess.soc_min
+    ceilings: list[float] = []
+    if net > EPS:
+        cap = bess_discharge_cap(case, b, soc, floor, dt)
+        a.p_bess = min(net, cap)
+        a.bess_energy_limited = cap < min(net, b.bess_p_max) - EPS
+        if net - a.p_bess > EPS:
+            a.p_unserved_imp += net - a.p_bess
+            a.flags.append("BS_SUPPLY_INSUFFICIENT")
+    elif net < -EPS:
+        cap = bess_charge_cap(case, b, soc, case.bess.soc_max, dt)
+        got = min(-net, cap)
+        a.p_bess = -got
+        a.bess_energy_limited = cap < min(-net, b.bess_p_max) - EPS
+        if got > EPS:
+            ceilings.append(case.bess.soc_max)
+        a.p_curt = -net - got
+    a.p_curt += p_re - p_re_av
+    if a.p_curt > EPS:
+        a.flags.append("CURTAIL")
     a.soc_end = next_soc(case, b, soc, a.p_bess, dt)
     a.tau_limit_h = _tau_limit(case, b, soc, a.p_bess, floor, ceilings)
     return a

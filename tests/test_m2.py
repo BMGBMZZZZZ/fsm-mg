@@ -214,7 +214,8 @@ def test_case9a_m11_at_soc_bs_without_units():
 
 
 def test_case9b_m11_disabled_holds_reserve_then_m05():
-    res = run(_bs_case(disabled_rules=["M11"]), _flat(3))
+    # M07 also disabled so that D persists (black start itself is checked in tests/test_m3.py)
+    res = run(_bs_case(disabled_rules=["M11", "M07"]), _flat(3))
     rules = [x["rule"] for x in res.transitions]
     assert rules[:2] == ["M01", "M05"]
     assert res.transitions[1]["t_h"] == pytest.approx(1.0)
