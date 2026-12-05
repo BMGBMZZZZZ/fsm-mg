@@ -219,7 +219,7 @@ def test_case9b_m11_disabled_holds_reserve_then_m05():
     res = run(_bs_case(disabled_rules=["M11", "M07"]), _flat(3))
     rules = [x["rule"] for x in res.transitions]
     assert rules[:2] == ["M01", "M05"]
-    # v0.11: M05 at the instant the shortfall starts (reserve held at SOC_bs from 0.19 h), not at the hour end
+    # v0.12: M05 at the instant the shortfall starts (reserve held at SOC_bs from 0.19 h), not at the hour end
     assert res.transitions[1]["t_h"] == pytest.approx(0.05 * 4 * ETA / 1.0)
     assert any("BLACKSTART_RESERVE_HELD" in s["codes"] for s in res.snapshots)
     assert res.summary()["eens_mwh"] == pytest.approx(2.0 + 300 / 3600 - 0.19)

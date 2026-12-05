@@ -17,9 +17,9 @@ v0.9: after a successful black start (M08) of an outage the reserve threshold (d
 and M11) is blackstart.soc_min instead of SOC_bs; gen units too small to take over the critical load
 keep running (partial takeover, GEN_PARTIAL_TAKEOVER) and while a unit is online a critical
 shortfall is recorded (GEN_PARTIAL_SUPPLY) without M05.
-v0.11: M05 is committed at the instant the critical shortfall starts (segment start), the I allocation
+v0.12: M05 is committed at the instant the critical shortfall starts (segment start), the I allocation
 is dropped and the same instant is evaluated again in D (M06 / M07 may follow at once). Each run also
-reports the event-window required SOC per islanding event (RunResult.event_soc, docs §9.3).
+reports the event-window required SOC per islanding event (RunResult.event_soc, docs §9.4).
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class RunResult:
     e_stored0_mwh: float = 0.0
     eta_ch: float = 1.0
     eta_dis: float = 1.0
-    event_soc: list[dict] = field(default_factory=list)   # event-window required SOC (v0.11, §9.3)
+    event_soc: list[dict] = field(default_factory=list)   # event-window required SOC (v0.12, §9.4)
 
     def summary(self) -> dict:
         def e(key):
@@ -133,7 +133,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
     dyn: set[float] = set()
     t = 0.0
     si = 0
-    carry: list[str] = []             # L2 codes of a same-instant re-evaluation (M05, v0.11)
+    carry: list[str] = []             # L2 codes of a same-instant re-evaluation (M05, v0.12)
 
     while t < horizon - T_MIN:
         codes, carry = carry, []
@@ -409,7 +409,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
             non_on, t_shed = False, t
         mode_seg = b.mode
         # M05 only when no gen unit holds the island (v0.9: with units online the shortfall is recorded).
-        # v0.11: committed at the instant the shortfall starts (segment start t, not t1), then the same
+        # v0.12: committed at the instant the shortfall starts (segment start t, not t1), then the same
         # instant is evaluated again in D so that M06 / M07 can follow at once; the I allocation is dropped.
         if "CRITICAL_UNSERVED" in a.flags and fsm.mode == Mode.I and "GEN_PARTIAL_SUPPLY" not in a.flags \
                 and fsm.can("M05"):
@@ -456,7 +456,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
 
 
 def _event_soc(case: Case, profiles: list[dict], events: list[Event], res: RunResult) -> list[dict]:
-    """Required SOC per islanding window (§9.3) next to the SOC A actually had at the event start."""
+    """Required SOC per islanding window (§9.4) next to the SOC A actually had at the event start."""
     from .feasibility import event_soc_requirement
     out = []
     for r in event_soc_requirement(case, profiles, events):

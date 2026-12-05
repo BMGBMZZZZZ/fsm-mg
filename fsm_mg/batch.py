@@ -99,7 +99,7 @@ class Window:
     t0: float
     t_conv: float
     runs: int = 1
-    event_soc: list[dict] = field(default_factory=list)   # §9.3, absolute times
+    event_soc: list[dict] = field(default_factory=list)   # §9.4, absolute times
 
 
 def _soc_at_boundaries(case: Case, base_rows: list[dict]) -> dict[float, float]:
@@ -154,7 +154,7 @@ EVENT_SOC_NONE = {k: None for k in EVENT_SOC_KEYS}
 
 
 def _event_soc_cols(ev_soc: list[dict]) -> dict:
-    """§9.3 for the plan's (single) islanding event; the worst margin if a plan held several."""
+    """§9.4 for the plan's (single) islanding event; the worst margin if a plan held several."""
     if not ev_soc:
         return dict(EVENT_SOC_NONE)
     x = min(ev_soc, key=lambda r: r["margin"])

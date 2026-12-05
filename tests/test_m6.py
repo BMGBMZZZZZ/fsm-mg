@@ -261,7 +261,7 @@ def test_case27f_bom_and_integer_float(tmp_path):
     assert read_profiles(tmp_path / "p.csv") == read_profiles(src / "profiles.csv")
 
 
-# ------------------------------------------------------------------ 例 30 planned islanding: grid_available_during required (v0.11)
+# ------------------------------------------------------------------ 例 30 planned islanding: grid_available_during required (v0.12)
 def test_case30_planned_islanding_requires_grid_available_during():
     from fsm_mg.events import EventError, parse_events
     ev = {"kind": "planned_islanding", "t_h": 3, "dur_h": 2}

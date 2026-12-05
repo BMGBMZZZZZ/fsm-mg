@@ -1,6 +1,6 @@
 # Step 1 双层状态机 · 8760h 电力电量平衡 — 设计中间稿
 
-> 版本 v0.11（2026-12-05）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.10 相同。
+> 版本 v0.12（2026-12-05）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.11 相同。
 > 思路来源：白板《Step 1 双层状态机 · 8760h 电力电量平衡 思路框架》（定稿）。
 > 示例数据全部为合成数据，只用于打通流程，不能用于工程结论。
 
@@ -18,7 +18,8 @@
 | v0.8 | — | 前端契约保持严格，并加防护：契约版本 `schema_version`、停用键迁移提示与 `schema migrate`、拒绝 NaN / Infinity、oneOf 按所指分支报错、错误带字段中文名、读文件兼容 BOM、整数 2.0 按整数存、与 Ajv 的一致性夹具（CI 交叉校验）；第 16 节问题 8 已确认；例 27 |
 | v0.9 | — | 按第 16 节问题 5 的确认结果修订：同一次停电中黑启动成功（M08）后，孤网放电下限与 M11 门槛降为 `blackstart.soc_min`，前瞻条件 ③ 相应改为末 SOC > `blackstart.soc_min`；柴发容量不足以单独接管时**继续运行、记缺供**（不再 M11），孤网中有柴发在线时重要负荷缺供不触发 M05；可行域 B 的孤网义务相应放宽；例 26 重算、例 28 |
 | v0.10 | — | 按第 16 节问题 9 的确认结果：前瞻准入的 `hold_h` 默认与黑启动时长 T_bs 绑定（`null` = `duration_h`，默认 1 h），显式填写时以填写值为准；例 26 调整、新增 26e |
-| v0.11 🆕 | — | 按第 16 节问题 2、4、6 的确认结果：计划离网的 `grid_available_during` 改为**必填**（无默认值）；M05 改为**同刻提交**（缺供开始的时刻进入 D，同一时刻再判 M06 / M07），可行域 B 相应增加 `obligation_break`；新增**事件窗口所需 SOC**（轻量版全局可行集，9.3），输出到 `summary.json` 与批算 `combos.csv`；问题 3、7 维持现状并关闭；例 9b、13、14、15 重算，新增例 29、30 |
+| v0.11 | M7（待实现） | 新增交付契约 **balance-output.v1**（第 2 步只读这个包，原始需求见 `docs/contracts/balance-output.v1-requirements.md`）：内部结果到交付包的映射（10.5）、状态码字典与参考源规则、年级 / 窗口级场景与恢复段判定（7.2）、导出范围（9.3）、自检 10 项；柴发在交付包里按一个等效机组 DG 输出；包络与断面标签降为批算辅助输出，不属于交付物 |
+| v0.12 🆕 | — | 按第 16 节问题 2、4、6 的确认结果：计划离网的 `grid_available_during` 改为**必填**（无默认值）；M05 改为**同刻提交**（缺供开始的时刻进入 D，同一时刻再判 M06 / M07），可行域 B 相应增加 `obligation_break`；新增**事件窗口所需 SOC**（轻量版全局可行集，9.4），输出到 `summary.json` 与批算 `combos.csv`；问题 3、7 维持现状并关闭；例 9b、13、14、15 重算，新增例 29、30 |
 
 ## 0 结论
 
@@ -28,6 +29,7 @@
 4. 任何时刻都**不停算**：缺额时整块切除非重要负荷，仍不足则记为重要负荷缺供；盈余时弃电。所有处理都记原因码。
 5. 全面采用**聚合等效**简化：储能聚合为单台，PV 和 WT 各用一条聚合曲线，柴发为 N 台同型机组，负荷分两级，电网只用一组等效上/下网限值。
 6. 时间轴按**实际时刻**切段：除事件起止外，SOC 到达上 / 下限、SOC 穿越守卫门槛、柴发启动完成、最小运行时间到期、再并网延时到期、非重要负荷最短停电时间到期，都会插入切分点并记录快照。1 h 步长下的储能能量截断因此不再按“全小时平均功率”摊薄，而是“按功率上限运行到限值，然后转入下一段”。
+7. **交付物统一为 balance-output.v1 数据包**：每个导出场景一个目录，都是完整的 8760 h；元件按类型粒度（PV、WIND、ESS、DG、LOAD_IMP、LOAD_NONIMP、GRID），同类电源一个等效机组；时间以分钟计。本步不输出拓扑、无功和功率因数，也不做聚类或断面挑选——这些交给第 2 步。内部结果文件（timeseries.csv 等）保留，作调试和复算用。
 
 ## 1 问题定义
 
@@ -35,8 +37,8 @@
 |---|---|
 | 目标 | 给定源网荷储容量和源荷曲线，求各要素逐时有功功率 P(t)，以及跨组合的结果集和包络 |
 | 输入 | 新能源出力曲线（PV、WT）、负荷曲线（重要 / 非重要）、设备容量与参数、场景选择、事件方案、分配模板 |
-| 输出 | 各要素 P(t)、SOC(t)、模式轨迹、事件快照、电量账本、包络、断面标签（交给 Step 2） |
-| 不做 | 电价与经济调度、网损与无功、潮流和短路（属 Step 2–8）、调度许可与同期证据、黑启动步序校核 |
+| 输出 | **交付**：balance-output.v1 数据包（10.5），第 2 步只读这个包。**内部**：各要素 P(t)、SOC(t)、模式轨迹、快照、电量账本、可行域；批算另出包络、断面标签、组合指标（辅助，不属于交付物） |
+| 不做 | 电价与经济调度、网损与无功（交付包 `P__LOSS__MW` 填 0）、拓扑（母线、馈线、主变、开关位置）、聚类与断面挑选、逐台机组启停、潮流和短路（属 Step 2–8）、调度许可与同期证据、黑启动步序校核 |
 | 空间 | 单节点（铜板）平衡；分区约束留到 Step 3/4 |
 | 标准口径 | IEEE（见第 13 节） |
 
@@ -46,14 +48,14 @@
 |---|---|---|
 | 储能 | 多套聚合为单台等效（P、E、η、SOC 窗口）。部分退出时，退出部分的存储电量冻结、恢复时并回（能量守恒，见 5.3） | 多套之间按 SOC 均衡分摊 |
 | 新能源 | PV、WT 各一条聚合曲线 | 分阵列 / 分机组 |
-| 柴发 | N 台同型，按台离散开停；常用 N_duty + 备用 N_standby；全站一个最小运行时间。全站一个启停状态（OFF / STARTING / ON）和一个启动延时 | 机组差异、燃料库存 |
+| 柴发 | N 台同型，按台离散开停；常用 N_duty + 备用 N_standby；全站一个最小运行时间。全站一个启停状态（OFF / STARTING / ON）和一个启动延时。交付包里按**一个等效机组 DG** 输出：`unit_rated_MW` = P_unit、`n_installed` = N_duty + N_standby 只作静态参数登记；开机台数 n 只在内部用于最小负载判断，不进交付包（可作扩展列 `ext__dg_units_on`） | 逐台启停、机组差异、燃料库存 |
 | 负荷 | 重要 / 非重要两条曲线，非重要负荷整块切除 | 多级、分馈线 |
 | 电网 | 一组等效上网 / 下网限值 | 多回进线分配 |
 | 事件 | 允许叠加，但只组合合理情形：模式事件（离网）× 至多 1 个设备事件；不考虑 N-2 和共因故障。叠加上限 `max_device_events` 可配置（默认 1） | N-2、共因 |
 | 黑启动 B | 固定时长 T_bs；重要负荷按线性斜坡恢复，离散为 N 级阶梯，每级取斜坡在该级的平均值（各级电量与线性斜坡相等）；只由构网储能建压，新能源在建压后 T_enter 并入，柴发在 M08 之后才参与；非重要负荷在 B 期间不恢复 | 逐步序校核、柴发黑启动 |
 | 可行域校核 | 储能 SOC 可达带 + 电网 / 柴发容量上下限 | 完整 LP |
 
-**符号约定**：功率单位 MW，能量单位 MWh，时间单位 h。储能放电为正、充电为负；电网下网为正、上网为负；柴发、负荷、弃电、切负荷均取正值。
+**符号约定**：功率单位 MW，能量单位 MWh，时间单位 h。储能放电为正、充电为负；电网下网为正、上网为负；柴发、负荷、弃电、切负荷均取正值。交付包的约定与此一致（发电、储能放电、下网为正，负荷以消耗为正），只有时间改为**分钟**（以场景起点为 0），`duration_h` 仍用小时。
 
 ## 3 架构
 
@@ -94,7 +96,7 @@ flowchart LR
 | M02 | G → I | 计划离网事件到时，且 SOC ≥ SOC_isl。SOC 不足时**顺延**：保持 G、继续回充，SOC 到达 SOC_isl 的实际时刻再执行 M02；窗口结束仍未到达则取消（`PLAN_ISLAND_CANCELLED`） | 调度许可、PCC 预调到 5% 以内 |
 | M03 | G → D | 非计划离网，且无可接管电源 | — |
 | M04 | I → G | 非计划离网：电网恢复后再满足 T_enter；计划离网（电网全程可用）：到计划结束时刻直接合环，不计 T_enter | 同期合闸反馈、调度许可 |
-| M05 ✏️ | I → D | 切完非重要负荷后，重要负荷仍有缺供：**同刻提交**（v0.11），即在缺供开始的时刻（该段起点）进入 D，该段按 D 计，并在同一时刻再判 M06 / M07；有柴发在线时不触发，缺额记为重要负荷缺供（`GEN_PARTIAL_SUPPLY`），孤网由柴发维持 | 参考源丧失的证据链 |
+| M05 ✏️ | I → D | 切完非重要负荷后，重要负荷仍有缺供：**同刻提交**（v0.12），即在缺供开始的时刻（该段起点）进入 D，该段按 D 计，并在同一时刻再判 M06 / M07；有柴发在线时不触发，缺额记为重要负荷缺供（`GEN_PARTIAL_SUPPLY`），孤网由柴发维持 | 参考源丧失的证据链 |
 | M06 | D → G | 电网恢复时刻与失电时刻取较晚者，再满足 T_enter。优先于 M07 | 检无压许可 |
 | M07 | D → B | 黑启动启用；电网仍未恢复（t < 事件结束时刻；电网已恢复、正在等 T_enter 时让位于 M06）；SOC > `blackstart.soc_min`（默认取 SOC_min）；本次停电尝试次数 < `max_attempts`；距上次 M09 ≥ `retry_interval_h`；若失电由 M11 受控停机造成，还须通过 黑启动准入检查，见下方“M11 之后的黑启动准入” | K11、完整 K16（必保负荷 + 最小充电功率）、步序准备 |
 | M08 | B → I | 黑启动固定时长 T_bs 结束。之后非重要负荷按 5.5 的恢复守卫投入，柴发按 5.4 守卫启动 | 逐步校核 |
@@ -104,8 +106,8 @@ flowchart LR
 
 **同一时刻的判定顺序** ✏️：B 态出口 M10 > M09 > M08（与 legacy 一致；M09 在分配后同刻提交）；随后判返回电网 M04 / M06（可紧接 M08，例 12b）；D 态内 M06 优先于 M07；I 态内依次判 M04、M11，分配后若重要负荷缺供且无柴发在线则同刻 M05，随即在**同一时刻**按 D 态重新判定一遍（M06 / M07 可紧接，例 13、14），I 态的这次分配作废、不写行。除“M08 → M04”“M08 → M11”“M05 → M07”“M05 → M06”这类前一条已在本时刻完成的接续外，每个时刻至多提交一条主模式转换。
 
-**M05 同刻提交的影响** 🆕（v0.10 → v0.11）：
-- 不再依赖步长：v0.10 在 1 h 步长下 M05 落在缺供所在小时的末尾，15 min 步长下落在 15 min 段末，孤网时长和 M07 时刻随 Δt 变化；v0.11 两种步长下都落在 SOC 到限 / 守预留的实际时刻。
+**M05 同刻提交的影响** 🆕（v0.10 → v0.12）：
+- 不再依赖步长：v0.10 在 1 h 步长下 M05 落在缺供所在小时的末尾，15 min 步长下落在 15 min 段末，孤网时长和 M07 时刻随 Δt 变化；v0.12 两种步长下都落在 SOC 到限 / 守预留的实际时刻。
 - EENS：只有当那一段 I 态还能**部分**供重要负荷（储能功率不足，P_bess < P_imp − P_RE）时才会变大，因为同刻进入 D 后这部分不再供。例 14 为 3.33 → 3.83 MWh（多 0.5 MWh = [1, 2) h 储能 0.5 MW 的部分供电）；储能已到下限 / 守预留的情形（例 9b、13）EENS 不变，只是 M05 和 M07 提前。
 - 储能功率不足以带全部重要负荷时，离网瞬间即 M05（例 14 在 1.0 h 同刻 M01 → M05 → M07），这与“构网储能是唯一电压源，带不住即失稳”的物理含义一致。
 
@@ -223,7 +225,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | L1 | `GEN_BELOW_MIN`、`GEN_MIN_LOAD_FORCED` | 低于最小负载（回退或无人吸收所致） |
 | L1 | `BESS_CHARGE_FROM_GRID`、`BLACKSTART_RESERVE_HELD`、`NO_SOURCE_D` | 回充、守预留、无电源 |
 | L1 | `BS_RESTORING`、`BS_SUPPLY_INSUFFICIENT` | B 态恢复中；供不上当级负荷（触发 M09） |
-| L2 `l2_codes` ✏️ | `M01`…`M11` | 本时刻提交的模式转换（v0.11 取消 `M05@segment_end`：M05 同刻提交，记在 D 段的 `l2_codes` 中，与同一时刻此前的代码合并；被作废的 I 段分配不留 `SOC_LIMIT_CUT` / `SOC_THRESHOLD_CUT`） |
+| L2 `l2_codes` ✏️ | `M01`…`M11` | 本时刻提交的模式转换（v0.12 取消 `M05@segment_end`：M05 同刻提交，记在 D 段的 `l2_codes` 中，与同一时刻此前的代码合并；被作废的 I 段分配不留 `SOC_LIMIT_CUT` / `SOC_THRESHOLD_CUT`） |
 | L2 | `PLAN_ISLAND_SOC_INSUFFICIENT`、`PLAN_ISLAND_SOC_INSUFFICIENT_FORCED`、`PLAN_ISLAND_CANCELLED`、`PLAN_ISLAND_RULE_DISABLED` | 计划离网顺延 / 强制 / 取消 |
 | L2 | `GEN_START_SOC`、`GEN_START_DEFICIT`、`GEN_READY`、`GEN_STOP_SOC`、`GEN_STOP_MODE`、`GEN_TAKEOVER_SOC_BS`、`GEN_PARTIAL_TAKEOVER` | 柴发守卫 |
 | L2 | `RESTORE_NON_CRITICAL`、`BESS_DERATE_START`、`BESS_DERATE_END` | 负荷恢复、降额起止 |
@@ -311,26 +313,41 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `max_combinations` | 组合数上限（默认 2000），按上界预估，超出即报错，不静默截断 |
 | `window_min_h` | 拼接窗口最短长度，默认 48 h |
 
+### 7.2 年级 / 窗口级与交付包
+
+交付包把场景分为两类，与 7.1 的对应如下：
+
+| 交付包类别 | 7.1 场景名 | `pool` | `base_scenario_id` |
+|---|---|---|---|
+| `year` | `TMY`、`Y<年份>`、`P<xx>_<…>`；负荷增长（`growth` 作用于整年） | TMY 为 `typical`，其余为 `stress` | null |
+| `window` | `<into>+low_re<d>d`（风光同枯）、`<into>+heat<d>d`（极热周） | `stress` | `<into>` 对应的年级场景（同一模板、同一事件方案） |
+
+- `windows[].start_min / end_min`：嵌入窗口的起止（7.1 已按日历位置确定）。
+- **`recovery_end_min` 的判定**沿用 9.2 的回归判据，只是比较对象换成基准年级场景：窗口结束后，在某个步长边界上同时满足“G 态、无事件生效、柴发 OFF、非重要负荷已恢复、SOC 与基准同刻相差 < 10⁻⁹”，取第一个满足的时刻。从这一刻起各列与基准逐行相同（自检第 9 项）。全年都没有回归时取年末。
+- 窗口外的事件时刻必须与基准场景完全相同（事件方案按绝对时刻给定），否则区间切分不同、行号错位，自检第 9 项会误报。
+- 负荷增长目前作用于整年负荷，因此归为 `year`；如果以后只对部分月份施加，就要改归 `window`。
+- `probability`：典型年填 1.0；压力场景的取值待确认（第 16 节问题 10），默认取 batch.json 中用户填写的权重，未填时为 null。
+
 ## 8 事件库与注入
 
 | 事件 `kind` | L2 表达 | 改写 L1 的边界 | 参数 |
 |---|---|---|---|
 | 非计划离网 `unplanned_islanding` | M01 / M03 | P_grid = 0 | `t_h`、`dur_h`（λ 用于 M5 生成器） |
-| 计划离网 `planned_islanding` ✏️ | M02（需先预充至 SOC_isl） | 预充窗口内换用 6.1 叠加模板；离网期间 P_grid = 0 | `t_h`、`dur_h`、`prep_h`（默认 4 h）、`grid_available_during`（**必填**，v0.11） |
+| 计划离网 `planned_islanding` ✏️ | M02（需先预充至 SOC_isl） | 预充窗口内换用 6.1 叠加模板；离网期间 P_grid = 0 | `t_h`、`dur_h`、`prep_h`（默认 4 h）、`grid_available_during`（**必填**，v0.12） |
 | 进线 / 主变 N-1 `grid_derate` | 模式不变，降额 | P_imp_max、P_exp_max → 剩余容量 | `import_max_mw`、`export_max_mw`（Step 3/4 回写） |
 | 储能部分退出 `bess_derate` | 聚合储能降额 | P、E 按比例同比扣减，退出部分电量冻结（5.3） | `fraction` ∈ (0, 1)、`dur_h` |
 | 常用柴发故障 `gen_unit_failure` | 可用台数 −1，备用补位 | 可调出力不变或减少 | `units`、`dur_h` |
 | 新能源脱网 / 骤降 `re_drop` | 出力系数 k | P_RE × k | `k`、`dur_h` |
 | 恢复并网 | M04 / M06 | 恢复电网边界 | T_enter（再并网延时） |
 
-**`grid_available_during` 的两种口径** ✏️（v0.11 起必填，无默认值；缺失时 Schema 与 `parse_events` 都报错，错误信息附两种取值的含义，例 30）：
+**`grid_available_during` 的两种口径** ✏️（v0.12 起必填，无默认值；缺失时 Schema 与 `parse_events` 都报错，错误信息附两种取值的含义，例 30）：
 
 | 取值 | 物理含义 | 到时 SOC 不足 | 返回 |
 |---|---|---|---|
 | `true` | 电网全程可用，主动离网（试验、上级检修配合等） | 顺延，回充到 SOC_isl 再离网；窗口结束仍不足则取消 | t_end 直接合环（M04）；中途失电则失电后 T_enter 复电（M06） |
 | `false` | 上级计划停电，t_h 时电网必然失去 | 强制离网，按 M01 / M03 判定并记 `PLAN_ISLAND_SOC_INSUFFICIENT_FORCED` | 同非计划离网：t_end + T_enter |
 
-改为必填的理由：两种口径的返回时刻（差 T_enter）、是否允许顺延、事件窗口所需 SOC（9.3）都不同，而“计划离网”在不同项目里两种含义都常见，默认值会让漏填的文件静默地按其中一种计算。这是对旧文件的不兼容修改，契约版本 `schema_version` 仍为 1（字段语义未变，只是不再有默认值）；旧文件按错误提示补上即可，`schema migrate` 不代填。
+改为必填的理由：两种口径的返回时刻（差 T_enter）、是否允许顺延、事件窗口所需 SOC（9.4）都不同，而“计划离网”在不同项目里两种含义都常见，默认值会让漏填的文件静默地按其中一种计算。这是对旧文件的不兼容修改，契约版本 `schema_version` 仍为 1（字段语义未变，只是不再有默认值）；旧文件按错误提示补上即可，`schema migrate` 不代填。
 
 **叠加规则**：模式事件（离网）× 至多 `max_device_events` 个同时生效的设备事件（默认 1）。模式事件之间不得重叠；模式事件不得落在计划离网的预充窗口内；同时生效的储能降额比例之和须 < 1。设备事件只在离网窗口内扫描（M5 生成器）。
 
@@ -350,7 +367,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
   - 电网：G 态为 [−P_exp_max, P_imp_max]，再与功率平衡可达范围取交：下网 ≤ P_imp + P_non + P_bess,av，上网 ≤ P_RE + P_bess,av + 柴发容量；其他模式为 0。
   - 柴发：[0, 未故障台数 × P_unit]（I 态，以及 `allow_in_G` 时的 G 态）；其他为 0。用物理容量，不看启停状态。
 - A 的每条曲线都必须落在 B 之内，越界的记 `FEASIBILITY_VIOLATION:<要素>`。
-- 🆕 **事件窗口所需 SOC**（9.3）：与 A 的模式轨迹无关，对每个离网事件给出“无论怎么调度，离网时刻至少要有多少 SOC 才能保住重要负荷”，并与 A 在该时刻的实际 SOC 比较。
+- 🆕 **事件窗口所需 SOC**（9.4）：与 A 的模式轨迹无关，对每个离网事件给出“无论怎么调度，离网时刻至少要有多少 SOC 才能保住重要负荷”，并与 A 在该时刻的实际 SOC 比较。
 
 ### 9.1 可行域 B 的构造
 
@@ -373,11 +390,55 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 **解读** ✏️：在 I 态的反向递推中，“未来孤网必须放出的电量”被折回到离网前，形成 G 态的 SOC 下限和放电功率上限（例 16：离网前放电上限 0.478 MW）。
 
-**义务中断 `obligation_break`** 🆕（v0.11）：M05、M09 同刻提交后，A 不再留下“I / B 态带着缺供”的段，之后的 D 段没有义务，B 沿 A 的轨迹也就不再报越界（v0.10 的例 15 靠 I 段缺供报出 `p_bess`）。因此 `check_run` 把 A 自身因义务未满足而进入 D 的时刻（`l2_codes` 含 M03、M05、M09）记为越界要素 `obligation_break`（附规则号、该段重要负荷缺供功率）。离网之前 SOC 够不够，由 9.3 回答。
+**义务中断 `obligation_break`** 🆕（v0.12）：M05、M09 同刻提交后，A 不再留下“I / B 态带着缺供”的段，之后的 D 段没有义务，B 沿 A 的轨迹也就不再报越界（v0.10 的例 15 靠 I 段缺供报出 `p_bess`）。因此 `check_run` 把 A 自身因义务未满足而进入 D 的时刻（`l2_codes` 含 M03、M05、M09）记为越界要素 `obligation_break`（附规则号、该段重要负荷缺供功率）。离网之前 SOC 够不够，由 9.4 回答。
 
-**适用范围**：B 依附于一条 A 的模式轨迹（A 若因失稳进入 D，B 就不再要求 D 之后的义务）；冻结电量池取 A 的实际值。所以 B 用于**校核 A 的物理一致性**和**量化调度裕度**。与调度无关的离网所需 SOC 见 9.3（轻量版）；把模式轨迹作为决策变量的完整全局可行集属于 LP / MILP，留到后续。
+**适用范围**：B 依附于一条 A 的模式轨迹（A 若因失稳进入 D，B 就不再要求 D 之后的义务）；冻结电量池取 A 的实际值。所以 B 用于**校核 A 的物理一致性**和**量化调度裕度**。与调度无关的离网所需 SOC 见 9.4（轻量版）；把模式轨迹作为决策变量的完整全局可行集属于 LP / MILP，留到后续。
 
-### 9.3 事件窗口所需 SOC（轻量版全局可行集）🆕
+### 9.2 组合枚举的实现与加速
+
+**组合** = 场景 × 模板 × 事件方案。每个（场景, 模板）对必含一条无事件的“基准”组合；`deterministic` 再加 1 条，`sweep` 加粗扫与细扫各起点。组合上界 = 场景数 × 模板数 × (1 + 粗扫起点数 + refine_top × (2·粗步长/细步长 − 2))，细扫与已算起点重合时不重算，实际组合数 ≤ 上界。
+
+**精确窗口拼接（不是近似）**：事件方案只在“第一个事件（计划离网则为预充起点）之前的步长边界”到“状态重新回到基准轨迹”这段改变轨迹。
+1. 对每个（场景, 模板）先跑一次全年无事件基准。
+2. 事件之前基准处于 G 态，L2 除 SOC 外没有记忆（无事件、柴发停、无切负荷闩锁），所以窗口从该步长边界、以基准 SOC 起算。
+3. 判定回归：在最后一个事件结束之后的某个步长边界，同时满足 G 态、无事件生效、柴发 OFF、SOC 与基准同刻相差 < 10⁻⁹。之后的轨迹与基准逐段相同，直接复用。
+4. 窗口先取 max(48 h, 事件跨度 + 48 h)，未回归则加倍，直到回归或到年末。
+5. 指标按可加性合成：组合指标 = 基准全年 − 基准[窗口] + 窗口。最低 SOC 取窗口与窗口外基准的最小值。
+例 20 对 6 个预设模板 × 3 种事件方案核对：拼接结果与全年整跑的各项电量指标差 < 10⁻⁹ MWh，末端 SOC 差 < 10⁻⁹。
+
+**包络 `envelope.csv`**（批算辅助输出，不属于交付物）：按基准步长（每小时或每 15 min）一行，对所有组合、与该步长重叠的所有段取各要素的最小 / 最大值（P_bess、P_grid、P_gen、P_curt、P_shed_non、P_unserved_imp、SOC_total）。基准行覆盖全年，窗口行只更新窗口所覆盖的步长。
+
+**分布**：`batch_summary.json` 对每个指标（EENS、切非重要负荷电量、弃电量、柴发电量、上 / 下网电量、孤网 / 失电 / 黑启动时长、最低 SOC）给出所有组合的 min / p50 / p90 / max（线性插值分位数）。注意：这是**组合集上的分布**，不是概率分布；扫描起点等权，不代表事件发生概率。
+
+**断面标签 `sections.json`**（批算辅助输出，不属于交付物；第 2 步改为自行分层聚类、强制保留极值和事件断面，此文件只作对照）：每个标签取得分最大的那一段，附该段全部要素功率和来源组合；并列取较早时刻、较早组合。
+
+| 标签 | 得分 | 用途 |
+|---|---|---|
+| `peak_load` | 实供负荷 P_imp + P_non − 切除 − 缺供 | 峰荷断面 |
+| `max_import` / `max_export` | G 态 P_grid / −P_grid | 接入容量、反送 |
+| `re_high_load_low` | P_RE − 实供负荷 | 光大荷小（电压越上限、反向潮流） |
+| `soc_min` / `soc_max` | −SOC_total / SOC_total | 储能边界 |
+| `island_max_bess` | I、B 态 P_bess | 孤网储能最大出力（构网能力、短路电流） |
+| `island_max_gen` | I 态 P_gen | 孤网柴发最大出力 |
+| `n1_<kind>` | 设备事件生效期间的实供负荷 | N-1 断面 |
+
+**并行**：`--workers N` 按（场景, 模板）对分发到进程池；各对独立，结果合并后与串行一致。
+
+### 9.3 交付包的导出范围
+
+批算一次有上万个组合（M5 实测 17 661 个），而且大多数组合只在一个窗口内与基准不同（精确窗口拼接）。每个组合都输出完整的 8760 h 目录不可行：17 661 × 8 760 行约 1.5 亿行，并且绝大部分行是重复的。默认导出范围（待确认，第 16 节问题 11）：
+
+| 导出对象 | 类别 | 数量（M5 示例） |
+|---|---|---|
+| 每个（年级场景, 模板）的基准（`case` 事件方案，或无事件） | `year` | 5 × 6 = 30 |
+| 每个（窗口级场景, 模板）的基准 | `window` | 1 × 6 = 6 |
+| 每个（场景, 模板）的确定性最恶劣组合，以及扫描细化后的前 `export_top`（默认 3）个最差组合 | 与所在场景同类；若所在场景是年级，则作为**以该基准为 base 的 window 包**导出，窗口 = 事件窗口 | 36 × 4 = 144 |
+
+- 事件组合当作 window 包导出是合理的：它与基准的差别只在“第一个事件前的步长边界”到“回归时刻”之间，与压力窗口的结构完全相同。这时 `windows[].label` 填事件方案名，`start_min` / `end_min` 取事件窗口，`recovery_end_min` 取回归时刻。
+- 其余扫描组合只进 `combos.csv`（指标），不出目录。
+- scenario_id 默认格式：`<场景>__<模板>__<事件方案>`，例如 `TMY__reserve_first__load_following__base`、`TMY+low_re3d__grid_first__load_following__sweep_t4380`。
+
+### 9.4 事件窗口所需 SOC（轻量版全局可行集）🆕
 
 **结论**：对每个离网事件，按**事件窗口**（而不是 A 的实际模式）施加 I 态义务，反向递推出离网时刻所需的最低 SOC `soc_req`。A 在该时刻的 SOC 低于它，则无论模板怎么排、怎么调度，都保不住重要负荷；高于它是**必要条件**，不是充分条件（例 29i）。
 
@@ -395,7 +456,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 **与 9.1 的分工**：
 
-| | 9.1 可行域 B | 9.3 事件窗口所需 SOC |
+| | 9.1 可行域 B | 9.4 事件窗口所需 SOC |
 |---|---|---|
 | 沿什么构造 | A 的模式轨迹 | 事件窗口（与 A 无关） |
 | 回答的问题 | A 这一段的功率 / SOC 是否物理一致、还有多少调度裕度 | 离网时刻至少要有多少 SOC |
@@ -419,40 +480,10 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 |---|---|
 | 状态 | 全部 `OK`；soc_req 最大 0.313 |
 | soc_margin | min +0.025，p10 +0.10，p50 +0.40，max +0.85；负裕度 0 个 |
-| 有缺供的组合 | 1 688 个（EENS 最大 1.42 MWh、总和 826 MWh，与 v0.9–v0.10 相同；D 时长 0，M05 同刻提交对本批算无影响） |
+| 有缺供的组合 | 1 688 个（EENS 最大 1.42 MWh、总和 826 MWh，与 v0.9–v0.11 相同；D 时长 0，M05 同刻提交对本批算无影响） |
 | 这 1 688 个组合的最低 SOC | **全部 = 0.2 = SOC_bs**；其 soc_req 多为 0.10（931 个） |
 
-**解读**：本批算中的缺供**全部由策略门槛造成**，不是电量不够——储能守着黑启动预留 SOC_bs，柴发部分接管、带不全的部分记缺供（v0.9 口径）。按物理窗口 [SOC_min, SOC_max]，储能还有 (0.2 − 0.1) × 8 = 0.8 MWh 可放，而 EENS 最大只有 1.42 MWh。也就是说，对这个算例，“柴发在线时是否仍守 SOC_bs”比储能容量更决定 EENS（第 16 节问题 10）。
-
-### 9.2 组合枚举的实现与加速
-
-**组合** = 场景 × 模板 × 事件方案。每个（场景, 模板）对必含一条无事件的“基准”组合；`deterministic` 再加 1 条，`sweep` 加粗扫与细扫各起点。组合上界 = 场景数 × 模板数 × (1 + 粗扫起点数 + refine_top × (2·粗步长/细步长 − 2))，细扫与已算起点重合时不重算，实际组合数 ≤ 上界。
-
-**精确窗口拼接（不是近似）**：事件方案只在“第一个事件（计划离网则为预充起点）之前的步长边界”到“状态重新回到基准轨迹”这段改变轨迹。
-1. 对每个（场景, 模板）先跑一次全年无事件基准。
-2. 事件之前基准处于 G 态，L2 除 SOC 外没有记忆（无事件、柴发停、无切负荷闩锁），所以窗口从该步长边界、以基准 SOC 起算。
-3. 判定回归：在最后一个事件结束之后的某个步长边界，同时满足 G 态、无事件生效、柴发 OFF、SOC 与基准同刻相差 < 10⁻⁹。之后的轨迹与基准逐段相同，直接复用。
-4. 窗口先取 max(48 h, 事件跨度 + 48 h)，未回归则加倍，直到回归或到年末。
-5. 指标按可加性合成：组合指标 = 基准全年 − 基准[窗口] + 窗口。最低 SOC 取窗口与窗口外基准的最小值。
-例 20 对 6 个预设模板 × 3 种事件方案核对：拼接结果与全年整跑的各项电量指标差 < 10⁻⁹ MWh，末端 SOC 差 < 10⁻⁹。
-
-**包络 `envelope.csv`**：按基准步长（每小时或每 15 min）一行，对所有组合、与该步长重叠的所有段取各要素的最小 / 最大值（P_bess、P_grid、P_gen、P_curt、P_shed_non、P_unserved_imp、SOC_total）。基准行覆盖全年，窗口行只更新窗口所覆盖的步长。
-
-**分布**：`batch_summary.json` 对每个指标（EENS、切非重要负荷电量、弃电量、柴发电量、上 / 下网电量、孤网 / 失电 / 黑启动时长、最低 SOC）给出所有组合的 min / p50 / p90 / max（线性插值分位数）。注意：这是**组合集上的分布**，不是概率分布；扫描起点等权，不代表事件发生概率。
-
-**断面标签 `sections.json`**（交给 Step 2 潮流 / 短路）：每个标签取得分最大的那一段，附该段全部要素功率和来源组合；并列取较早时刻、较早组合。
-
-| 标签 | 得分 | 用途 |
-|---|---|---|
-| `peak_load` | 实供负荷 P_imp + P_non − 切除 − 缺供 | 峰荷断面 |
-| `max_import` / `max_export` | G 态 P_grid / −P_grid | 接入容量、反送 |
-| `re_high_load_low` | P_RE − 实供负荷 | 光大荷小（电压越上限、反向潮流） |
-| `soc_min` / `soc_max` | −SOC_total / SOC_total | 储能边界 |
-| `island_max_bess` | I、B 态 P_bess | 孤网储能最大出力（构网能力、短路电流） |
-| `island_max_gen` | I 态 P_gen | 孤网柴发最大出力 |
-| `n1_<kind>` | 设备事件生效期间的实供负荷 | N-1 断面 |
-
-**并行**：`--workers N` 按（场景, 模板）对分发到进程池；各对独立，结果合并后与串行一致。
+**解读**：本批算中的缺供**全部由策略门槛造成**，不是电量不够——储能守着黑启动预留 SOC_bs，柴发部分接管、带不全的部分记缺供（v0.9 口径）。按物理窗口 [SOC_min, SOC_max]，储能还有 (0.2 − 0.1) × 8 = 0.8 MWh 可放，而 EENS 最大只有 1.42 MWh。也就是说，对这个算例，“柴发在线时是否仍守 SOC_bs”比储能容量更决定 EENS（第 16 节问题 15）。
 
 ## 10 输入输出契约
 
@@ -472,7 +503,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `blackstart.stages, max_attempts, retry_interval_h` | 级、次、h | 默认 4 / 1 / 1/6 h（10 min，legacy 典型值） |
 | `blackstart.k16_mode, hold_h` | —、h | M11 之后的黑启动准入：`lookahead`（默认）/ `simple` / `off`；`hold_h` 默认 `null` = 取 `duration_h`（T_bs，默认 1 h）；显式填写时以填写值为准，填 0 即只要求撑过 T_bs（门槛为 `blackstart.soc_min`，要求全额供电），见第 4 节。取代 v0.6 的 `k16_after_m11`（true → `simple`，false → `off`） |
 | `template` | — | 预设 id、内联模板，或 `template.json` 路径（以 `.json` 结尾，相对 case.json） |
-| `events[]` ✏️ | — | `{kind, t_h, dur_h, ...}`，见第 8 节；`planned_islanding` 须填 `grid_available_during`（v0.11）；键名以 `_` 开头的视为注释 |
+| `events[]` ✏️ | — | `{kind, t_h, dur_h, ...}`，见第 8 节；`planned_islanding` 须填 `grid_available_during`（v0.12）；键名以 `_` 开头的视为注释 |
 | `disabled_rules` | — | 关闭的规则编号，如 `["M11"]` |
 | `max_device_events` | 个 | 同时生效的设备事件上限，默认 1 |
 
@@ -480,16 +511,18 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 ### 10.2 输出
 
+本节是**内部结果**（调试、复算用）。交付物见 10.5。
+
 | 文件 | 内容 |
 |---|---|
 | `timeseries.csv` | 每段一行（增加 L2 写给 L1 的边界列 `b_bess_p_max, b_bess_e_mwh, b_grid_import_max, b_grid_export_max, b_gen_cap_mw, b_bs_lambda, b_re_available`，供 B 使用）：`t_h, dt_h, mode, p_pv, p_wt, p_load_imp, p_load_non, p_bess, p_grid, p_gen, n_gen_on, p_curt, p_shed_non, p_unserved_imp, p_overshed, soc_end, bess_energy_limited,` `soc_total_end, e_stored_mwh, gen_state, flags, l2_codes, balance_err` |
 | `snapshots.json` | 事件时刻和 L2 动作时刻的状态快照（含 `codes`、`gen_state`、`soc_total`、`template`） |
-| `summary.json` ✏️ | 电量账本（各要素 MWh）、EENS、弃电量、孤网 / 失电时长、柴发运行时长、储能能量账残差、模式转换记录、ΣP 闭合误差；v0.11 增加 `event_soc`（每个离网事件一项：`kind, t_h, t_back_h, soc_req, e_req_mwh, soc_start, margin, status, short_at_h, truncated`，9.3） |
-| `feasibility.csv` ✏️ | 每段一行：`t_h, dt_h, mode, soc_total_lo, soc_total_hi, band_empty, p_bess_min, p_bess_max, p_grid_min, p_grid_max, p_gen_min, p_gen_max, violations`；`summary.json` 增加 `feasibility`（越界次数、按要素计数、空带段数）；v0.11 `violations` 可含 `FEASIBILITY_VIOLATION:obligation_break:<M03/M05/M09>` |
+| `summary.json` ✏️ | 电量账本（各要素 MWh）、EENS、弃电量、孤网 / 失电时长、柴发运行时长、储能能量账残差、模式转换记录、ΣP 闭合误差；v0.12 增加 `event_soc`（每个离网事件一项：`kind, t_h, t_back_h, soc_req, e_req_mwh, soc_start, margin, status, short_at_h, truncated`，9.4） |
+| `feasibility.csv` ✏️ | 每段一行：`t_h, dt_h, mode, soc_total_lo, soc_total_hi, band_empty, p_bess_min, p_bess_max, p_grid_min, p_grid_max, p_gen_min, p_gen_max, violations`；`summary.json` 增加 `feasibility`（越界次数、按要素计数、空带段数）；v0.12 `violations` 可含 `FEASIBILITY_VIOLATION:obligation_break:<M03/M05/M09>` |
 | `envelope.csv` | （`batch` 输出）每个基准步长一行：`t_h, <要素>_min, <要素>_max`，要素见 9.2 |
 | `sections.json` | （`batch` 输出）断面列表：`tag, score, combo, t_h, dt_h, mode, p_*, n_gen_on, soc_total_end, flags, events` |
-| `combos.csv` ✏️ | （`batch` 输出）每个组合一行：`scenario, template, plan`、9.2 所列指标、`min_soc`；v0.11 增加 `soc_req, soc_start, soc_margin, event_status`（基准组合为空） |
-| `batch_summary.json` ✏️ | （`batch` 输出）`timing`（总耗时、组合数、上界、窗口运行次数等）、`distributions`（v0.11 增加 `soc_margin`、`event_status`）、`scenarios`（各场景取用的年份、TMY 各月来源年、压力窗口位置） |
+| `combos.csv` ✏️ | （`batch` 输出）每个组合一行：`scenario, template, plan`、9.2 所列指标、`min_soc`；v0.12 增加 `soc_req, soc_start, soc_margin, event_status`（基准组合为空） |
+| `batch_summary.json` ✏️ | （`batch` 输出）`timing`（总耗时、组合数、上界、窗口运行次数等）、`distributions`（v0.12 增加 `soc_margin`、`event_status`）、`scenarios`（各场景取用的年份、TMY 各月来源年、压力窗口位置） |
 
 ### 10.3 前端面板契约（JSON Schema）
 
@@ -537,7 +570,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 |---|---|---|---|---|
 | 1 | 程序升级后停用旧键（v0.7 的 `k16_after_m11` 就是实例） | 旧 case 文件整份被拒，只看到“unknown key” | 停用键表 `RETIRED`：报错改为“已在 vX 停用，改用 …，可运行 schema migrate”；`migrate()` 自动改写，新键已存在时以新键为准 | 27b |
 | 2 | 前端按更新的契约写文件，后端还是旧版本 | 一串“unknown key”，看不出是版本问题 | 可选字段 `schema_version`（当前 1）；高于本程序版本时只报一条“请升级 fsm-mg” | 27c |
-| 3 | 前端校验器（Ajv）与本程序的子集校验器对同一文件判定不同 | 面板显示通过、后端拒绝，或反之 | 共用夹具 `tests/fixtures/contract.json`（41 例，合法与非法各半左右；v0.11 加 3 例：计划离网缺 / 带 `grid_available_during`，批算计划离网缺该字段）：pytest 用本程序校验，CI 的 `contract` 作业用 Ajv 8.20.0（`strict: false`，忽略 `x-` 注解）校验，两边都必须与预期一致 | 27a + CI |
+| 3 | 前端校验器（Ajv）与本程序的子集校验器对同一文件判定不同 | 面板显示通过、后端拒绝，或反之 | 共用夹具 `tests/fixtures/contract.json`（41 例，合法与非法各半左右；v0.12 加 3 例：计划离网缺 / 带 `grid_available_during`，批算计划离网缺该字段）：pytest 用本程序校验，CI 的 `contract` 作业用 Ajv 8.20.0（`strict: false`，忽略 `x-` 注解）校验，两边都必须与预期一致 | 27a + CI |
 | 4 | NaN / Infinity：Python 的 json 能读，且与 NaN 的任何比较都为假，`minimum` / `maximum` 检查会被绕过 | 非法数值进入计算 | 校验器先拒绝非有限数 | 27d |
 | 5 | oneOf 报错只给“都不匹配”，看不出错在哪个字段 | 用户无法定位 | 按 `kind`（事件）或 JSON 类型（模板：字符串 / 对象）找出用户所指的分支，完整报告该分支的错误；找不到时给最接近的一条 | 27e |
 | 6 | Windows 记事本或 Excel 保存的文件带 BOM | json / CSV 读取失败或首列名错位 | case、template、batch、曲线、气象文件一律按 `utf-8-sig` 读取 | 27f |
@@ -546,6 +579,63 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 9 | 数字写成字符串（`"0.5"`）、布尔写成数字 | 被拒 | 不做隐式转换（隐式转换会掩盖面板缺陷）；报错直接指出类型 | 夹具 |
 
 不做的事：不放宽为“未知键只告警”（拼错的字段会被静默按默认值计算，这正是严格模式要防的）；不做字符串到数字的自动转换。
+### 10.5 交付包 balance-output.v1
+
+原始需求见 `docs/contracts/balance-output.v1-requirements.md`，以那份文件为准；本节只写它与状态机内部量的对应，以及需求里没有写明、实现时必须先定下来的取值规则。
+
+**目录**：`out/<scenario_id>/` 下 7 个文件：`manifest.json`、`elements.json`、`states.json`、`timeseries.csv`、`events.csv`、`snapshots.csv`、`checks.json`。
+
+**元件类型**（`elements.json`，同一组场景完全一致）：
+
+| type_id | kind | rated_MW | unit_rated_MW / n_installed | 其他 |
+|---|---|---|---|---|
+| PV | pv | 曲线全年最大值（暂定，待确认第 16 节问题 12） | = rated_MW / 1 | — |
+| WIND | wind | 同上 | = rated_MW / 1 | — |
+| ESS | ess | `bess.p_mw` | = rated_MW / 1 | `ess_E_MWh`、`soc_min`、`soc_max` |
+| DG | dg | P_unit × (N_duty + N_standby) | P_unit / N_duty + N_standby | — |
+| LOAD_IMP / LOAD_NONIMP | load | 曲线全年最大值 | — | `load_class` = important / non_important |
+| GRID | grid | max(P_imp_max, P_exp_max) | — | `pcc_import_limit_MW`、`pcc_export_limit_MW` |
+
+`rated_MVA` 本步没有来源，暂取 rated_MW（PF = 1 的占位值），在 manifest 中注明。
+
+**状态码**（`states.json`，所有场景共用；待确认第 16 节问题 13）：第 1 层为 G / I / D / B；第 2 层为“第 1 层 + 当前生效的设备事件”，例如 `G_N1`、`I_DG_N1`、`I_ESS_DR`、`G_RE_DROP`。`state` 列填最细一层。同一时刻至多一个设备事件（第 8 节叠加规则），所以第 2 层不会组合爆炸。
+
+**timeseries.csv 列与内部量的对应**：
+
+| 交付列 | 内部量 / 规则 |
+|---|---|
+| `t_start_min`、`t_end_min`、`duration_h` | `t_h × 60`、`(t_h + dt_h) × 60`、`dt_h`；分钟值保留到 10⁻⁶ |
+| `state`、`grid_connected` | `mode` + 生效设备事件；G 为 true，I / D / B 为 false |
+| `event_id` | 区间起点恰为事件时刻时填该事件；区间处于设备事件生效期内时填该设备事件；否则留空 |
+| `window_id` | 区间落在 [start_min, recovery_end_min) 内时填窗口 ID |
+| `Pavail__PV__MW`、`Pavail__WIND__MW` | `p_pv`、`p_wt` 乘新能源骤降系数后的值；B 态并入前也按可用出力填，由弃电体现未并入 |
+| `Pcurt__PV__MW`、`Pcurt__WIND__MW` | 内部 `p_curt` 只有总量，**按两者可用出力比例分摊**（待确认第 16 节问题 14） |
+| `P__PV__MW`、`P__WIND__MW` | 可用 − 弃电 |
+| `on__PV`、`on__WIND` | 未处于脱网事件（k = 0）即为 1；夜间出力为 0 时仍为 1 |
+| `P__ESS__MW`、`on__ESS` | `p_bess`；PCS 在役（降额后功率上限 > 0）即为 1，功率为 0 时仍为 1 |
+| `SOC__ESS`、`E__ESS__MWh` | `soc_total_end`、`e_stored_mwh`（全站口径，含降额冻结电量） |
+| `P__DG__MW`、`on__DG` | `p_gen`；`gen_state = ON` 或 `p_gen > 0` 时为 1（STARTING 时为 0） |
+| `Pdem__LOAD_IMP__MW`、`P__LOAD_IMP__MW`、`Pshed__LOAD_IMP__MW` | `p_load_imp`、`p_load_imp − p_unserved_imp`、`p_unserved_imp`（B 态未恢复部分、D 态全部、柴发部分接管的缺额都计入 Pshed） |
+| `Pdem__LOAD_NONIMP__MW`、`P__LOAD_NONIMP__MW`、`Pshed__LOAD_NONIMP__MW` | `p_load_non`、`p_load_non − p_shed_non`、`p_shed_non` |
+| `P__GRID__MW` | `p_grid` |
+| `reference_source` | G → GRID；I → ESS（`on__ESS` = 1 时），否则 DG；B → ESS；**D → 空** |
+| `binding` | 由内部 `flags`、`l2_codes` 与边界列判定：`PCC_IMPORT_LIMIT` / `PCC_EXPORT_LIMIT`（下网 / 上网达限）、`SOC_MIN` / `SOC_MAX`（`SOC_LIMIT_CUT` 或段末到限）、`ESS_P_LIMIT`（\|p_bess\| = 功率上限）、`DG_MIN_LOAD`（`GEN_BELOW_MIN` / `GEN_MIN_LOAD_FORCED`）、`DG_P_LIMIT`（p_gen = 可用容量，本稿补充）、`CURTAIL`、`SHED`（切非重要负荷）、`UNSERVED`（重要负荷缺供，本稿补充）；分号分隔 |
+| `P__LOSS__MW` | 0 |
+| `residual_MW` | Σ电源 P + P__ESS + P__GRID − Σ负荷 P − 损耗；与内部 `balance_err` 一致 |
+| 扩展列（`ext__` 前缀，第 2 步可忽略） | `ext__overshed_MW`（过切量）、`ext__dg_units_on`、`ext__gen_state`、`ext__flags`、`ext__l2_codes` |
+
+**events.csv**：每个外部事件一行，每次模式转换一行。type 对应：`unplanned_islanding` → UNPLANNED_ISLANDING；`planned_islanding` → PLANNED_ISLANDING；`grid_derate` → N_1；`bess_derate`、`gen_unit_failure`、`re_drop` → 其他（`ESS_DERATE`、`DG_UNIT_FAIL`、`RE_DROP`）；M04 / M06 / M10 → RECONNECT；M07 → BLACKSTART；M05、M08、M09、M11 → 其他（type 填规则编号）。`affected` 填受影响的 type_id，`state_before` / `state_after` 填状态码。
+
+**snapshots.csv**：每个事件两行。PRE = 事件时刻之前那个区间的值，SOC 和储能电量取事件时刻的值；POST = 事件时刻之后那个区间的值（新边界条件下的分配结果）。事件把区间切开，所以两侧的区间已经存在，只需复制并把时长置为零。
+
+**checks.json**：需求中的 10 项，外加两项附加项（只报告，不计入合格判定）：曲线落在可行域 B 内（`feasibility.csv` 无越界）；储能能量账残差 = 0。
+
+需求条文需要两处解释，实现时按此执行，并在 checks.json 中写明：
+- 第 7 项“reference_source 对应电源 on = 1”：**D 态豁免**。全岛失电时没有参考源，reference_source 只能留空，不豁免的话 D 态区间必然判为不合格。
+- 第 3 项“SOC 在 [soc_min, soc_max] 内”：用全站 SOC 判定；降额期间可用部分的 SOC 由引擎保证在窗口内。
+
+**一周样例包**（交付顺序第 1 步）：`examples/m7_package/` 用一周合成数据，`horizon_min` = 10 080；导出一个 `year` 包（典型年基准 + 一次离网叠加一台柴发故障），以及一个 `window` 包（嵌入 2 天风光同枯），全部自检通过。样例包里 `horizon_min` 不等于 525 600，这是唯一的例外。
+
 ## 11 模块划分与仓库策略
 
 ```
@@ -561,9 +651,11 @@ fsm_mg/
   feasibility.py  # 可行域 B：功率框、SOC 可达带前向 / 反向递推、越界核对
   scenarios.py    # 气象年选择（Pxx、TMY-FS）、压力窗口查找与嵌入、负荷增长
   batch.py        # 组合枚举、组合上限、精确窗口拼接、包络、分布、多进程
-  sections.py     # 断面标签
+  sections.py     # 断面标签（批算辅助输出）
+  package.py      # balance-output.v1 写出：元件登记、状态码、列映射、事件与 PRE / POST 快照、窗口级与基准比对
+  checks.py       # 交付包 10 项自检 + 附加项；可单独对已有目录运行
   io.py           # 读 profiles、写输出
-  cli.py          # python -m fsm_mg run case.json --out dir；batch spec.json --out dir [--workers N]；schema validate / dump / migrate
+  cli.py          # python -m fsm_mg run case.json --out dir；batch spec.json --out dir [--workers N]；schema validate / dump / migrate；package（导出交付包）/ check（对已有交付包自检）
 tools/contract/   # Ajv 交叉核对脚本（CI 的 contract 作业）
 tests/fixtures/
   contract.json   # 前后端校验一致性夹具
@@ -577,7 +669,7 @@ tests/fixtures/
 
 ## 12 验算案例
 
-例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 与例 28 由 `tests/test_k16.py`、例 29 由 `tests/test_event_soc.py`、例 30 由 `tests/test_m6.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上，v0.11 起还要求没有 M03 / M05 / M09），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
+例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 与例 28 由 `tests/test_k16.py`、例 29 由 `tests/test_event_soc.py`、例 30 由 `tests/test_m6.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上，v0.12 起还要求没有 M03 / M05 / M09），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
 
 **例 1 并网盈余，储能优先（储能充电被能量截断）**
 P_imp = 1.5，P_non = 0.5，P_RE = 3.0 → P_net = −1.0 MW。储能 P_rated = 0.8 MW，E = 4 MWh，SOC = 0.90，SOC_max = 0.95，η_ch = 0.95；上网限值 0.5 MW。
@@ -681,14 +773,14 @@ P_unit = 1.0 MW，可用 3 台，p_min = 0.3；储能 P_rated = 1.0 MW。P_imp =
 **例 15 储能优先：离网前放空，A 失稳** ✏️
 P_imp = 0.8，P_non = 0.2。
 - A：[0, 1) 储能放 1.0 MW → E(1) = 2 − 1/0.95 = 0.947368；离网后放 1.0 MW 至 1 + (0.947368 − 0.4) × 0.95 = 1.52 h 到 SOC_min → **1.52 h 同刻 M05**；之后 D，3.08333 h M06。
-- B 沿该轨迹：I 段只有 [1, 1.52)，A 自身一致；越界只有 `obligation_break:M05`（1.52 h）。v0.10 的 I 段 [1.52, 2) 带缺供，B 折回 E(1) ≥ 1.242105 MWh，报 `p_bess`（0 h、1.52 h）和 `soc_total`（1 h）；v0.11 这部分改由 9.3 回答。
-- 9.3：窗口 [1, 3.08333)，义务 0.8 MW × 2.08333 h → E_req = 0.4 + 1.666667/0.95 = 2.154386 MWh，soc_req = 0.538596；soc_start = 0.236842，margin = −0.301754（状态 `OK`：储能功率与容量都够，是离网前放空了）。
+- B 沿该轨迹：I 段只有 [1, 1.52)，A 自身一致；越界只有 `obligation_break:M05`（1.52 h）。v0.10 的 I 段 [1.52, 2) 带缺供，B 折回 E(1) ≥ 1.242105 MWh，报 `p_bess`（0 h、1.52 h）和 `soc_total`（1 h）；v0.12 这部分改由 9.4 回答。
+- 9.4：窗口 [1, 3.08333)，义务 0.8 MW × 2.08333 h → E_req = 0.4 + 1.666667/0.95 = 2.154386 MWh，soc_req = 0.538596；soc_start = 0.236842，margin = −0.301754（状态 `OK`：储能功率与容量都够，是离网前放空了）。
 
 **例 16 孤网备用优先：A 落在 B 内，B 给出裕度**
 P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.5 以下）。
 - A：[0, 1) 储能不动作；离网 [1, 3.08333) 储能放 0.7 MW，M04 复网；无越界。
 - B：I 段强制 ≥ 0.5 MW × 2.08333 h → E(1) ≥ 0.4 + 1.041667/0.95 = 1.496491 MWh（SOC_total ≥ 0.374123）；[0, 1) 放电上限 (2 − 1.496491) × 0.95 = 0.478333 MW，充电下限 −1.0 MW（可从电网充）。
-- 🆕 9.3：soc_req = 0.374123（A 未失稳，B 的折回值与之相同），soc_start = 0.5。
+- 🆕 9.4：soc_req = 0.374123（A 未失稳，B 的折回值与之相同），soc_start = 0.5。
 
 **例 17 Pxx 选年**：10 个年份，风电恒定，年电量 1, 2, …, 10 MWh（年份 2001–2010）。
 - P90 = 第 10 百分位：位置 0.1 × 9 = 0.9 → 1 + 0.9 × (2 − 1) = 1.9 MWh → 最近的实际年为 2 MWh（2002）。
@@ -794,7 +886,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - (e) `bess_derate` 事件 `fraction = 1.0` 且多一个键 `unit`：报 `/events/0/fraction: 1.0 >= exclusiveMaximum 1` 和 `/events/0: unknown key 'unit'`，而不是“都不匹配”。内联模板 I 态链含 `grid.import` 报 `/template/chain/I/deficit/0` 的枚举错误。`soc_min = 1.2` 的错误详情为 `{pointer: /bess/soc_min, message: 1.2 > maximum 1, title: SOC 下限}`。
 - (f) case.json 与曲线 CSV 带 BOM、`gen.n_duty = 3.0`：正常读入，`n_duty` 为整数 3，曲线与无 BOM 版本相同。
 
-**例 29 事件窗口所需 SOC** 🆕（9.3）
+**例 29 事件窗口所需 SOC** 🆕（9.4）
 公共数据：E = 4 MWh，P_bess = 2 MW，η = 0.95，SOC 窗口 [0.1, 0.95]（E 窗口 [0.4, 3.8] MWh），T_enter = 300 s；t = 1 h 起非计划离网 4 h → 窗口 [1, 5.08333)，W = 4.08333 h；无新能源、无柴发（另有说明除外）。
 - (a) P_imp = 1.0：需放出 1.0 × 4.08333 / 0.95 = 4.29825 MWh，E_req = 4.69825 → soc_req = 1.174561 > 0.95 → `ENERGY_SHORT`。
 - (b) P_imp = 0.5、P_non = 1.0：soc_req = 0.1 + 0.5 × 4.08333 / 0.95 / 4 = 0.637281，`OK`；非重要负荷不是义务。
@@ -826,8 +918,10 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 | M2 | 守卫完善：计划离网 M02、柴发 SOC 启机与最小运行时间、cycle_charging、M11、储能并网回充到 SOC_isl（新增动作 `bess.charge_from_grid`）、储能降额时能量守恒 | 新增手算例 | 完成（例 4–10；新增示例 `examples/m2_planned`，Δt = 15 min） |
 | M3 | 黑启动 B（固定时长 + 线性恢复）与 M07–M10 | 失电—黑启动—复网算例 | 完成（例 11–14；示例 `examples/m3_blackstart`） |
 | M4 | 可行域 B（SOC 可达带反向递推） | 可行域包住 A 的全部曲线 | 完成（例 15–16；3 示例 × 6 模板全部落在 B 内） |
-| M5 | scenarios / batch / sections：组合枚举、包络、断面标签；性能（8760 h × 组合） | 6 模板 × 5 气象年在可接受时间内跑完 | 完成（例 17–21；示例 `examples/m5_batch`；全量 17 661 组合 4 进程 5.6 min；v0.11 加事件窗口 SOC 后 6.4 min ✏️） |
+| M5 | scenarios / batch / sections：组合枚举、包络、断面标签；性能（8760 h × 组合） | 6 模板 × 5 气象年在可接受时间内跑完 | 完成（例 17–21；示例 `examples/m5_batch`；全量 17 661 组合 4 进程 5.6 min；v0.12 加事件窗口 SOC 后 6.4 min ✏️） |
 | M6 | 前端契约（面板参数 → case.json / template.json 的 JSON Schema） | Schema 校验通过 | 完成（例 22–25；另加 batch.json 的 Schema；示例 `examples/m6_contract`） |
+| M7a | 交付包 balance-output.v1：`package.py`、`checks.py`、`run --package`；一周合成数据的 year 包与 window 包（10.5） | 两个包 10 项自检全部通过；交第 2 步联调 | 待实现 |
+| M7b | `batch` 按 9.3 的导出范围批量写包；全部场景全年 8760 h | 全部包自检通过；导出耗时与磁盘占用记录 | 待实现 |
 
 性能记录：8760 h、Δt = 1 h、单次离网事件，单次运行约 0.15 s（约 9 250 段，纯 Python；M5 去掉逐段 `asdict` 并缓存模板门槛，提速约 1.8 倍）。含一次 30 h 离网、M11 + 黑启动的 8760 h 算例同样约 0.15–0.3 s。
 
@@ -857,7 +951,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - 柴发部分接管时，缺额按连续量记为重要负荷缺供，相当于假设重要负荷可以按任意比例分块切除，且柴发能独立构网、带住剩余负荷。实际工程中重要负荷分路有限、切除是离散的，柴发单机构网还受冲击负荷和频率稳定约束（Step 5–8 校核）。B 期间柴发仍不参与（柴发黑启动属后续扩展）。
 - M08 后的预留门槛降为 `blackstart.soc_min` 后，同一次停电只有一次有效的黑启动机会；`hold_h` = 0 时可能在夜间过早用掉这次机会（第 4 节 m3 对比）。
 - 可行域 B 依附于 A 的模式轨迹，不是全局可行集；用的是物理 SOC 窗口 [SOC_min, SOC_max]，不含 SOC_bs、SOC_isl 等策略门槛。
-- 🆕 事件窗口所需 SOC（9.3）是松弛下的**必要条件**：柴发不计最小负载 / 最小运行时间 / 启停门槛，盈余全部可充，不计黑启动和策略门槛；A 的 margin ≥ 0 并不保证 A 不缺供（例 29i）。储能降额只减 P，不减 E 窗口（偏乐观）。窗口只覆盖离网事件本身，不含离网前的预充过程（计划离网的预充可行性仍由 M02 顺延逻辑体现）。
+- 🆕 事件窗口所需 SOC（9.4）是松弛下的**必要条件**：柴发不计最小负载 / 最小运行时间 / 启停门槛，盈余全部可充，不计黑启动和策略门槛；A 的 margin ≥ 0 并不保证 A 不缺供（例 29i）。储能降额只减 P，不减 E 窗口（偏乐观）。窗口只覆盖离网事件本身，不含离网前的预充过程（计划离网的预充可行性仍由 M02 顺延逻辑体现）。
 - 🆕 M05 同刻提交后，储能功率 < 重要负荷净需求的情形在离网瞬间即进入 D，不再计“储能带一部分”的部分供电；这与“储能是唯一构网电源”的假设一致。若实际有其他构网电源（柴发在线），则按 v0.9 的部分接管处理，不触发 M05。
 - TMY 用简化 FS 统计量（只看风、光日电量，无温度 / 湿度权重和持续性筛选），各月来自不同年，**月份接缝处** SOC 和负荷会有不连续；接缝附近的事件结果要谨慎解读。
 - 压力窗口按同一日历位置嵌入，窗口两端同样有接缝；窗口不跨年。
@@ -866,17 +960,24 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - Schema 只表达单字段约束；跨字段规则只在 Python 端执行。前端若只用 Schema 校验，提交后仍可能被后端拒绝，应调用 `schema validate` 或同样实现 `x-cross-field` 中列出的规则。
 - 校验器只支持上面列出的关键字子集，不支持远程 `$ref`、`format`、`dependentRequired` 等；Schema 新增关键字时须同步扩展校验器（例 22 会因生成结果变化而提示），并在夹具中加用例，由 Ajv 交叉核对。
 - Ajv 交叉核对只覆盖夹具中的情形，不是形式化等价证明；跨字段规则（第 2 层）只在 Python 端，Ajv 不核。
+- 交付包的新能源弃电按 PV / WIND 可用出力比例分摊，不是由调度逻辑决定的；`rated_MW`（新能源、负荷）暂取曲线最大值，`rated_MVA` 暂取 rated_MW。
+- 交付包只导出 9.3 所列组合；其余扫描组合只有指标，没有逐区间数据。
 - 本稿只做思路与接口约定，所有数值都是合成数据，不能用于工程结论。
 
 ## 16 待确认问题 ✏️
 
 1. **柴发投运后的出力次序**：已确认（v0.7）。柴发 ON 后先按策略定 P_gen⁰，储能吸收残差；柴发未投运时按模板链“储能先放、柴发补缺”。
-2. ✏️ **计划离网的默认口径**：已确认（v0.11），`grid_available_during` 改为必填、无默认值（第 8 节、例 30）。
-3. ✏️ **黑启动预留在 G 态是否生效**：已确认维持现状（v0.11）：`blackstart.enabled` 时 G 态放电也守 SOC_bs（沿用 legacy V1.5），不拆开关。
-4. ✏️ **M05 的提交时刻**：已确认（v0.11），同刻提交（第 4 节；例 9b、13、14、15）。
+2. ✏️ **计划离网的默认口径**：已确认（v0.12），`grid_available_during` 改为必填、无默认值（第 8 节、例 30）。
+3. ✏️ **黑启动预留在 G 态是否生效**：已确认维持现状（v0.12）：`blackstart.enabled` 时 G 态放电也守 SOC_bs（沿用 legacy V1.5），不拆开关。
+4. ✏️ **M05 的提交时刻**：已确认（v0.12），同刻提交（第 4 节；例 9b、13、14、15）。
 5. **K16 口径与黑启动后的下限**：已确认（v0.7 前瞻判断；v0.9 M08 后下限降为 `blackstart.soc_min`）。柴发容量不足时继续运行、记缺供，也已确认（v0.9）。
-6. ✏️ **B 是否需要“全局可行集”版本**：已确认（v0.11），先做轻量版：事件窗口所需 SOC（9.3、例 29）。完整版（模式轨迹作决策变量的 LP / MILP）留到后续。
-7. ✏️ **窗口回归判据**：已确认维持精确拼接（v0.11），不提供容差选项。
+6. ✏️ **B 是否需要“全局可行集”版本**：已确认（v0.12），先做轻量版：事件窗口所需 SOC（9.4、例 29）。完整版（模式轨迹作决策变量的 LP / MILP）留到后续。
+7. ✏️ **窗口回归判据**：已确认维持精确拼接（v0.12），不提供容差选项。
 8. **前端契约的严格程度**：已确认保持严格（v0.8），防护见 10.4。
 9. **`hold_h` 的默认值**：已确认（v0.10），默认与 T_bs 绑定（1 h）。
-10. 🆕 **柴发在线、部分接管时，储能是否还守 SOC_bs**：当前守（v0.9 口径：储能停在门槛，柴发带不全的部分记缺供）。9.3 的批算结果显示 M5 示例的全部缺供都发生在 SOC = SOC_bs 时。可选：柴发在线时放电下限降到 `blackstart.soc_min`（预留只在“无构网电源”时才有意义，柴发在线时孤网不会全黑）；代价是柴发随后跳闸时可能已无黑启动电量。需要你确认是否改，或作为模板 / 配置开关。
+10. **压力场景的 `probability`**：默认取 batch.json 中用户填写的权重，未填时为 null（典型年固定 1.0）。是否要按 Pxx 口径自动给权重（例如 P10 / P90 年各 0.1）？
+11. **交付包的导出范围**：默认按 9.3 导出“基准 + 确定性最恶劣 + 扫描前 3”，事件组合作为以基准为 base 的 window 包。全部组合都导出不可行（约 1.5 亿行），请确认这个范围，或给出第 2 步需要的组合。
+12. **新能源和负荷的 `rated_MW`**：默认取曲线全年最大值。如果有装机容量（PV 的 MWp、风机台数 × 单机容量），应改为装机值，否则自检第 4 项的上限偏紧。
+13. **states.json 第 2 层的划分**：默认“第 1 层 + 生效设备事件”，state 填最细一层。第 2 步按 state 分层时，第 2 层的区间可能很少，是否需要合并？
+14. **新能源弃电的分摊**：默认按 PV / WIND 可用出力比例分摊。若希望“先弃光后弃风”之类的固定次序，需要在模板里加一项。
+15. 🆕 **柴发在线、部分接管时，储能是否还守 SOC_bs**：当前守（v0.9 口径：储能停在门槛，柴发带不全的部分记缺供）。9.4 的批算结果显示 M5 示例的全部缺供都发生在 SOC = SOC_bs 时。可选：柴发在线时放电下限降到 `blackstart.soc_min`（预留只在“无构网电源”时才有意义，柴发在线时孤网不会全黑）；代价是柴发随后跳闸时可能已无黑启动电量。需要你确认是否改，或作为模板 / 配置开关。

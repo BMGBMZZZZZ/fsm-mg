@@ -1,4 +1,4 @@
-"""Event-window required SOC (v0.11, docs/step1-design.md §9.3, 例 29).
+"""Event-window required SOC (v0.12, docs/step1-design.md §9.4, 例 29).
 
 Common data: E = 4 MWh, P_bess = 2 MW, eta = 0.95, SOC window [0.1, 0.95] (E window [0.4, 3.8] MWh),
 T_enter = 300 s, unplanned islanding t = 1 h for 4 h -> window [1, 5 + 1/12) h = 4.0833 h, no RE, no gen.

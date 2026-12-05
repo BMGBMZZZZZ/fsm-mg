@@ -107,7 +107,7 @@ def test_case20_window_splice_equals_full_run(tid):
         a, b = _metrics(sp), _metrics(full.rows)
         assert max(abs(a[k] - b[k]) for k in a) < 1e-9
         assert sp[-1]["soc_end"] == pytest.approx(full.rows[-1]["soc_end"], abs=1e-9)
-        # v0.11 §9.3: the window run gives the same event-window requirement and start SOC as the full run
+        # v0.12 §9.4: the window run gives the same event-window requirement and start SOC as the full run
         (x,), (y,) = w.event_soc, full.event_soc
         assert (x["t_h"], x["status"]) == (y["t_h"], y["status"])
         assert abs(x["soc_req"] - y["soc_req"]) < 1e-9 and abs(x["soc_start"] - y["soc_start"]) < 1e-9

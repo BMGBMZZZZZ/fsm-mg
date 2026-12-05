@@ -15,11 +15,11 @@ Hard SOC window is [soc_min, soc_max] (policy floors SOC_bs / SOC_isl are not ph
 Energy is tracked as total stored energy E_tot (MWh) so that BESS derating (frozen pools)
 stays continuous. See docs/step1-design.md §9.
 
-v0.11: M05 / M09 are committed at the instant the obligation fails, so A no longer carries an
+v0.12: M05 / M09 are committed at the instant the obligation fails, so A no longer carries an
 I / B row with the shortfall; the D rows that follow have no obligation. check_run therefore also
 flags the instant A itself dropped to D (M03 / M05 / M09) as element `obligation_break`. Whether the
 SOC at the event start was enough for the whole event window, independent of A's modes, is the
-event-window check `event_soc_requirement` (§9.3).
+event-window check `event_soc_requirement` (§9.4).
 """
 from __future__ import annotations
 
@@ -170,7 +170,7 @@ def segment_bounds(case, b, soc: float, dt_h: float) -> dict[str, tuple[float, f
     }
 
 
-# ------------------------------------------------------------------ event-window required SOC (v0.11, §9.3)
+# ------------------------------------------------------------------ event-window required SOC (v0.12, §9.4)
 def event_window(case: Case, ev) -> tuple[float, float]:
     """[t_i, t_back): the span over which the critical load must be held from the BESS, RE and gen.
     Unplanned, or planned with the grid going away (grid_available_during = false): t_end + T_enter;

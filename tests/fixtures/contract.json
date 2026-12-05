@@ -929,7 +929,7 @@
    }
   },
   {
-   "name": "bad planned_islanding without grid_available_during (v0.11 required)",
+   "name": "bad planned_islanding without grid_available_during (v0.12 required)",
    "schema": "case",
    "valid": false,
    "data": {

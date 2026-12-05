@@ -81,7 +81,7 @@ def test_case12b_m10_disabled_finishes_b_then_m04():
 # 例 13: M05 path (no K16), B runs out of energy -> M09 at the instant the BESS hits SOC_min
 def test_case13_blackstart_energy_insufficient_m09():
     res = run(_case(disabled=["M11"]), _prof(pv_from=99))
-    # v0.11: M05 at the instant the reserve is held (1.38 h, SOC = SOC_bs), M07 at the same instant
+    # v0.12: M05 at the instant the reserve is held (1.38 h, SOC = SOC_bs), M07 at the same instant
     t_floor = 1.88 + (0.19 - 0.125 * 0.25 - 0.375 * 0.25) / 0.625                        # 1.984 h
     assert _rules(res) == [("M01", 1.0), ("M05", 1.38), ("M07", 1.38), ("M09", round(t_floor, 6)),
                            ("M06", round(5.0 + TE, 6))]
@@ -95,7 +95,7 @@ def test_case13_blackstart_energy_insufficient_m09():
 def test_case14_retry_after_power_shortfall():
     c = _case(disabled=["M11"], bess={"p_mw": 0.5}, blackstart={"max_attempts": 2})
     res = run(c, _prof(pv_from=99))
-    # v0.11: P_bess = 0.5 < P_imp = 1.0 -> critical unserved from the islanding instant: M05 and M07 at 1.0 h
+    # v0.12: P_bess = 0.5 < P_imp = 1.0 -> critical unserved from the islanding instant: M05 and M07 at 1.0 h
     t_retry = 1.5 + 1 / 6                                                                  # 1.666667
     assert _rules(res) == [("M01", 1.0), ("M05", 1.0), ("M07", 1.0), ("M09", 1.5),
                            ("M07", round(t_retry, 6)), ("M09", round(t_retry + 0.5, 6)),
