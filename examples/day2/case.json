@@ -1,0 +1,14 @@
+{
+  "_note": "合成数据（synthetic），只用于打通流程，不能用于工程结论。48 h，第 18 h 起非计划离网 4 h，期间第 19 h 起 1 台常用柴发故障 2 h。",
+  "horizon": {"step_h": 1.0, "hours": 48},
+  "profiles": "profiles.csv",
+  "bess": {"p_mw": 1.5, "e_mwh": 6.0, "soc0": 0.6, "soc_min": 0.1, "soc_max": 0.95, "soc_isl": 0.5, "eta_ch": 0.95, "eta_dis": 0.95},
+  "grid": {"p_import_max_mw": 4.0, "p_export_max_mw": 1.0, "allow_export": true},
+  "gen": {"p_unit_mw": 0.8, "n_duty": 3, "n_standby": 1, "p_min_pu": 0.3, "allow_in_G": false, "policy_I": "load_following"},
+  "loads": {"soc_restore": 0.6, "soc_shed": 0.2, "t_off_min_h": 1.0},
+  "template": "reserve_first__load_following",
+  "events": [
+    {"kind": "unplanned_islanding", "t_h": 18.0, "dur_h": 4.0},
+    {"kind": "gen_unit_failure", "t_h": 19.0, "dur_h": 2.0, "units": 1}
+  ]
+}

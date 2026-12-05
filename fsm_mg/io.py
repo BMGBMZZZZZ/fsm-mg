@@ -1,0 +1,34 @@
+"""Read profiles, write outputs (timeseries.csv, snapshots.json, summary.json)."""
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+
+PROFILE_COLUMNS = ("pv_mw", "wt_mw", "load_imp_mw", "load_non_mw")
+
+
+def read_profiles(path: str | Path) -> list[dict]:
+    rows = []
+    with open(path, newline="", encoding="utf-8") as f:
+        for i, r in enumerate(csv.DictReader(f)):
+            missing = [c for c in PROFILE_COLUMNS if c not in r]
+            if missing:
+                raise ValueError(f"profiles row {i}: missing columns {missing}")
+            rows.append({c: float(r[c]) for c in PROFILE_COLUMNS})
+    return rows
+
+
+def write_outputs(result, out_dir: str | Path) -> Path:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    if result.rows:
+        with open(out / "timeseries.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(result.rows[0]))
+            w.writeheader()
+            w.writerows(result.rows)
+    (out / "snapshots.json").write_text(json.dumps(result.snapshots, ensure_ascii=False, indent=2), encoding="utf-8")
+    summary = result.summary()
+    summary["transitions_log"] = result.transitions
+    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
