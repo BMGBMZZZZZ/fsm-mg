@@ -23,7 +23,7 @@ python -X utf8 history/stage1/verify_evidence.py
 node history/ems/verify.cjs
 ```
 
-宿主历史报告的 234、238、251 项对应不同版本和测试集合，含年度调度、工作台等宿主功能。当前独立引擎有 136 项自动测试，其中 12 项为 V1.9 对照 IEEE 标准的校核与报告（[`tests/ieee.test.cjs`](../tests/ieee.test.cjs)），10 项为 V1.10 的柴发黑启动（[`tests/blackstart_genset.test.cjs`](../tests/blackstart_genset.test.cjs)），10 项为 V1.11 的 F04、机组燃料核减与低负荷时限（[`tests/genset_fuel_f04.test.cjs`](../tests/genset_fuel_f04.test.cjs)），10 项为 V1.12 的 F09 储能接管与共用储油罐（[`tests/storage_takeover_tank.test.cjs`](../tests/storage_takeover_tank.test.cjs)），9 项为 V1.13、V1.14 的两级油箱、输油泵电源与定值区（含自动切区）（[`tests/day_tank_settings.test.cjs`](../tests/day_tank_settings.test.cjs)）。18 项为 V1.15 的孤网功率平衡派生动作（[`tests/power_balance.test.cjs`](../tests/power_balance.test.cjs)）。三例覆盖统计仅计原样输入中 `status=committed` 的记录，未计入负向测试构造的事件。三例未触发的 18 条已启用规则由 [合成规则用例](../tests/rules.test.cjs) 各至少实际提交一次，2026-11 的引擎修订见[修订记录](../docs/engine-review.md)。
+宿主历史报告的 234、238、251 项对应不同版本和测试集合，含年度调度、工作台等宿主功能。当前独立引擎有 146 项自动测试，其中 12 项为 V1.9 对照 IEEE 标准的校核与报告（[`tests/ieee.test.cjs`](../tests/ieee.test.cjs)），10 项为 V1.10 的柴发黑启动（[`tests/blackstart_genset.test.cjs`](../tests/blackstart_genset.test.cjs)），10 项为 V1.11 的 F04、机组燃料核减与低负荷时限（[`tests/genset_fuel_f04.test.cjs`](../tests/genset_fuel_f04.test.cjs)），10 项为 V1.12 的 F09 储能接管与共用储油罐（[`tests/storage_takeover_tank.test.cjs`](../tests/storage_takeover_tank.test.cjs)），9 项为 V1.13、V1.14 的两级油箱、输油泵电源与定值区（含自动切区）（[`tests/day_tank_settings.test.cjs`](../tests/day_tank_settings.test.cjs)）。28 项为 V1.15、V1.16 的孤网功率平衡派生动作（[`tests/power_balance.test.cjs`](../tests/power_balance.test.cjs)）。三例覆盖统计仅计原样输入中 `status=committed` 的记录，未计入负向测试构造的事件。三例未触发的 18 条已启用规则由 [合成规则用例](../tests/rules.test.cjs) 各至少实际提交一次，2026-11 的引擎修订见[修订记录](../docs/engine-review.md)。
 
 ## 可见的资料缺口
 

@@ -2,8 +2,8 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文件版本 | 定稿 v1.10，2026-12-05（第 1～10 节为 v1.2 定稿时的内容，第 11～17 节为其后增补） |
-| 适用对象 | TR4 单岛模型 V1.15（由 V1.2 逐版修订；第 1～10 节按 V1.8 记述），以及 `engine/core` 回放引擎（迁入时为 2.0.0） |
+| 文件版本 | 定稿 v1.11，2026-12-05（第 1～10 节为 v1.2 定稿时的内容，第 11～18 节为其后增补） |
+| 适用对象 | TR4 单岛模型 V1.16（由 V1.2 逐版修订；第 1～10 节按 V1.8 记述），以及 `engine/core` 回放引擎（迁入时为 2.0.0） |
 | 项目条件 | 矿区并离网型微电网，并网点（PCC）35 kV，电力调度机构逐次许可；标准体系为国标与 IEC |
 | 本版更新 | 模型 V1.8：平衡储能耗尽且有在线机组时，按可达出力自动判定 F03 接管或 M05 失电；柴发黑启动与 F04 列入扩展阶段，计划见第 8.1 节（第 1、4、5、7～10 节） |
 | 中间稿 | v0.1～v0.4 的修订过程见文末“版本记录” |
@@ -577,10 +577,28 @@ node history/ems/verify.cjs
 
 仍未覆盖：缺额瞬间的频率与低频减载时序、前瞻调度、爬坡速率、无功与电压；`result.totals` 未并入弃电量（在 `result.powerBalance` 中）。
 
+## 18 V1.16：退出保护、恢复与并机的派生、弃电优先级
+
+本节为摘要，参数、判据、假设见[对照 IEEE 标准的差距分析](ieee-alignment.md)第 15 节，验算案例见第 14.4 节。三项均由用户确认。
+
+| 项目 | 实施 | 性质 |
+| --- | --- | --- |
+| 退出保护 | `exitGuard`：功率、电量（`coverHours`，默认 2 h）、可选 `minSoc` | 默认值为项目默认值，待确认 |
+| 负荷恢复 | 派生 L02、L03，按 `restMs` 计 T_rest；容量不足时补发起动请求 | `autoRestore` 默认开 |
+| 机组步序 | 引擎所起机组的 U02、U03、U04，引擎所停机组的 U07 | `autoSequence` 默认开 |
+| 弃电优先级 | `curtailOrder`，未列出的按 `config.sources` 次序 | 取代 V1.15 的等比例 |
+
+相对 V1.15 的行为变化：弃电由等比例改为按次序；机组退出须过保护条件；配置了 `restMs` 的项目会自动恢复负荷。
+
+改动文件：`engine/core/state_machine.cjs`（`autoSequenceStep`、`autoRestoreStep`、`balanceDue`，`balancedFlows` 中的退出保护与弃电次序），`engine/model/TR4_V1_16.scxml` 及其 AST（由 `TR4_V1_15` 改名，只更新头部说明与模型名），`engine/model/transition_rules.json`（版本 1.16，`runtime.power_balance` 补充），`engine/core/model_integrity.cjs`，`tests/power_balance.test.cjs`，`examples/island-power-balance.json`，以及各说明文件。
+
+复验结果：AST 与 SCXML 逐字节一致；146 项测试全部通过；V1.14 及以前的八个算例输出逐字节不变；回执仅 `ruleTableVersion` 变为 1.16；历史凭证与 EMS 历史执行器的哈希一致。检查点指纹随引擎文件变化，V1.15 保存的检查点不能在 V1.16 上恢复。
+
 ## 版本记录
 
 | 文件版本 | 日期 | 模型版本 | 内容 |
 | --- | --- | --- | --- |
+| 定稿 v1.11 | 2026-12-05 | V1.16 | 机组退出保护 `exitGuard`；负荷恢复与机组步序由引擎派生；弃电按 `curtailOrder`；新增第 18 节 |
 | 定稿 v1.10 | 2026-12-05 | V1.15 | `config.powerBalance`：孤网功率缺额派生切负荷，盈余派生机组降出力、退出与弃电，多源分担；并网态储能限幅；新增第 17 节 |
 | 定稿 v1.9 | 2026-12-05 | V1.14 | 输油泵电源 `transferSupply`（默认独立电源，D、B 态照常输油）；输油按理想条件；`settingGroups.autoSwitch` 自动切区；新增第 16 节 |
 | 定稿 v1.8 | 2026-12-05 | V1.13 | 燃料改为储油罐与日用油箱两级，失电时输油停止；定值区可按在线源组合给出，F09 留痕列出要求的定值区；`essTakeover.reserveRatio` 默认 0.2；新增第 15 节 |

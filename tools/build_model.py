@@ -10,8 +10,8 @@ from pathlib import Path
 
 
 MODEL_DIR = Path(__file__).resolve().parents[1] / "engine" / "model"
-SOURCE = MODEL_DIR / "TR4_V1_15.scxml"
-OUTPUT = MODEL_DIR / "TR4_V1_15.scxml.json"
+SOURCE = MODEL_DIR / "TR4_V1_16.scxml"
+OUTPUT = MODEL_DIR / "TR4_V1_16.scxml.json"
 NS = "{http://www.w3.org/2005/07/scxml}"
 
 

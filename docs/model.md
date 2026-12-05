@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.15
+# 单岛状态机模型 V1.16
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -106,7 +106,14 @@
 - **并网态。** 公网平衡时只把储能计划出力限在功率和能量范围内。
 - **不做前瞻。** 机组因盈余退出后负荷回升，会转为切负荷。
 
-[岛级模型原文](../engine/model/TR4_V1_15.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.16（2026-12-05）。** 转换结构与规则行不变，均在 `config.powerBalance` 之下，由用户确认。
+
+- **退出保护。** 机组因盈余退出前，须满足：无新能源时其余源带得动当前负荷；储能可用电量够 `exitGuard.coverHours` 小时（默认 2 h，项目默认值，待确认）；可另设 `exitGuard.minSoc`。不满足时机组保持最小出力并弃电。
+- **负荷恢复。** 可控源带得动、SOC 已回到 SOC_shed + ΔSOC 以上时，引擎派生 L02，按 `config.restMs` 计 T_rest；其间条件失效派生 L03。
+- **机组步序。** 引擎请求起动的机组，其 U02、U03、U04 按起动、暖机时长派生；引擎令其退出的机组按冷却时长派生 U07。
+- **弃电优先级。** `curtailOrder` 列出先弃的新能源编号或类型。
+
+[岛级模型原文](../engine/model/TR4_V1_16.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -135,6 +142,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.16 可选参数 | `config.powerBalance.exitGuard`（`coverHours` 小时、`minSoc` 0～1）、`autoRestore`、`autoSequence`（布尔）、`curtailOrder`（编号或类型的数组） | 机组退出保护、负荷恢复与机组步序的派生、弃电优先级。`coverHours` 默认 2，两个开关默认开 |
 | V1.15 可选参数 | `config.powerBalance`（`enabled`、`gensetExit`，均为布尔） | 孤网功率越限时派生切负荷、机组退出、弃电和源间再分配。未配置时越限即停算 |
 | V1.14 可选参数 | `config.fuelTanks[].transferSupply`（`independent` 或 `bus`）；`config.settingGroups.autoSwitch`（布尔） | 输油泵电源；保护定值区自动切换。默认分别为 `independent` 与不自动切区 |
 | V1.13 可选参数 | `config.units[].fuel.dayTank`（`tankL`、`levelL`、`unusableL`、`holdL` 升，`lowHours` 小时）；`settingGroups.required` 的键可为 G0、GG、IE、IEG、IG | 日用油箱；按在线源组合给定值区。`essTakeover.reserveRatio` 默认 0.2 |

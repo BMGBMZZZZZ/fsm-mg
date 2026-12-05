@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        version="1.0" datamodel="ecmascript"
-       name="TR4IslandModeV115" initial="UNINITIALIZED">
+       name="TR4IslandModeV116" initial="UNINITIALIZED">
   <!--
+    V1.16（2026-12-05）相对 V1.15 的改动：转换结构与规则行不变。config.powerBalance 的派生动作补充如下（用户确认）：
+    机组因盈余退出前须过保护条件（无新能源时其余源带得动负荷、储能电量够 coverHours 小时，可另设 SOC 下限）；
+    负荷恢复（L02、L03）与引擎请求起动或令其退出的机组的 U02、U03、U04、U07 由引擎按计时派生；弃电按优先级。
+
     V1.15（2026-12-05）相对 V1.14 的改动：转换结构与规则行不变。配置 config.powerBalance 后，孤网功率越限由回放引擎派生动作（用户确认）：
     缺额先切负荷（L01 capacity，切尽仍不足则 L04、M05），再请求备用机组起动，不允许储能短时过载；
     盈余依次为储能充电、机组降到最小出力、非参考机组退出（U05、U06）、弃电。未配置时结果不变。

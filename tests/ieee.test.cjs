@@ -91,7 +91,7 @@ test('every M rule is mapped to an IEEE 2030.7 dispatch mode or marked as having
     const text = rulesTable.runtime.ieee_mapping.transitions[id];
     assert.ok(expected === null ? text.startsWith('无对应项') : text.startsWith(expected), id + ': ' + text);
   }
-  assert.equal(rulesTable.version, '1.15');
+  assert.equal(rulesTable.version, '1.16');
 });
 
 // ---- Reconnection: IEEE Std 1547.4-2011 4.4.4, IEEE Std 2030.7-2017 7.2.4 -------------------

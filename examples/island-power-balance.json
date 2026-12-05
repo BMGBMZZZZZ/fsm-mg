@@ -43,7 +43,7 @@
       ],
       "bs": 0.2,
       "shed": 0.25,
-      "start": null,
+      "start": 0.3,
       "delta": 0.02
     },
     "units": [
@@ -83,7 +83,17 @@
         ]
       }
     },
-    "powerBalance": {}
+    "powerBalance": {
+      "curtailOrder": [
+        "pv"
+      ],
+      "exitGuard": {
+        "coverHours": 2
+      }
+    },
+    "startUnit": "DG1",
+    "autoStartPermitted": true,
+    "restMs": 60000
   },
   "unitRanges": {
     "DG1": {
