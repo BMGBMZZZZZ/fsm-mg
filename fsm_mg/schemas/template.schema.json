@@ -1,0 +1,222 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/BMGBMZZZZZ/fsm-mg/schemas/template.schema.json",
+ "title": "fsm-mg template.json（分配模板）",
+ "type": "object",
+ "properties": {
+  "id": {
+   "type": "string",
+   "minLength": 1,
+   "title": "模板 id",
+   "default": "custom"
+  },
+  "chain": {
+   "type": "object",
+   "title": "分配链（每个模式、每个方向的动作次序）",
+   "properties": {
+    "G": {
+     "type": "object",
+     "title": "并网 G",
+     "properties": {
+      "deficit": {
+       "type": "array",
+       "title": "缺额（deficit）动作次序",
+       "items": {
+        "enum": [
+         "bess.discharge",
+         "grid.import",
+         "gen",
+         "bess.charge_from_grid"
+        ]
+       },
+       "uniqueItems": true
+      },
+      "surplus": {
+       "type": "array",
+       "title": "盈余（surplus）动作次序",
+       "items": {
+        "enum": [
+         "bess.charge",
+         "grid.export",
+         "bess.charge_from_grid"
+        ]
+       },
+       "uniqueItems": true
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    },
+    "I": {
+     "type": "object",
+     "title": "孤网 I（不得含电网动作）",
+     "properties": {
+      "deficit": {
+       "type": "array",
+       "title": "缺额动作次序",
+       "items": {
+        "enum": [
+         "bess.discharge",
+         "gen"
+        ]
+       },
+       "uniqueItems": true
+      },
+      "surplus": {
+       "type": "array",
+       "title": "盈余动作次序",
+       "items": {
+        "enum": [
+         "bess.charge"
+        ]
+       },
+       "uniqueItems": true
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "description": "只有 G、I 有可分配资源；兜底（切非重要负荷 → 重要负荷缺供；弃电）固定，不写进模板"
+  },
+  "gate": {
+   "type": "object",
+   "title": "门槛（gate）：键为 动作 或 动作@模式",
+   "properties": {},
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    },
+    "^bess\\.discharge(@(G|I))?$": {
+     "type": "object",
+     "title": "放电下限",
+     "properties": {
+      "soc_min": {
+       "anyOf": [
+        {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        {
+         "enum": [
+          "SOC_min",
+          "SOC_max",
+          "SOC_isl",
+          "SOC_bs",
+          "SOC_restore"
+         ]
+        }
+       ],
+       "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    },
+    "^bess\\.charge(@(G|I))?$": {
+     "type": "object",
+     "title": "充电上限",
+     "properties": {
+      "soc_max": {
+       "anyOf": [
+        {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        {
+         "enum": [
+          "SOC_min",
+          "SOC_max",
+          "SOC_isl",
+          "SOC_bs",
+          "SOC_restore"
+         ]
+        }
+       ],
+       "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    },
+    "^bess\\.charge_from_grid(@G)?$": {
+     "type": "object",
+     "title": "并网回充目标",
+     "properties": {
+      "soc_max": {
+       "anyOf": [
+        {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
+        },
+        {
+         "enum": [
+          "SOC_min",
+          "SOC_max",
+          "SOC_isl",
+          "SOC_bs",
+          "SOC_restore"
+         ]
+        }
+       ],
+       "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "gen_policy_I": {
+   "enum": [
+    null,
+    "load_following",
+    "cycle_charging"
+   ],
+   "title": "孤网柴发策略",
+   "default": null,
+   "description": "非 null 时覆盖 case 的 gen.policy_I"
+  }
+ },
+ "patternProperties": {
+  "^_": {
+   "description": "注释键（comment），以 _ 开头，程序忽略"
+  }
+ },
+ "additionalProperties": false,
+ "x-cross-field": [
+  "bess.charge_from_grid 是后置动作，必须排在所在链的最后（templates.validate_template）",
+  "I.deficit 中 gen 不得排在 bess.discharge 之前（构网储能为平衡节点）"
+ ],
+ "x-title": "分配模板（Dispatch template）"
+}

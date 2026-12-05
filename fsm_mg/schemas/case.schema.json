@@ -1,0 +1,985 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/BMGBMZZZZZ/fsm-mg/schemas/case.schema.json",
+ "title": "case",
+ "description": "单位 MW / MWh / h / pu；储能放电为正、下网为正。只校验单字段；跨字段规则见各节 x-cross-field，由 Python（config.validate_case 等）执行。",
+ "type": "object",
+ "properties": {
+  "horizon": {
+   "type": "object",
+   "title": "时间轴",
+   "properties": {
+    "step_h": {
+     "enum": [
+      1,
+      0.25
+     ],
+     "title": "步长",
+     "x-unit": "h",
+     "default": 1.0
+    },
+    "hours": {
+     "type": "number",
+     "title": "时长",
+     "x-unit": "h",
+     "exclusiveMinimum": 0,
+     "default": 8760.0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "x-group": "general"
+  },
+  "profiles": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "title": "源荷曲线 CSV",
+   "description": "相对 case.json 的路径；列 pv_mw, wt_mw, load_imp_mw, load_non_mw，每行一个步长",
+   "default": null
+  },
+  "bess": {
+   "type": "object",
+   "title": "储能（聚合等效）",
+   "properties": {
+    "p_mw": {
+     "type": "number",
+     "title": "额定功率",
+     "x-unit": "MW",
+     "minimum": 0
+    },
+    "e_mwh": {
+     "type": "number",
+     "title": "额定容量",
+     "x-unit": "MWh",
+     "exclusiveMinimum": 0
+    },
+    "soc0": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "初始 SOC",
+     "default": 0.5
+    },
+    "soc_min": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "SOC 下限",
+     "default": 0.1
+    },
+    "soc_max": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "SOC 上限",
+     "default": 0.95
+    },
+    "soc_isl": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "孤网预留 SOC_isl",
+     "default": 0.5
+    },
+    "soc_bs": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "黑启动预留 SOC_bs",
+     "default": 0.15
+    },
+    "eta_ch": {
+     "type": "number",
+     "title": "充电效率",
+     "x-unit": "pu",
+     "exclusiveMinimum": 0,
+     "maximum": 1,
+     "default": 0.95
+    },
+    "eta_dis": {
+     "type": "number",
+     "title": "放电效率",
+     "x-unit": "pu",
+     "exclusiveMinimum": 0,
+     "maximum": 1,
+     "default": 0.95
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "p_mw",
+    "e_mwh"
+   ],
+   "x-group": "bess",
+   "x-cross-field": [
+    "0 ≤ soc_min < soc_max ≤ 1",
+    "soc_min ≤ soc0, soc_isl ≤ soc_max"
+   ]
+  },
+  "grid": {
+   "type": "object",
+   "title": "电网边界（PCC 等效）",
+   "properties": {
+    "p_import_max_mw": {
+     "type": "number",
+     "title": "下网限值",
+     "x-unit": "MW",
+     "minimum": 0
+    },
+    "p_export_max_mw": {
+     "type": "number",
+     "title": "上网限值",
+     "x-unit": "MW",
+     "minimum": 0,
+     "default": 0.0
+    },
+    "allow_export": {
+     "type": "boolean",
+     "title": "允许上网",
+     "default": true
+    },
+    "t_enter_h": {
+     "type": "number",
+     "title": "再并网延时 T_enter（IEEE 1547-2018 §4.10，默认 300 s）",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 0.08333333333333333
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "p_import_max_mw"
+   ],
+   "x-group": "grid"
+  },
+  "gen": {
+   "type": "object",
+   "title": "柴发（N 台同型）",
+   "properties": {
+    "p_unit_mw": {
+     "type": "number",
+     "title": "单台额定功率",
+     "x-unit": "MW",
+     "minimum": 0,
+     "default": 0.0
+    },
+    "n_duty": {
+     "type": "integer",
+     "minimum": 0,
+     "title": "常用台数",
+     "x-unit": "台",
+     "default": 0
+    },
+    "n_standby": {
+     "type": "integer",
+     "minimum": 0,
+     "title": "备用台数（只替补故障常用机）",
+     "x-unit": "台",
+     "default": 0
+    },
+    "p_min_pu": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "最小负载率",
+     "default": 0.3
+    },
+    "allow_in_G": {
+     "type": "boolean",
+     "title": "并网时允许补缺",
+     "default": true
+    },
+    "policy_I": {
+     "enum": [
+      "load_following",
+      "cycle_charging"
+     ],
+     "title": "孤网策略",
+     "default": "load_following"
+    },
+    "soc_set": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "cycle_charging 充电目标 / 停机门槛",
+     "default": 0.8
+    },
+    "start_soc": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "启机 SOC",
+     "default": 0.3
+    },
+    "stop_soc": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "停机 SOC（load_following）",
+     "default": 0.5
+    },
+    "min_run_h": {
+     "type": "number",
+     "title": "最小运行时间",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 1.0
+    },
+    "t_start_h": {
+     "type": "number",
+     "title": "启动延时",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 0.0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "x-group": "gen",
+   "x-cross-field": [
+    "有柴发时：soc_min ≤ start_soc < stop_soc ≤ soc_max，start_soc < soc_set ≤ soc_max"
+   ],
+   "allOf": [
+    {
+     "if": {
+      "anyOf": [
+       {
+        "properties": {
+         "n_duty": {
+          "minimum": 1
+         }
+        },
+        "required": [
+         "n_duty"
+        ]
+       },
+       {
+        "properties": {
+         "n_standby": {
+          "minimum": 1
+         }
+        },
+        "required": [
+         "n_standby"
+        ]
+       }
+      ]
+     },
+     "then": {
+      "properties": {
+       "p_unit_mw": {
+        "exclusiveMinimum": 0
+       }
+      },
+      "required": [
+       "p_unit_mw"
+      ]
+     }
+    }
+   ]
+  },
+  "loads": {
+   "type": "object",
+   "title": "非重要负荷切除与恢复",
+   "properties": {
+    "soc_restore": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "恢复 SOC",
+     "default": 0.6
+    },
+    "soc_shed": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "切除 SOC（回差校核用）",
+     "default": 0.2
+    },
+    "dsoc_min": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "最小回差",
+     "default": 0.1
+    },
+    "t_off_min_h": {
+     "type": "number",
+     "title": "最短停电时间",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 1.0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "x-group": "loads",
+   "x-cross-field": [
+    "soc_restore − soc_shed ≥ dsoc_min"
+   ]
+  },
+  "blackstart": {
+   "type": "object",
+   "title": "黑启动 B（M07–M10）",
+   "properties": {
+    "enabled": {
+     "type": "boolean",
+     "title": "启用（同时启用 SOC_bs 预留与 M11）",
+     "default": false
+    },
+    "duration_h": {
+     "type": "number",
+     "title": "黑启动时长 T_bs",
+     "x-unit": "h",
+     "exclusiveMinimum": 0,
+     "default": 1.0
+    },
+    "soc_min": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "maximum": 1,
+     "x-unit": "pu",
+     "title": "M07 所需最低 SOC（null = bess.soc_min）",
+     "default": null
+    },
+    "stages": {
+     "type": "integer",
+     "minimum": 1,
+     "title": "恢复分级数",
+     "default": 4
+    },
+    "max_attempts": {
+     "type": "integer",
+     "minimum": 1,
+     "title": "每次失电的尝试次数",
+     "default": 1
+    },
+    "retry_interval_h": {
+     "type": "number",
+     "title": "重试间隔",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 0.16666666666666666
+    },
+    "k16_after_m11": {
+     "type": "boolean",
+     "title": "M11 后按简化 K16（P_RE ≥ P_imp）再启动",
+     "default": true
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "x-group": "blackstart",
+   "x-cross-field": [
+    "enabled 时：soc_min ≤ bess.soc_bs < bess.soc_isl；blackstart.soc_min ∈ [bess.soc_min, bess.soc_bs)"
+   ]
+  },
+  "template": {
+   "title": "分配模板",
+   "default": "storage_first__load_following",
+   "oneOf": [
+    {
+     "enum": [
+      "grid_first__cycle_charging",
+      "grid_first__load_following",
+      "reserve_first__cycle_charging",
+      "reserve_first__load_following",
+      "storage_first__cycle_charging",
+      "storage_first__load_following"
+     ],
+     "title": "预设 id"
+    },
+    {
+     "type": "string",
+     "pattern": "\\.json$",
+     "title": "template.json 路径（相对 case.json）"
+    },
+    {
+     "$ref": "#/$defs/template"
+    }
+   ]
+  },
+  "events": {
+   "type": "array",
+   "title": "事件",
+   "items": {
+    "$ref": "#/$defs/event"
+   },
+   "default": []
+  },
+  "disabled_rules": {
+   "type": "array",
+   "title": "关闭的规则",
+   "uniqueItems": true,
+   "default": [],
+   "items": {
+    "enum": [
+     "M01",
+     "M02",
+     "M03",
+     "M04",
+     "M05",
+     "M06",
+     "M07",
+     "M08",
+     "M09",
+     "M10",
+     "M11"
+    ]
+   }
+  },
+  "max_device_events": {
+   "type": "integer",
+   "minimum": 0,
+   "title": "同时生效的设备事件上限",
+   "default": 1
+  }
+ },
+ "patternProperties": {
+  "^_": {
+   "description": "注释键（comment），以 _ 开头，程序忽略"
+  }
+ },
+ "additionalProperties": false,
+ "required": [
+  "bess",
+  "grid"
+ ],
+ "$defs": {
+  "template": {
+   "type": "object",
+   "title": "分配模板（Dispatch template）",
+   "properties": {
+    "id": {
+     "type": "string",
+     "minLength": 1,
+     "title": "模板 id",
+     "default": "custom"
+    },
+    "chain": {
+     "type": "object",
+     "title": "分配链（每个模式、每个方向的动作次序）",
+     "properties": {
+      "G": {
+       "type": "object",
+       "title": "并网 G",
+       "properties": {
+        "deficit": {
+         "type": "array",
+         "title": "缺额（deficit）动作次序",
+         "items": {
+          "enum": [
+           "bess.discharge",
+           "grid.import",
+           "gen",
+           "bess.charge_from_grid"
+          ]
+         },
+         "uniqueItems": true
+        },
+        "surplus": {
+         "type": "array",
+         "title": "盈余（surplus）动作次序",
+         "items": {
+          "enum": [
+           "bess.charge",
+           "grid.export",
+           "bess.charge_from_grid"
+          ]
+         },
+         "uniqueItems": true
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      },
+      "I": {
+       "type": "object",
+       "title": "孤网 I（不得含电网动作）",
+       "properties": {
+        "deficit": {
+         "type": "array",
+         "title": "缺额动作次序",
+         "items": {
+          "enum": [
+           "bess.discharge",
+           "gen"
+          ]
+         },
+         "uniqueItems": true
+        },
+        "surplus": {
+         "type": "array",
+         "title": "盈余动作次序",
+         "items": {
+          "enum": [
+           "bess.charge"
+          ]
+         },
+         "uniqueItems": true
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false,
+     "description": "只有 G、I 有可分配资源；兜底（切非重要负荷 → 重要负荷缺供；弃电）固定，不写进模板"
+    },
+    "gate": {
+     "type": "object",
+     "title": "门槛（gate）：键为 动作 或 动作@模式",
+     "properties": {},
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      },
+      "^bess\\.discharge(@(G|I))?$": {
+       "type": "object",
+       "title": "放电下限",
+       "properties": {
+        "soc_min": {
+         "anyOf": [
+          {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          {
+           "enum": [
+            "SOC_min",
+            "SOC_max",
+            "SOC_isl",
+            "SOC_bs",
+            "SOC_restore"
+           ]
+          }
+         ],
+         "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      },
+      "^bess\\.charge(@(G|I))?$": {
+       "type": "object",
+       "title": "充电上限",
+       "properties": {
+        "soc_max": {
+         "anyOf": [
+          {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          {
+           "enum": [
+            "SOC_min",
+            "SOC_max",
+            "SOC_isl",
+            "SOC_bs",
+            "SOC_restore"
+           ]
+          }
+         ],
+         "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      },
+      "^bess\\.charge_from_grid(@G)?$": {
+       "type": "object",
+       "title": "并网回充目标",
+       "properties": {
+        "soc_max": {
+         "anyOf": [
+          {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          {
+           "enum": [
+            "SOC_min",
+            "SOC_max",
+            "SOC_isl",
+            "SOC_bs",
+            "SOC_restore"
+           ]
+          }
+         ],
+         "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"
+        }
+       },
+       "patternProperties": {
+        "^_": {
+         "description": "注释键（comment），以 _ 开头，程序忽略"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    },
+    "gen_policy_I": {
+     "enum": [
+      null,
+      "load_following",
+      "cycle_charging"
+     ],
+     "title": "孤网柴发策略",
+     "default": null,
+     "description": "非 null 时覆盖 case 的 gen.policy_I"
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "x-cross-field": [
+    "bess.charge_from_grid 是后置动作，必须排在所在链的最后（templates.validate_template）",
+    "I.deficit 中 gen 不得排在 bess.discharge 之前（构网储能为平衡节点）"
+   ]
+  },
+  "event_unplanned_islanding": {
+   "type": "object",
+   "title": "unplanned_islanding",
+   "properties": {
+    "kind": {
+     "const": "unplanned_islanding"
+    },
+    "t_h": {
+     "type": "number",
+     "title": "起始时刻",
+     "x-unit": "h",
+     "minimum": 0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "t_h",
+    "dur_h"
+   ]
+  },
+  "event_planned_islanding": {
+   "type": "object",
+   "title": "planned_islanding",
+   "properties": {
+    "kind": {
+     "const": "planned_islanding"
+    },
+    "t_h": {
+     "type": "number",
+     "title": "起始时刻",
+     "x-unit": "h",
+     "minimum": 0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "prep_h": {
+     "type": "number",
+     "title": "预充窗口长度",
+     "x-unit": "h",
+     "minimum": 0,
+     "default": 4.0
+    },
+    "grid_available_during": {
+     "type": "boolean",
+     "title": "窗口内电网可用",
+     "default": true
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "t_h",
+    "dur_h"
+   ]
+  },
+  "event_gen_unit_failure": {
+   "type": "object",
+   "title": "gen_unit_failure",
+   "properties": {
+    "kind": {
+     "const": "gen_unit_failure"
+    },
+    "t_h": {
+     "type": "number",
+     "title": "起始时刻",
+     "x-unit": "h",
+     "minimum": 0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "units": {
+     "type": "integer",
+     "minimum": 1,
+     "title": "故障台数",
+     "x-unit": "台",
+     "default": 1
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "t_h",
+    "dur_h"
+   ]
+  },
+  "event_bess_derate": {
+   "type": "object",
+   "title": "bess_derate",
+   "properties": {
+    "kind": {
+     "const": "bess_derate"
+    },
+    "t_h": {
+     "type": "number",
+     "title": "起始时刻",
+     "x-unit": "h",
+     "minimum": 0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "fraction": {
+     "type": "number",
+     "title": "退出比例（P、E 同比）",
+     "x-unit": "pu",
+     "exclusiveMinimum": 0,
+     "exclusiveMaximum": 1
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "t_h",
+    "dur_h",
+    "fraction"
+   ]
+  },
+  "event_re_drop": {
+   "type": "object",
+   "title": "re_drop",
+   "properties": {
+    "kind": {
+     "const": "re_drop"
+    },
+    "t_h": {
+     "type": "number",
+     "title": "起始时刻",
+     "x-unit": "h",
+     "minimum": 0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "k": {
+     "type": "number",
+     "title": "新能源出力系数",
+     "x-unit": "pu",
+     "minimum": 0,
+     "maximum": 1,
+     "default": 1.0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "t_h",
+    "dur_h",
+    "k"
+   ]
+  },
+  "event_grid_derate": {
+   "type": "object",
+   "title": "grid_derate",
+   "properties": {
+    "kind": {
+     "const": "grid_derate"
+    },
+    "t_h": {
+     "type": "number",
+     "title": "起始时刻",
+     "x-unit": "h",
+     "minimum": 0
+    },
+    "dur_h": {
+     "type": "number",
+     "title": "持续时间",
+     "x-unit": "h",
+     "exclusiveMinimum": 0
+    },
+    "import_max_mw": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "title": "剩余下网容量",
+     "x-unit": "MW"
+    },
+    "export_max_mw": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "title": "剩余上网容量",
+     "x-unit": "MW"
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "t_h",
+    "dur_h"
+   ]
+  },
+  "event": {
+   "title": "事件",
+   "oneOf": [
+    {
+     "$ref": "#/$defs/event_unplanned_islanding"
+    },
+    {
+     "$ref": "#/$defs/event_planned_islanding"
+    },
+    {
+     "$ref": "#/$defs/event_gen_unit_failure"
+    },
+    {
+     "$ref": "#/$defs/event_bess_derate"
+    },
+    {
+     "$ref": "#/$defs/event_re_drop"
+    },
+    {
+     "$ref": "#/$defs/event_grid_derate"
+    }
+   ],
+   "x-cross-field": [
+    "离网事件之间不得重叠；离网事件不得落在计划离网的预充窗口内",
+    "同时生效的设备事件数 ≤ max_device_events；同时生效的 bess_derate 比例之和 < 1"
+   ]
+  }
+ }
+}

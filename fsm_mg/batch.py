@@ -242,6 +242,10 @@ def count_combinations(n_scen: int, n_tpl: int, ev_spec: dict, horizon_h: float)
 
 def enumerate_combinations(spec: dict, base_dir: Path | str = ".") -> dict:
     """Resolve a batch spec into case, scenario profiles, templates and the upper bound of runs."""
+    from .schema import errors
+    errs = errors(spec, "batch")
+    if errs:
+        raise BatchError("batch spec schema: " + "; ".join(errs))
     base_dir = Path(base_dir)
     case = load_case(base_dir / spec["case"])
     if spec.get("weather"):

@@ -112,7 +112,7 @@ class Case:
 
 
 def _build(cls, data: dict | None, section: str):
-    data = dict(data or {})
+    data = {k: v for k, v in (data or {}).items() if not k.startswith("_")}   # '_' keys are comments
     try:
         return cls(**data)
     except TypeError as exc:
@@ -125,9 +125,19 @@ def load_case(path: str | Path) -> Case:
     return case_from_dict(raw, base_dir=path.parent)
 
 
-def case_from_dict(raw: dict, base_dir: Path | str = ".") -> Case:
+def case_from_dict(raw: dict, base_dir: Path | str = ".", check_schema: bool = True) -> Case:
+    """Build and validate a case. Layer 1: JSON Schema (fsm_mg/schemas/case.schema.json, the
+    front-end contract, per-field); layer 2: validate_case (cross-field). docs §10.3."""
+    if check_schema:
+        from .schema import errors
+        errs = errors(raw, "case")
+        if errs:
+            raise ConfigError("schema: " + "; ".join(errs))
     if "bess" not in raw or "grid" not in raw:
         raise ConfigError("case needs 'bess' and 'grid' sections")
+    template = raw.get("template", "storage_first__load_following")
+    if isinstance(template, str) and template.endswith(".json"):
+        template = load_template_file(Path(base_dir) / template)
     case = Case(
         horizon=_build(Horizon, raw.get("horizon"), "horizon"),
         bess=_build(Bess, raw["bess"], "bess"),
@@ -135,7 +145,7 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".") -> Case:
         gen=_build(Gen, raw.get("gen"), "gen"),
         loads=_build(Loads, raw.get("loads"), "loads"),
         blackstart=_build(Blackstart, raw.get("blackstart"), "blackstart"),
-        template=raw.get("template", "storage_first__load_following"),
+        template=template,
         events=list(raw.get("events", [])),
         profiles=raw.get("profiles"),
         disabled_rules=list(raw.get("disabled_rules", [])),
@@ -144,6 +154,19 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".") -> Case:
     )
     validate_case(case)
     return case
+
+
+def load_template_file(path: str | Path) -> dict:
+    """template.json -> inline template dict (schema-checked; chain rules in templates.validate_template)."""
+    from .schema import errors
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"template file {path}: {exc}") from None
+    errs = errors(raw, "template")
+    if errs:
+        raise ConfigError(f"template file {path}: schema: " + "; ".join(errs))
+    return {k: v for k, v in raw.items() if not k.startswith("_")}
 
 
 def validate_case(case: Case) -> None:
@@ -171,6 +194,8 @@ def validate_case(case: Case) -> None:
     if g.min_run_h < 0 or g.t_start_h < 0:
         errs.append("gen: min_run_h and t_start_h must be >= 0")
     if g.n_duty + g.n_standby > 0:
+        if g.p_unit_mw <= 0:
+            errs.append("gen: p_unit_mw > 0 required when units are installed")
         if not (b.soc_min <= g.start_soc < g.stop_soc <= b.soc_max):
             errs.append("gen: need soc_min <= start_soc < stop_soc <= soc_max")
         if not (g.start_soc < g.soc_set <= b.soc_max):

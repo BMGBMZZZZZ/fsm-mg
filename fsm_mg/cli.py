@@ -2,6 +2,8 @@
   python -m fsm_mg run <case.json> --out <dir> [--template ID]
   python -m fsm_mg batch <batch.json> --out <dir> [--workers N]
   python -m fsm_mg templates
+  python -m fsm_mg schema validate <file.json> [--kind case|template|batch]
+  python -m fsm_mg schema dump --out <dir>
 """
 from __future__ import annotations
 
@@ -28,12 +30,19 @@ def main(argv=None) -> int:
     bt.add_argument("--out", required=True)
     bt.add_argument("--workers", type=int, default=1)
     sub.add_parser("templates", help="list preset templates")
+    sc = sub.add_parser("schema", help="front-end contract: validate a json file or dump the JSON Schemas")
+    sc.add_argument("action", choices=["validate", "dump"])
+    sc.add_argument("file", nargs="?")
+    sc.add_argument("--kind", choices=["case", "template", "batch"])
+    sc.add_argument("--out")
     a = p.parse_args(argv)
 
     if a.cmd == "templates":
         for tid, t in PRESETS.items():
             print(tid, json.dumps(t.chain, ensure_ascii=False))
         return 0
+    if a.cmd == "schema":
+        return _schema_cmd(a)
     if a.cmd == "batch":
         from pathlib import Path
 
@@ -59,3 +68,47 @@ def main(argv=None) -> int:
                       "feasibility_violations": len(reg.violations)}, ensure_ascii=False))
     return 0
 
+
+def _schema_cmd(a) -> int:
+    from pathlib import Path
+
+    from .schema import SCHEMAS, errors, load_schema
+    if a.action == "dump":
+        out = Path(a.out or ".")
+        out.mkdir(parents=True, exist_ok=True)
+        for name in SCHEMAS:
+            (out / f"{name}.schema.json").write_text(
+                json.dumps(load_schema(name), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(json.dumps({"out": str(out), "schemas": list(SCHEMAS)}))
+        return 0
+    if not a.file:
+        print("schema validate needs a file", file=sys.stderr)
+        return 2
+    path = Path(a.file)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    kind = a.kind or ("batch" if "case" in raw and "bess" not in raw else
+                      "template" if "chain" in raw else "case")
+    errs = errors(raw, kind)
+    layer2 = None
+    if not errs:   # layer 2: the cross-field rules the engine enforces
+        try:
+            if kind == "case":
+                from .config import case_from_dict
+                from .events import check_stacking, parse_events
+                from .templates import resolve_template
+                c = case_from_dict(raw, path.parent)
+                resolve_template(c.template)
+                check_stacking(parse_events(c.events), c.max_device_events)
+            elif kind == "template":
+                from .config import load_template_file
+                from .templates import resolve_template
+                resolve_template(load_template_file(path))
+            else:
+                from .batch import enumerate_combinations
+                enumerate_combinations(raw, path.parent)
+        except (ValueError, OSError) as exc:
+            layer2 = str(exc)
+    ok = not errs and layer2 is None
+    print(json.dumps({"file": str(path), "kind": kind, "valid": ok, "schema_errors": errs,
+                      "cross_field_error": layer2}, ensure_ascii=False, indent=1))
+    return 0 if ok else 1

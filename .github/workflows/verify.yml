@@ -23,5 +23,8 @@ jobs:
       - run: python -m fsm_mg run examples/day2/case.json --out out/day2
       - run: python -m fsm_mg run examples/m2_planned/case.json --out out/m2_planned
       - run: python -m fsm_mg run examples/m3_blackstart/case.json --out out/m3_blackstart
+      - run: python -m fsm_mg schema validate examples/m6_contract/case.json
+      - run: python -m fsm_mg schema validate examples/m6_contract/template.json
+      - run: python -m fsm_mg run examples/m6_contract/case.json --out out/m6_contract
       - run: python examples/m5_batch/make_weather.py --years 4
       - run: python -m fsm_mg batch examples/m5_batch/batch_ci.json --out out/m5_ci
