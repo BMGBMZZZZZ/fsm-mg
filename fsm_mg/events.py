@@ -2,7 +2,7 @@
 
 Stacking (docs/step1-design.md §8): one mode event (islanding) x at most
 `max_device_events` concurrent device events (default 1). No N-2.
-Generators (deterministic / sweep / Monte Carlo) are TODO (M5).
+Generators: deterministic worst case and sweep starts (M5, §8); Monte Carlo not implemented.
 """
 from __future__ import annotations
 
@@ -81,13 +81,57 @@ def check_stacking(events: list[Event], max_device_events: int = 1) -> None:
             raise EventError(f"concurrent bess_derate fractions sum to >= 1 at t={t} h")
 
 
-def generate_deterministic(*_a, **_k):   # TODO (M5): evening peak + lowest SOC
-    raise NotImplementedError
+def event_plan(t_h: float, islanding: dict, device: dict | None = None) -> list[dict]:
+    """One mode event at t_h (+ at most one device event, offset inside the islanding window)."""
+    ev = [{**islanding, "t_h": t_h}]
+    if device:
+        d = {k: v for k, v in device.items() if k != "offset_h"}
+        off = device.get("offset_h", 0.0)
+        if not 0 <= off < islanding["dur_h"]:
+            raise EventError("device offset_h must fall inside the islanding window")
+        ev.append({**d, "t_h": t_h + off, "dur_h": d.get("dur_h", islanding["dur_h"] - off)})
+    return ev
 
 
-def generate_sweep(*_a, **_k):           # TODO (M5): every start, envelope
-    raise NotImplementedError
+def generate_deterministic(base_rows: list[dict], islanding: dict, device: dict | None = None,
+                           step_h: float = 1.0, lead_h: float | None = None, soc0: float | None = None) -> list[dict]:
+    """Deterministic worst case: start at the base-run step boundary with the lowest SOC; ties go
+    to the larger net load (evening peak). A planned islanding needs its prep window inside the
+    horizon, so the start is not earlier than prep_h."""
+    lead = islanding.get("prep_h", 0.0) if islanding.get("kind") == "planned_islanding" else 0.0
+    lead = lead if lead_h is None else lead_h
+    horizon = sum(r["dt_h"] for r in base_rows)
+    best = None
+    soc_start = soc0 if soc0 is not None else (base_rows[0]["soc_total_end"] if base_rows else 0.0)
+    for k, r in enumerate(base_rows):
+        t = r["t_h"]
+        soc_start = base_rows[k - 1]["soc_total_end"] if k else soc_start
+        if abs(t / step_h - round(t / step_h)) > 1e-9 or t < lead - 1e-9 or t + islanding["dur_h"] > horizon + 1e-9:
+            continue
+        net = r["p_load_imp"] + r["p_load_non"] - r["p_pv"] - r["p_wt"]
+        key = (round(soc_start, 9), -net, t)
+        if best is None or key < best[0]:
+            best = (key, t)
+    if best is None:
+        raise EventError("no admissible start for the deterministic event")
+    return event_plan(best[1], islanding, device)
 
 
-def generate_monte_carlo(*_a, **_k):     # TODO (M5, optional): lambda/MTTR sampling
-    raise NotImplementedError
+def sweep_starts(horizon_h: float, dur_h: float, step_h: float, lead_h: float = 0.0,
+                 t_from: float = 0.0, t_to: float | None = None) -> list[float]:
+    """Admissible islanding starts on a grid of step_h (coarse or fine pass)."""
+    t_to = horizon_h - dur_h if t_to is None else min(t_to, horizon_h - dur_h)
+    out, t = [], max(lead_h, t_from)
+    t = step_h * round(t / step_h + 0.4999999)
+    while t <= t_to + 1e-9:
+        out.append(round(t, 9))
+        t += step_h
+    return out
+
+
+def generate_sweep(*_a, **_k):           # see batch.run_batch (coarse-then-fine sweep)
+    raise NotImplementedError("use fsm_mg.batch.run_batch with events.mode = 'sweep'")
+
+
+def generate_monte_carlo(*_a, **_k):     # optional module, not in Step 1 scope yet
+    raise NotImplementedError("sequential Monte Carlo (lambda / MTTR sampling) is not implemented")

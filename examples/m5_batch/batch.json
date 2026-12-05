@@ -1,0 +1,15 @@
+{
+ "_note": "6 模板 × 5 个气象场景（TMY、P10/P90 风、P10/P90 光）+ 1 个风光同枯 3 天压力场景；非计划离网 8 h 叠加 1 台常用柴发故障，先按 24 h 粗扫、再在最恶劣 3 处按 1 h 细扫。",
+ "case": "base_case.json",
+ "weather": "weather.csv",
+ "scenarios": ["TMY", "P10_wind", "P90_wind", "P10_solar", "P90_solar"],
+ "stress": [{"kind": "low_re", "days": 3, "into": "TMY"}],
+ "templates": "*",
+ "events": {
+  "mode": "sweep",
+  "islanding": {"kind": "unplanned_islanding", "dur_h": 8},
+  "device": {"kind": "gen_unit_failure", "units": 1, "offset_h": 2, "dur_h": 4},
+  "sweep": {"coarse_step_h": 24, "fine_step_h": 1, "refine_top": 3}
+ },
+ "max_combinations": 20000
+}

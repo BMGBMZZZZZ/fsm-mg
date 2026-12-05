@@ -34,6 +34,7 @@ class Bounds:
     gen_policy: str | None = None   # overrides template / case policy when set
     re_factor: float = 1.0
     non_critical_on: bool = True
+    lim: dict | None = None         # cached template limits (engine); None -> resolved here
     bs_restore_frac: float = 1.0    # B mode: fraction of critical load restored in this segment
     re_available: bool = True       # B mode: RE enters service only T_enter after the bus is energised
 
@@ -114,6 +115,14 @@ def gen_policy(case: Case, t: Template, b: Bounds) -> str:
     return b.gen_policy or t.gen_policy_I or case.gen.policy_I
 
 
+def template_limits(case: Case, t: Template, mode: Mode) -> dict:
+    """Everything L1 needs from the template for one mode (pure function, cacheable per run)."""
+    return {"floor": soc_floor(case, t, mode), "ceil_ch": _soc_ceil(case, t, mode),
+            "ceil_cfg": _cfg_ceil(case, t, mode) if mode == Mode.G else None,
+            "deficit": t.actions(mode.value, "deficit"), "surplus": t.actions(mode.value, "surplus"),
+            "cfg": t.has_charge_from_grid(mode.value), "policy": t.gen_policy_I or case.gen.policy_I}
+
+
 def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: float) -> Allocation:
     a = Allocation(soc_end=soc)
     dt = seg.dt_h
@@ -136,8 +145,10 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
     mode = b.mode
     p_net = seg.p_load_imp + p_non - p_re
     gen_ok = b.gen_units_avail > 0 and pu > 0 and not (mode == Mode.G and not g.allow_in_G)
-    floor = soc_floor(case, t, mode)
-    ceil_ch = _soc_ceil(case, t, mode)
+    lim = b.lim or template_limits(case, t, mode)
+    floor = lim["floor"]
+    ceil_ch = lim["ceil_ch"]
+    policy = b.gen_policy or lim["policy"]
     taken: list[tuple[str, float]] = []
     ceilings: list[float] = []      # SOC ceilings of engaged charging actions
 
@@ -147,21 +158,21 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
         n = min(b.gen_units_avail, max(1, math.ceil(max(p_net, 0.0) / pu - EPS)))
         lo, hi = n * g.p_min_pu * pu, n * pu
         target = p_net
-        if gen_policy(case, t, b) == "cycle_charging":
+        if policy == "cycle_charging":
             ch = bess_charge_cap(case, b, soc, g.soc_set, dt)
             target = p_net + ch
             a.bess_energy_limited |= ch < b.bess_p_max - EPS and g.soc_set > soc + EPS
         p_g = min(hi, max(lo, target))
-        if gen_policy(case, t, b) == "cycle_charging" and p_g > p_net + EPS:
+        if policy == "cycle_charging" and p_g > p_net + EPS:
             ceilings.append(g.soc_set)
         a.p_gen = p_g
         taken.append(("gen", p_g))
-        a.flags.append("GEN_POLICY_" + gen_policy(case, t, b).upper())
+        a.flags.append("GEN_POLICY_" + policy.upper())
     residual = p_net - a.p_gen
 
     if residual > EPS:
         remaining = residual
-        for act in t.actions(mode.value, "deficit"):
+        for act in lim["deficit"]:
             if remaining <= EPS:
                 break
             got = 0.0
@@ -184,7 +195,7 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
                 taken.append((act, got))
                 remaining -= got
         if case.blackstart.enabled and remaining > EPS and floor <= case.bess.soc_bs + EPS \
-                and soc <= case.bess.soc_bs + 1e-6 and "bess.discharge" in t.actions(mode.value, "deficit"):
+                and soc <= case.bess.soc_bs + 1e-6 and "bess.discharge" in lim["deficit"]:
             a.flags.append("BLACKSTART_RESERVE_HELD")
         # fixed fallback: shed whole non-critical block, then critical unserved
         if remaining > EPS and p_non > EPS:
@@ -200,7 +211,7 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
             a.flags.append("CRITICAL_UNSERVED")
     elif residual < -EPS:
         remaining = -residual
-        for act in t.actions(mode.value, "surplus"):
+        for act in lim["surplus"]:
             if remaining <= EPS:
                 break
             got = 0.0
@@ -229,9 +240,9 @@ def allocate_segment(case: Case, t: Template, b: Bounds, seg: Segment, soc: floa
             a.flags.append("GEN_MIN_LOAD_FORCED")
 
     # ---- post action: BESS recharge from grid towards SOC_isl (template opt-in, G only)
-    if mode == Mode.G and t.has_charge_from_grid(mode.value) and a.p_bess <= EPS \
+    if mode == Mode.G and lim["cfg"] and a.p_bess <= EPS \
             and a.p_unserved_imp <= EPS and "SHED_NON_CRITICAL" not in a.flags:
-        ceil_cfg = _cfg_ceil(case, t, mode)
+        ceil_cfg = lim["ceil_cfg"]
         cap = bess_charge_cap(case, b, soc, ceil_cfg, dt) - max(-a.p_bess, 0.0)
         got = max(0.0, min(cap, b.grid_import_max - a.p_grid))
         a.bess_energy_limited |= cap < min(b.bess_p_max + a.p_bess, b.grid_import_max - a.p_grid) - EPS

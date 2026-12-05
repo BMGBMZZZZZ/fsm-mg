@@ -18,14 +18,24 @@ python -m fsm_mg run examples/day2/case.json --out out/day2
 python -m fsm_mg templates
 ```
 
+批量（场景 × 模板 × 事件方案；先生成合成气象数据）：
+
+```bash
+python examples/m5_batch/make_weather.py
+```
+
+```bash
+python -m fsm_mg batch examples/m5_batch/batch_ci.json --out out/m5_ci --workers 4
+```
+
 ```bash
 python -m pytest -q
 ```
 
-输出 `timeseries.csv`（每段一行）、`feasibility.csv`（可行域 B 与越界标记）、`snapshots.json`（事件时刻快照）、`summary.json`（电量账本、EENS、转换记录）。符号约定：储能放电为正，电网下网为正，单位 MW / MWh / h。
+输出 `timeseries.csv`（每段一行）、`feasibility.csv`（可行域 B 与越界标记）、`snapshots.json`（事件时刻快照）、`summary.json`（电量账本、EENS、转换记录）。`batch` 输出 `combos.csv`（每组合指标）、`envelope.csv`（逐时逐要素包络）、`sections.json`（断面标签，交给 Step 2）、`batch_summary.json`（耗时、分布、场景来源）。符号约定：储能放电为正，电网下网为正，单位 MW / MWh / h。
 
-## 状态（v0.4，M4）
+## 状态（v0.5，M5）
 
-已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延）、M05、M11（黑启动预留）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试、简化 K16）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界）。
+已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延）、M05、M11（黑启动预留）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试、简化 K16）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算。
 
-待实现（见设计稿 §14）：场景集与组合枚举、包络、断面标签、前端 JSON Schema。
+待实现（见设计稿 §14）：前端 JSON Schema（M6）；时序蒙特卡洛（可选）。

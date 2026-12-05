@@ -13,9 +13,9 @@ window after a controlled shutdown (M11).
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, fields
 
-from .balance import Allocation, Bounds, Segment, allocate_segment, bess_discharge_cap
+from .balance import Allocation, Bounds, Segment, allocate_segment, bess_discharge_cap, template_limits
 from .config import Case
 from .events import Event, check_stacking, parse_events
 from .modes import Mode, ModeMachine
@@ -65,6 +65,9 @@ class RunResult:
         }
 
 
+_ALLOC_OUT = [f.name for f in fields(Allocation) if f.name not in ("flags", "tau_limit_h")]
+
+
 @dataclass
 class _BsState:
     t0: float = 0.0               # start of the current B attempt
@@ -110,6 +113,7 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
     src: Event | None = None          # mode event that caused current I/D
     t_dead: float | None = None
     bs = _BsState()
+    lim_cache: dict = {}
     res = RunResult(e_stored0_mwh=bc.soc0 * bc.e_mwh, eta_ch=bc.eta_ch, eta_dis=bc.eta_dis)
     dyn: set[float] = set()
     t = 0.0
@@ -318,6 +322,11 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         dyn = {x for x in dyn if x > t + T_MIN}
 
         # ---- L1: allocate, then cut at SOC-limit hits and guard-threshold crossings
+        lk = (id(tpl_now), fsm.mode)
+        if lk not in lim_cache:
+            lim_cache[lk] = template_limits(case, tpl_now, fsm.mode)
+        b.lim = lim_cache[lk]
+
         def alloc(dt_seg: float) -> Allocation:
             seg = Segment(prof["pv_mw"], prof["wt_mw"], prof["load_imp_mw"], prof["load_non_mw"], dt_seg)
             return allocate_segment(case, tpl_now, b, seg, soc)
@@ -382,11 +391,12 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         row = {"t_h": t, "dt_h": t1 - t, "mode": mode_seg.value,
                "p_pv": seg.p_pv * b.re_factor, "p_wt": seg.p_wt * b.re_factor,
                "p_load_imp": seg.p_load_imp, "p_load_non": seg.p_load_non}
-        row.update({k: v for k, v in asdict(a).items() if k not in ("flags", "tau_limit_h")})
+        row.update({k: getattr(a, k) for k in _ALLOC_OUT})
         soc = a.soc_end
         row["soc_total_end"] = _e_stored(case, soc, f_now, pools) / bc.e_mwh
         row["e_stored_mwh"] = _e_stored(case, soc, f_now, pools)
         row["gen_state"] = gen.state
+        row["events"] = "|".join(e.kind for e in active)
         # boundaries L2 wrote for this segment (used by the feasible region B, feasibility.py)
         gen_phys = mode_seg == Mode.I or (mode_seg == Mode.G and gc.allow_in_G)
         row.update({"b_bess_p_max": b.bess_p_max, "b_bess_e_mwh": b.bess_e_mwh,
