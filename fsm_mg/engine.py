@@ -196,7 +196,9 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
                     break
                 if ev.kind == "planned_islanding":
                     codes.append("PLAN_ISLAND_SOC_INSUFFICIENT_FORCED")
-                cap = bess_discharge_cap(case, b, soc, bc.soc_min, PROBE_H)
+                # pick-up judged with the island bounds (grid-forming headroom applies after the switch)
+                cap = bess_discharge_cap(case, _bounds(case, Mode.I, active, non_on, gen, f_now), soc, bc.soc_min,
+                                         PROBE_H)
                 can_pick_up = cap > EPS or (n_avail > 0 and gc.t_start_h <= EPS)
                 rule = "M01" if can_pick_up else "M03"
                 if fsm.can(rule):
@@ -567,9 +569,11 @@ def _bounds(case: Case, mode: Mode, active: list[Event], non_on: bool, gen: _Gen
         usable = units if instant else 0
     else:
         usable = 0
+    # off-grid the BESS is the only grid-forming source (v0.15/v0.16): it keeps gf_headroom_mw out of the dispatch
+    hr = case.bess.gf_headroom_mw if mode in (Mode.I, Mode.B) else 0.0
     b = Bounds(mode=mode, grid_import_max=imp if mode == Mode.G else 0.0,
                grid_export_max=exp if mode == Mode.G else 0.0,
-               bess_p_max=case.bess.p_mw * (1 - f), bess_e_mwh=case.bess.e_mwh * (1 - f),
+               bess_p_max=max(0.0, case.bess.p_mw * (1 - f) - hr), bess_e_mwh=case.bess.e_mwh * (1 - f),
                gen_units_avail=usable, gen_on=(mode == Mode.I and gen.state == "ON"),
                re_factor=k, non_critical_on=non_on, gen_units_total=units)
     return b

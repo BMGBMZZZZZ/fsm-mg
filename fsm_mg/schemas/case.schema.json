@@ -121,6 +121,14 @@
      "exclusiveMinimum": 0,
      "maximum": 1,
      "default": 0.95
+    },
+    "gf_headroom_mw": {
+     "type": "number",
+     "title": "构网功率裕度（离网时储能为唯一构网电源，双向保留、不参与分配）",
+     "x-unit": "MW",
+     "minimum": 0,
+     "description": "I、B 态储能可分配功率 = 额定功率 ×（1 − 降额比例）− 本值；建议不小于最大单台柴发额定功率（覆盖 N-1 柴发跳机）。默认 0 = 不保留",
+     "default": 0.0
     }
    },
    "patternProperties": {
@@ -136,7 +144,8 @@
    "x-group": "bess",
    "x-cross-field": [
     "0 ≤ soc_min < soc_max ≤ 1",
-    "soc_min ≤ soc0, soc_isl ≤ soc_max"
+    "soc_min ≤ soc0, soc_isl ≤ soc_max",
+    "gf_headroom_mw < p_mw（p_mw > 0 时）"
    ]
   },
   "grid": {

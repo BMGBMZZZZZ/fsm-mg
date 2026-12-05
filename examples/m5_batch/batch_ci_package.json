@@ -1,0 +1,37 @@
+{
+ "_note": "CI 用的小规模批量 + 交付包导出（M7b，§9.3）：同 batch_ci.json，另加 package 块，导出到 <out>/package/。",
+ "case": "base_case.json",
+ "weather": "weather.csv",
+ "scenarios": [
+  "TMY",
+  "P90_wind"
+ ],
+ "stress": [
+  {
+   "kind": "low_re",
+   "days": 3,
+   "into": "TMY"
+  }
+ ],
+ "templates": [
+  "reserve_first__load_following",
+  "storage_first__cycle_charging"
+ ],
+ "events": {
+  "mode": "deterministic",
+  "islanding": {
+   "kind": "unplanned_islanding",
+   "dur_h": 8
+  },
+  "device": {
+   "kind": "gen_unit_failure",
+   "units": 1,
+   "offset_h": 2,
+   "dur_h": 4
+  }
+ },
+ "max_combinations": 100,
+ "package": {
+  "export_top": 3
+ }
+}

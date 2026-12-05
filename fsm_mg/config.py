@@ -32,6 +32,8 @@ class Bess:
     soc_bs: float = 0.15         # black-start reserve (M11, optional)
     eta_ch: float = 0.95
     eta_dis: float = 0.95
+    gf_headroom_mw: float = 0.0  # grid-forming headroom (v0.16): off-grid (I, B) the BESS is the only grid-forming
+                                 # source and keeps this much P in both directions out of the dispatch
 
 
 @dataclass
@@ -196,6 +198,8 @@ def validate_case(case: Case) -> None:
         errs.append("bess.soc_isl outside [soc_min, soc_max]")
     if b.p_mw < 0 or b.e_mwh <= 0:
         errs.append("bess: p_mw >= 0 and e_mwh > 0 required")
+    if b.gf_headroom_mw < 0 or (b.p_mw > 0 and b.gf_headroom_mw >= b.p_mw):
+        errs.append("bess: need 0 <= gf_headroom_mw < p_mw (grid-forming headroom)")
     if not (0 < b.eta_ch <= 1 and 0 < b.eta_dis <= 1):
         errs.append("bess: efficiencies must be in (0, 1]")
     if case.gen.n_duty < 0 or case.gen.n_standby < 0:

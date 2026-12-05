@@ -141,8 +141,12 @@ def case_schema() -> dict:
             "soc_isl": pu("孤网预留 SOC_isl", 0.5), "soc_bs": pu("黑启动预留 SOC_bs", 0.15),
             "eta_ch": num("充电效率", "pu", 0.95, exclusiveMinimum=0, maximum=1),
             "eta_dis": num("放电效率", "pu", 0.95, exclusiveMinimum=0, maximum=1),
+            "gf_headroom_mw": num("构网功率裕度（离网时储能为唯一构网电源，双向保留、不参与分配）", "MW", 0.0, minimum=0,
+                                  description="I、B 态储能可分配功率 = 额定功率 ×（1 − 降额比例）− 本值；"
+                                              "建议不小于最大单台柴发额定功率（覆盖 N-1 柴发跳机）。默认 0 = 不保留"),
         }, ["p_mw", "e_mwh"], group="bess",
-            cross=["0 ≤ soc_min < soc_max ≤ 1", "soc_min ≤ soc0, soc_isl ≤ soc_max"]),
+            cross=["0 ≤ soc_min < soc_max ≤ 1", "soc_min ≤ soc0, soc_isl ≤ soc_max",
+                   "gf_headroom_mw < p_mw（p_mw > 0 时）"]),
         "grid": obj("电网边界（PCC 等效）", {
             "p_import_max_mw": num("下网限值", "MW", minimum=0),
             "p_export_max_mw": num("上网限值", "MW", 0.0, minimum=0),
@@ -243,6 +247,19 @@ def batch_schema() -> dict:
                    "then": {"required": ["islanding"]}}]),
         "max_combinations": {"type": "integer", "minimum": 1, "default": 2000, "title": "组合上限"},
         "window_min_h": num("拼接窗口最短长度", "h", 48.0, exclusiveMinimum=0),
+        "package": obj("交付包 balance-output.v1 导出（§9.3，M7b）", {
+            "export_top": {"type": "integer", "minimum": 0, "default": 3, "title": "每个（场景, 模板）导出的扫描最差组合数",
+                           "description": "events.mode = sweep 时按 EENS、切负荷、最低 SOC 排序取前 export_top 个；"
+                                          "deterministic / case 时导出该事件方案；基准总是导出"},
+            "probability": {"type": "object", "title": "场景权重（按场景名）", "description": "未填：TMY 为 1.0，其余为 null",
+                            "additionalProperties": {"type": ["number", "null"], "minimum": 0, "maximum": 1}},
+            "rated_mw": obj("额定功率覆盖（默认取全部场景曲线最大值）", {
+                k: num(k, "MW", minimum=0) for k in ("PV", "WIND", "LOAD_IMP", "LOAD_NONIMP")}),
+            "curtail_split": {"default": "pro_rata", "title": "弃电分摊", "oneOf": [
+                {"const": "pro_rata", "title": "按可用出力比例"},
+                {"type": "array", "items": {"enum": ["PV", "WIND"]}, "minItems": 2, "maxItems": 2, "uniqueItems": True,
+                 "title": "固定次序（先弃第一个）"}]},
+        }, description="存在即导出到 <out>/package/<scenario_id>；不写则不导出"),
     }
     return {"$schema": D, "$id": BASE + "batch.schema.json", "title": "fsm-mg batch.json（M5 组合枚举）",
             **obj("batch", props, ["case"]), "$defs": defs}

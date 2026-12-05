@@ -255,11 +255,13 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
         re_on = mode in ("G", "I") or (mode == "B" and r["b_re_available"])
         re_k0 = any(e.kind == "re_drop" and e.k <= EPS for e in dev if e.active(t0 + EPS))
         on_re = int(re_on and not re_k0)
-        on_ess = int(mode != "D" and r["b_bess_p_max"] > EPS)
+        # PCS in service (not the dispatchable P: the grid-forming headroom may leave 0 MW to dispatch)
+        on_ess = int(mode != "D" and case.bess.p_mw > 0 and r["b_bess_e_mwh"] > EPS)
         on_dg = int(r["gen_state"] == "ON" or r["p_gen"] > EPS)
-        # ESS is the only grid-forming source off-grid; gen units run grid-following (v0.15, item 19):
-        # an island interval without an online ESS has no reference (C07 then fails, as it should)
-        ref = "GRID" if mode == "G" else "ESS" if (mode in ("I", "B") and on_ess) else ""
+        # off-grid the ESS in service is the only grid-forming source, gen units run grid-following; only
+        # without an ESS in service may the gen units form the island alone (item 19 (c), v0.16)
+        ref = "GRID" if mode == "G" else ("ESS" if on_ess else "DG" if (mode == "I" and on_dg) else "") \
+            if mode in ("I", "B") else ""
         eid = by_start.get(round(t0, 9), "")
         if not eid:
             eid = next((x for e, x in dev_ids if e.active(t0 + EPS)), "")
@@ -385,26 +387,50 @@ def rows_equal(a: dict, b: dict, tol: float = 1e-6) -> bool:
     return set(a) == set(b)
 
 
+def recovery_ends(rows: list[dict], base: list[dict], windows: list[dict], horizon_min: float) -> list[float]:
+    """recovery_end_min of each window (sorted by start), by the requirement's own definition: the first
+    instant >= end_min from which every row up to the next window start (or the horizon end) equals the
+    base row with the same start. A window whose tail never re-joins the base ends at the next start."""
+    base_at = {round(r["t_start_min"], 6): r for r in base}
+    same = [round(r["t_start_min"], 6) in base_at and rows_equal(r, base_at[round(r["t_start_min"], 6)])
+            for r in rows]
+    out = []
+    for k, w in enumerate(windows):
+        nxt = windows[k + 1]["start_min"] if k + 1 < len(windows) else horizon_min
+        seg = [i for i, r in enumerate(rows) if w["end_min"] - 1e-6 <= r["t_start_min"] < nxt - 1e-6]
+        t = nxt
+        for i in reversed(seg):
+            if not same[i]:
+                break
+            t = rows[i]["t_start_min"]
+        out.append(max(t, w["end_min"]) if seg else max(min(nxt, horizon_min), w["end_min"]))
+    return out
+
+
 def recovery_end_min(rows: list[dict], base: list[dict], end_min: float, horizon_min: float) -> float:
-    """First instant >= end_min from which every row equals the base row by row (the
-    requirement's own definition). Rows are aligned from the end; none -> horizon end."""
-    i, j = len(rows) - 1, len(base) - 1
-    while i >= 0 and j >= 0 and abs(rows[i]["t_start_min"] - base[j]["t_start_min"]) < 1e-6 \
-            and rows_equal(rows[i], base[j]):
-        i, j = i - 1, j - 1
-    t = rows[i + 1]["t_start_min"] if i + 1 < len(rows) else horizon_min
-    return max(t, end_min)
+    """Single-window form of recovery_ends (v0.14 API)."""
+    return recovery_ends(rows, base, [{"start_min": 0.0, "end_min": end_min}], horizon_min)[0]
+
+
+def merge_windows(windows: list[dict]) -> list[dict]:
+    """Merge overlapping windows (e.g. an islanding event inside a stress spell): one window, joined labels."""
+    out: list[dict] = []
+    for w in sorted(windows, key=lambda w: w["start_min"]):
+        if out and w["start_min"] < out[-1]["end_min"] - 1e-6:
+            last = out[-1]
+            last["end_min"] = max(last["end_min"], w["end_min"])
+            last["label"] = f"{last['label']} + {w['label']}"
+        else:
+            out.append(dict(w))
+    return out
 
 
 def set_recovery(pkg: Package, base: Package) -> None:
     hz = pkg.manifest["horizon_min"]
     wins = sorted(pkg.manifest["windows"], key=lambda w: w["start_min"])
-    for w in wins:
-        if "recovery_end_min" not in w:
-            w["recovery_end_min"] = recovery_end_min(pkg.timeseries, base.timeseries, w["end_min"], hz)
-    for k, w in enumerate(wins):   # the last window bounds the comparison; earlier ones stop at the next start
-        if k + 1 < len(wins):
-            w["recovery_end_min"] = min(w["recovery_end_min"], wins[k + 1]["start_min"])
+    ends = recovery_ends(pkg.timeseries, base.timeseries, wins, hz)
+    for w, e in zip(wins, ends):
+        w.setdefault("recovery_end_min", e)
     pkg.manifest["windows"] = wins
     for rows in (pkg.timeseries, pkg.snapshots):
         for r in rows:

@@ -993,6 +993,92 @@
      }
     }
    }
+  },
+  {
+   "name": "grid-forming headroom (v0.16)",
+   "schema": "case",
+   "valid": true,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "bess": {
+     "p_mw": 2,
+     "e_mwh": 8,
+     "gf_headroom_mw": 1.0
+    }
+   }
+  },
+  {
+   "name": "negative grid-forming headroom",
+   "schema": "case",
+   "valid": false,
+   "data": {
+    "horizon": {
+     "step_h": 1,
+     "hours": 24
+    },
+    "grid": {
+     "p_import_max_mw": 3
+    },
+    "bess": {
+     "p_mw": 2,
+     "e_mwh": 8,
+     "gf_headroom_mw": -0.5
+    }
+   }
+  },
+  {
+   "name": "batch with package block (M7b)",
+   "schema": "batch",
+   "valid": true,
+   "data": {
+    "case": "base_case.json",
+    "package": {
+     "export_top": 2,
+     "probability": {
+      "TMY": 1.0,
+      "P90_wind": null
+     },
+     "rated_mw": {
+      "PV": 5
+     },
+     "curtail_split": [
+      "PV",
+      "WIND"
+     ]
+    }
+   }
+  },
+  {
+   "name": "batch package: repeated curtail order",
+   "schema": "batch",
+   "valid": false,
+   "data": {
+    "case": "base_case.json",
+    "package": {
+     "curtail_split": [
+      "PV",
+      "PV"
+     ]
+    }
+   }
+  },
+  {
+   "name": "batch package: unknown key",
+   "schema": "batch",
+   "valid": false,
+   "data": {
+    "case": "base_case.json",
+    "package": {
+     "export_top": 2,
+     "top": 3
+    }
+   }
   }
  ]
 }

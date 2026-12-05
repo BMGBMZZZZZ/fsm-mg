@@ -249,6 +249,98 @@
    "x-unit": "h",
    "exclusiveMinimum": 0,
    "default": 48.0
+  },
+  "package": {
+   "type": "object",
+   "title": "交付包 balance-output.v1 导出（§9.3，M7b）",
+   "properties": {
+    "export_top": {
+     "type": "integer",
+     "minimum": 0,
+     "default": 3,
+     "title": "每个（场景, 模板）导出的扫描最差组合数",
+     "description": "events.mode = sweep 时按 EENS、切负荷、最低 SOC 排序取前 export_top 个；deterministic / case 时导出该事件方案；基准总是导出"
+    },
+    "probability": {
+     "type": "object",
+     "title": "场景权重（按场景名）",
+     "description": "未填：TMY 为 1.0，其余为 null",
+     "additionalProperties": {
+      "type": [
+       "number",
+       "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+     }
+    },
+    "rated_mw": {
+     "type": "object",
+     "title": "额定功率覆盖（默认取全部场景曲线最大值）",
+     "properties": {
+      "PV": {
+       "type": "number",
+       "title": "PV",
+       "x-unit": "MW",
+       "minimum": 0
+      },
+      "WIND": {
+       "type": "number",
+       "title": "WIND",
+       "x-unit": "MW",
+       "minimum": 0
+      },
+      "LOAD_IMP": {
+       "type": "number",
+       "title": "LOAD_IMP",
+       "x-unit": "MW",
+       "minimum": 0
+      },
+      "LOAD_NONIMP": {
+       "type": "number",
+       "title": "LOAD_NONIMP",
+       "x-unit": "MW",
+       "minimum": 0
+      }
+     },
+     "patternProperties": {
+      "^_": {
+       "description": "注释键（comment），以 _ 开头，程序忽略"
+      }
+     },
+     "additionalProperties": false
+    },
+    "curtail_split": {
+     "default": "pro_rata",
+     "title": "弃电分摊",
+     "oneOf": [
+      {
+       "const": "pro_rata",
+       "title": "按可用出力比例"
+      },
+      {
+       "type": "array",
+       "items": {
+        "enum": [
+         "PV",
+         "WIND"
+        ]
+       },
+       "minItems": 2,
+       "maxItems": 2,
+       "uniqueItems": true,
+       "title": "固定次序（先弃第一个）"
+      }
+     ]
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "description": "存在即导出到 <out>/package/<scenario_id>；不写则不导出"
   }
  },
  "patternProperties": {

@@ -29,6 +29,7 @@ jobs:
       - run: python examples/m5_batch/make_weather.py --years 4
       - run: python -m fsm_mg batch examples/m5_batch/batch_ci.json --out out/m5_ci
       - run: python -m fsm_mg package examples/m7_package/package.json --out out/m7_package
+      - run: python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_package --workers 2
       - run: python -m fsm_mg check examples/m7_package/out/WEEK__reserve_first__load_following__isl114
       - run: python -m fsm_mg check "examples/m7_package/out/WEEK+low_re2d__reserve_first__load_following__isl114"
   contract:

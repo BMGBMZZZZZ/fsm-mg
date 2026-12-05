@@ -74,7 +74,8 @@ def main(argv=None) -> int:
         from .batch import run_batch, write_batch
         spec_path = Path(a.spec)
         spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
-        res = run_batch(spec, spec_path.parent, a.workers)
+        pkg_dir = Path(a.out) / "package" if "package" in spec else None
+        res = run_batch(spec, spec_path.parent, a.workers, pkg_dir)
         out = write_batch(res, a.out)
         print(json.dumps({"out": str(out), **res.timing}, ensure_ascii=False))
         return 0
