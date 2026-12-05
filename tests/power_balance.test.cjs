@@ -441,8 +441,99 @@ test('restoration is not held by the step lock: shed and restore can fall in the
   assert.ok(codes(locked).includes('RESTORE_LOCKED'));
 });
 
+// V1.18 ---------------------------------------------------------------------------------------------------------
+
+test('genset charging: below the target SOC the genset stays at base load and charges the storage', () => {
+  // SOC 0.79, target 0.8: DG1 at 0.375 MW against a 0.3 MW load charges 0.075 MW.
+  // 0.01 MWh / (0.075 × 0.95) h = 8.421 min; then DG1 follows the load and the storage idles.
+  const input = baseLoad({ CRIT: 0.2, S1: 0.1 });
+  input.config.storage[0].energyMWh = 0.79;
+  const result = replay(input);
+  const dueMin = 60 * 0.01 / (0.075 * 0.95);
+  near(at(result, 0).unitMW.DG1, 0.375);
+  near(storageMW(result, 0), -0.075);
+  near(at(result, 10).unitMW.DG1, 0.3);
+  near(storageMW(result, 10), 0);
+  near(result.energyMWh.ESS1, 0.8, 1e-9);
+  near(result.powerBalance.gensetChargeMWh, 0.075 * dueMin / 60, 1e-9);
+  assert.deepEqual(result.powerBalance.gensetChargeEpisodes.map(row => [row.startMin, round(row.endMin)]), [[0, round(dueMin)]]);
+  assert.ok(codes(result).includes('POWER_BALANCE_GENSET_CHARGING'));
+  assert.ok(result.parameterDefaults.some(row => row.parameter === 'powerBalance.gensetChargeSoc' && row.value === 0.8));
+});
+
+test('genset charging: the target is configurable, the charge limit holds, and it can be switched off', () => {
+  const low = (powerBalance, demandMW = { CRIT: 0.2, S1: 0.1 }) => {
+    const input = baseLoad(demandMW, powerBalance);
+    input.config.storage[0].energyMWh = 0.5;
+    input.config.storage[0].chargeMaxMW = 0.2;
+    return replay(input);
+  };
+  near(storageMW(low({}), 0), -0.075);
+  near(storageMW(low({ gensetChargeSoc: 0.5 }), 0), 0);
+  near(storageMW(low({ gensetCharge: false }), 0), 0);
+  // Load 0.05 MW: the 0.2 MW charge limit holds DG1 at 0.25 MW, below its base load.
+  const light = low({}, { CRIT: 0.05, S1: 0 });
+  near(storageMW(light, 0), -0.2);
+  near(at(light, 0).unitMW.DG1, 0.25);
+});
+
+const twoUnits = (demandMW, powerBalance = { gensetCharge: false }) => {
+  const unit = (id, phase) => ({ id, phase, minOffMs: 0, startMs: 60000, warmMs: 60000, minOnMs: 0, coolMs: 60000 });
+  const input = island({ demandMW, endMin: 30, supply: { balanceBy: 'ESS1' },
+    unitRanges: { DG1: { minMW: 0.1, maxMW: 0.5 }, DG2: { minMW: 0.1, maxMW: 0.5 } },
+    config: { units: [unit('DG1', 'ONLINE'), unit('DG2', 'OFF')], autoStartPermitted: true, powerBalance } });
+  return input;
+};
+const unitRules = result => rules(result).filter(([rule]) => rule.startsWith('U'));
+
+test('commitment: a second genset is added when the load exceeds the base load of the running one', () => {
+  // Load 0.6 MW > 0.375 MW: DG2 is started at once and closes at 2 min; the storage bridges 0.225 MW meanwhile.
+  const result = replay(twoUnits({ CRIT: 0.4, S1: 0.2 }));
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(unitRules(result), [['U01', 0], ['U02', 1], ['U03', 2], ['U04', 2]]);
+  near(storageMW(result, 1), 0.225);
+  near(at(result, 5).unitMW.DG1, 0.375);
+  near(at(result, 5).unitMW.DG2, 0.225);
+  near(storageMW(result, 5), 0);
+  assert.deepEqual(result.powerBalance.actions.map(row => row.type), ['genset_add', 'genset_started', 'genset_ready', 'genset_online']);
+  // Load 0.3 MW stays within DG1's base load: nothing is started.
+  assert.deepEqual(unitRules(replay(twoUnits({ CRIT: 0.2, S1: 0.1 }))), []);
+  assert.deepEqual(unitRules(replay(twoUnits({ CRIT: 0.4, S1: 0.2 }, { gensetCharge: false, gensetCommit: false }))), []);
+});
+
+test('commitment: a genset is removed with hysteresis when the load falls', () => {
+  const build = (lightMW, extra = {}) => {
+    const input = twoUnits({ CRIT: 0.4, S1: 0.2 }, { gensetCharge: false, ...extra });
+    input.events = [{ id: 'light', timeMin: 20, demandMW: { CRIT: lightMW, S1: 0 } }];
+    return replay(input);
+  };
+  // 0.25 MW ≤ 0.8 × 0.375 = 0.3 MW: DG2 (last in the start order) leaves at 20 min and has cooled down at 21 min.
+  const removed = build(0.25);
+  assert.deepEqual(unitRules(removed).slice(4), [['U05', 20], ['U06', 20], ['U07', 21]]);
+  near(at(removed, 25).unitMW.DG1, 0.25);
+  assert.equal(removed.powerBalance.actions.find(row => row.type === 'genset_remove').unitId, 'DG2');
+  // 0.32 MW is inside DG1's base load but above the 0.3 MW stop threshold: both stay.
+  const kept = build(0.32);
+  assert.deepEqual(unitRules(kept).slice(4), []);
+  near(at(kept, 25).unitMW.DG1 + at(kept, 25).unitMW.DG2, 0.32);
+  assert.deepEqual(unitRules(build(0.32, { gensetStopRatio: 0.9 })).slice(4), [['U05', 20], ['U06', 20], ['U07', 21]]);
+});
+
+test('commitment: gensetOrder sets the start order, and a checkpoint resumes to the same result', () => {
+  const input = twoUnits({ CRIT: 0.4, S1: 0.2 }, { gensetCharge: false, gensetOrder: ['DG2', 'DG1'] });
+  input.config.units[0].phase = 'OFF';
+  input.config.units[1].phase = 'ONLINE';
+  const result = replay(input);
+  assert.equal(result.powerBalance.actions[0].unitId, 'DG1');
+  const { checkpoints, ...full } = runScenario(structuredClone(input), { checkpointTimes: [1, 2, 15] });
+  for (const timeMin of [1, 2, 15]) {
+    const { checkpoints: ignored, ...resumed } = runScenario(structuredClone(input), { resume: checkpoints.get(timeMin) });
+    assert.deepStrictEqual(resumed, full);
+  }
+});
+
 test('the rule table lists V1.15 and its runtime note', () => {
   const table = JSON.parse(readFileSync(path.join(__dirname, '..', 'engine', 'model', 'transition_rules.json'), 'utf8'));
-  assert.equal(table.version, '1.17');
+  assert.equal(table.version, '1.18');
   assert.ok(table.runtime.power_balance.includes('powerBalance'));
 });

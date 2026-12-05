@@ -1,4 +1,4 @@
-# 单岛状态机模型 V1.17
+# 单岛状态机模型 V1.18
 
 本模型回放一个电气岛随时间发生的运行方式变化。每次转换都可以沿着“事件时刻 → 动作反馈 → 规则编号 → 区间电量”核对。阶段一的 S0～S7 是电力电量平衡的**工况编号**，同一工况可以先后经过多个岛级状态。例如，失网和复网发生在同一次回放时，其主状态轨迹可以为 G → I → G。
 
@@ -119,7 +119,13 @@
 - **恢复只等 T_rest。** 引擎派生的 L02 不受“当步已减载或已恢复”的限制；宿主上报的 L02 不变。
 - **`exitGuard.coverHours`。** 默认 2 h 经确认，可按项目调整。
 
-[岛级模型原文](../engine/model/TR4_V1_17.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
+**V1.18（2026-12-05，归档版本）。** 转换结构与规则行不变，均在 `config.powerBalance` 之下，由用户确认。仍需完善的事项见[待办清单](backlog.md)。
+
+- **机组补电。** 平衡储能 SOC 低于 `gensetChargeSoc`（默认 0.8，典型假设，待确认）时，未给出力的在线机组保持在基荷上限，富余部分给储能充电；到目标 SOC 后改为跟随负荷。
+- **按负荷增减台数。** 已有机组在线时，净负荷超过在线机组基荷上限之和即起下一台；退出一台后净负荷不超过其余机组基荷上限之和的 `gensetStopRatio`（默认 0.8，典型假设，待确认）即减一台。
+- **`gensetLoadRatio`。** 默认 0.75 经确认。
+
+[岛级模型原文](../engine/model/TR4_V1_18.scxml) · [逐行转换条件与守卫](../engine/model/transition_rules.json)
 
 ## 设备状态与动作反馈
 
@@ -148,6 +154,7 @@
 | `config` | `reference`、`switches`、`sources`、`storage`、`units`、`loads`、`soc` | 给定初始参考、设备状态和边界。储能能量用 MWh，SOC 及充放电效率用 0～1 比例 |
 | `demandMW`、`supply` | 负荷组功率用 MW，`supply.balanceBy` 指定平衡源 | 给出初始负荷及功率分配。后续事件帧可更新这两项 |
 | `events[]` | `id`、`timeMin`，以及该时刻的字段 | `facts` 给出已核实事件。`actions` 携带规则号、设备 ID 和动作 `token`。`transferEvidence` 可给出接管前出力、可用范围和路径校核等证据 |
+| V1.18 可选参数 | `config.powerBalance.gensetCharge`（布尔）、`gensetChargeSoc`（0～1）、`gensetCommit`（布尔）、`gensetOrder`（机组编号数组）、`gensetStopRatio`（0～1） | 机组给储能补电及目标 SOC；按负荷增减机组台数、起动次序与减机滞环。默认开，0.8、0.8 |
 | V1.17 可选参数 | `config.powerBalance.gensetLoadRatio`（0～1） | 未给出力的在线机组带基荷的上限，按 `maxMW` 的比例。默认 0.75 |
 | V1.16 可选参数 | `config.powerBalance.exitGuard`（`coverHours` 小时、`minSoc` 0～1）、`autoRestore`、`autoSequence`（布尔）、`curtailOrder`（编号或类型的数组） | 机组退出保护、负荷恢复与机组步序的派生、弃电优先级。`coverHours` 默认 2，两个开关默认开 |
 | V1.15 可选参数 | `config.powerBalance`（`enabled`、`gensetExit`，均为布尔） | 孤网功率越限时派生切负荷、机组退出、弃电和源间再分配。未配置时越限即停算 |

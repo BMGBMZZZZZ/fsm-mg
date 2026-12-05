@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const modelFile = path.join(__dirname, 'TR4_V1_17.scxml');
-const astFile = path.join(__dirname, 'TR4_V1_17.scxml.json');
+const modelFile = path.join(__dirname, 'TR4_V1_18.scxml');
+const astFile = path.join(__dirname, 'TR4_V1_18.scxml.json');
 const execution = new AsyncLocalStorage();
 
 let astCache;
