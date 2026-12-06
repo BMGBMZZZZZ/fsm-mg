@@ -47,7 +47,7 @@
     "null"
    ],
    "title": "源荷曲线 CSV",
-   "description": "相对 case.json 的路径；列 pv_mw, wt_mw, load_imp_mw, load_non_mw，每行一个步长",
+   "description": "相对 case.json 的路径；列 pv_mw, wt_mw, load_imp_mw, load_non_mw，每行一个步长；行数少于 horizon.hours / step_h 时校验只警告（profiles_check），运行时报错",
    "default": null
   },
   "bess": {
@@ -329,7 +329,8 @@
    "additionalProperties": false,
    "x-group": "gen",
    "x-cross-field": [
-    "有柴发时：soc_min ≤ start_soc < stop_soc ≤ soc_max，start_soc < soc_set ≤ soc_max"
+    "有柴发时：soc_min ≤ start_soc < stop_soc ≤ soc_max，start_soc < soc_set ≤ soc_max",
+    "有柴发且孤网策略为 cycle_charging（模板 gen_policy_I 优先）时，模板 I.surplus 须含 bess.charge"
    ],
    "allOf": [
     {
@@ -788,7 +789,8 @@
    "additionalProperties": false,
    "x-cross-field": [
     "bess.charge_from_grid 是后置动作，必须排在所在链的最后（templates.validate_template）",
-    "I.deficit 中 gen 不得排在 bess.discharge 之前（构网储能为平衡节点）"
+    "I.deficit 中 gen 不得排在 bess.discharge 之前（构网储能为平衡节点）",
+    "孤网策略为 cycle_charging（gen_policy_I 优先，否则 case 的 gen.policy_I）且有柴发时，I.surplus 须含 bess.charge（validation.cycle_charging_check，随 case 校验）"
    ]
   },
   "event_unplanned_islanding": {

@@ -747,6 +747,17 @@ function renderResults() {
     if (rc.status === "warnings") g3.append(h("div", { class: "muted" }, "警告不阻止保存；带警告的数据不应作为最终交付（docs/upgrade-v0.20.md §2.4）。"));
     box.append(g3);
   }
+  if (v.profiles_check) {
+    const pc = v.profiles_check;
+    const warn = pc.status === "short" || pc.status === "read_error";
+    const g4 = h("div", { class: "grp" }, h("h4", {}, "④ 曲线行数 profiles",
+      h("span", { class: "badge " + (pc.status === "ok" ? "ok" : warn ? "warn" : "") }, pc.status === "ok" ? "✓" : warn ? "1" : "—")));
+    if (pc.status === "ok") g4.append(h("div", { class: "muted" }, `${pc.rows} 行 ≥ 需要 ${pc.needed} 行`));
+    else if (warn) g4.append(item("warn", (pc.pointers || ["/profiles"])[0], pc.message + "；运行时会被拒绝"));
+    else g4.append(h("div", { class: "muted" }, pc.message));
+    if (warn) g4.append(h("div", { class: "muted" }, "提醒不阻止保存（曲线文件可以之后补齐）；补齐前不能运行。"));
+    box.append(g4);
+  }
   box.append(h("div", { class: v.valid ? "ok" : "muted grp" }, v.valid ? "✓ 可以保存为正式文件" : "不能覆盖正式文件；可另存草稿"));
 }
 function renderBanners() {

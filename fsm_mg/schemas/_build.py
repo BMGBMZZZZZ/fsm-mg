@@ -79,7 +79,9 @@ def template_def() -> dict:
         "gen_policy_I": {"enum": [None, "load_following", "cycle_charging"], "title": "孤网柴发策略",
                          "default": None, "description": "非 null 时覆盖 case 的 gen.policy_I"},
     }, cross=["bess.charge_from_grid 是后置动作，必须排在所在链的最后（templates.validate_template）",
-              "I.deficit 中 gen 不得排在 bess.discharge 之前（构网储能为平衡节点）"])
+              "I.deficit 中 gen 不得排在 bess.discharge 之前（构网储能为平衡节点）",
+              "孤网策略为 cycle_charging（gen_policy_I 优先，否则 case 的 gen.policy_I）且有柴发时，I.surplus 须含 "
+              "bess.charge（validation.cycle_charging_check，随 case 校验）"])
 
 
 # ------------------------------------------------------------------ events
@@ -134,7 +136,8 @@ def case_schema() -> dict:
             "hours": num("时长", "h", 8760.0, exclusiveMinimum=0),
         }, group="general"),
         "profiles": {"type": ["string", "null"], "title": "源荷曲线 CSV",
-                     "description": "相对 case.json 的路径；列 pv_mw, wt_mw, load_imp_mw, load_non_mw，每行一个步长",
+                     "description": "相对 case.json 的路径；列 pv_mw, wt_mw, load_imp_mw, load_non_mw，每行一个步长；"
+                                    "行数少于 horizon.hours / step_h 时校验只警告（profiles_check），运行时报错",
                      "default": None},
         "bess": obj("储能（聚合等效）", {
             "p_mw": num("额定功率", "MW", minimum=0),
@@ -178,7 +181,8 @@ def case_schema() -> dict:
             "min_run_h": num("最小运行时间", "h", 1.0, minimum=0),
             "t_start_h": num("启动延时", "h", 0.0, minimum=0),
         }, group="gen",
-            cross=["有柴发时：soc_min ≤ start_soc < stop_soc ≤ soc_max，start_soc < soc_set ≤ soc_max"],
+            cross=["有柴发时：soc_min ≤ start_soc < stop_soc ≤ soc_max，start_soc < soc_set ≤ soc_max",
+                   "有柴发且孤网策略为 cycle_charging（模板 gen_policy_I 优先）时，模板 I.surplus 须含 bess.charge"],
             allOf=[{"if": {"anyOf": [{"properties": {"n_duty": {"minimum": 1}}, "required": ["n_duty"]},
                                      {"properties": {"n_standby": {"minimum": 1}}, "required": ["n_standby"]}]},
                     "then": {"properties": {"p_unit_mw": {"exclusiveMinimum": 0}}, "required": ["p_unit_mw"]}}]),

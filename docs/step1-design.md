@@ -28,7 +28,7 @@
 | v0.18 | — | 代码审查修正（不改设计口径，唯一的口径修正是第 1 条，已确认）：(1) 离网瞬间（M01 / M02 同刻）SOC 已在黑启动预留门槛及以下、且无柴发可接管时，同刻按 M11 受控停机处理并走 K16 准入，不再 M01 → M05 → M07（例 35a）；(2) 全部时刻比较统一用切分容差 T_TOL = 10⁻⁷ h，修正“动态时限与事件时刻相距 < 10⁻⁷ h 时守卫错过、推迟到下一步长”（例 35b）；(3) 细扫描不越出 `t_from` / `t_to`，组合上限按算例步长计；确定性计划离网的 `prep_h` 默认 4 h；模板 id 必须唯一；(4) 曲线 / 气象拒收 NaN、inf，曲线行数少于 horizon 时报错，气象分辨率须与 `step_h` 一致；(5) 交付包：自检对 NaN 判不合格，C01 按元件类别独立重算，事件超出年限或不落在区间起点时报错，`curtail_split` 与窗口边界先校验，`run --package` / `batch` 自检失败时退出码为 1，新增附加项 X5（并网点分方向限值），X4 加核唯一性与时刻范围；(6) 校验器 `enum` / `const` 中布尔不等于数（与 Ajv 一致）；(7) `cycle_charging` 须在 I.surplus 含 `bess.charge`，网购充电上限不高于充电门槛；窗口运行为 K16 前瞻留足 T_bs + hold_h；`code_version` 只取本仓库提交号 |
 | v0.19 | — | 交付包 events.csv 同一时刻的行顺序改为“设备事件 → 按引擎提交先后的模式转换”（原按 `event_id` 字母排序，同刻多次转换时状态链断开）；附加项 X3 加核时间顺序与转换首尾相接（例 36）；`ext__l2_codes` 的顺序含义写明、不改；无柴发批算对比与 `hold_h` 取舍写入第 15 节（维持 `hold_h` = T_bs）。电量与状态结果不变 |
 | v0.20 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年。**契约版本升为 2**：`pxx_pick` 默认由 `nearest` 改为 `outward`（已确认）；声明 `schema_version = 1` 且未写该键的 batch 文件仍按 `nearest`，`schema migrate` 把它显式写入并把版本改为 2；不写 `schema_version` 的文件按契约 2。含 P10 场景的批算结果因此改变（示例气象下 P10_wind、P10_solar、P10_re 都改取 2003 年），P90 / P50 / TMY 与压力场景不变，旧结果写 `"pxx_pick": "nearest"` 可复现。**铭牌额定值必填**（问题 12 关闭，已确认）：case.json 新增必填节 `rated`（`pv_mw` 交流侧、`wt_mw`、`load_imp_mw`、`load_non_mw` = 设计最大负荷），是交付包 elements.json 中 PV / WIND / 负荷 `rated_MW` 的唯一来源（不再取曲线最大值，`ext__rated_source = nameplate`），引擎不使用，电量与功率结果不变；曲线最大值超过额定值即警告（容差 10⁻⁶ MW，与交付包自检 C04 一致，已确认方案 A；`rated_check`，进 `summary.json`、`batch_summary.json`、`package` 报告与 stderr）；batch `package.rated_mw` 与导出规格 `rated_mw` 停用（`schema migrate` 删除并提示）；M7a 样例包重新生成（只有 elements.json 与 manifest 的输入哈希变化，WIND 2.4991 → 2.5）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
-| v0.21 🆕 | M8 | **前端参数配置工具第一版**（10.6）：`python -m fsm_mg ui [--dir] [--port]`，本地网页 + Python 标准库后端（`fsm_mg/ui/`），只绑定 127.0.0.1，读写限制在项目目录内（防路径穿越、本地 CSRF / DNS 重绑定）。编辑 case.json 全部参数节（含必填 `rated`、`events`、`disabled_rules`）与运行策略（预设 / template.json 引用 / 内联，分配链拖拽排序、门槛表单）；状态机 G/I/D/B 与 M01–M11 只读展示，新命令 `fsm` 导出只读 JSON（格式 `fsm-mg.fsm` v1）。表单完全由 Schema 生成（后端先展开为“表单模型”）；校验全部调用引擎现有函数，与 `schema validate` 同一入口（新模块 `validation.py`）；正式文件必须通过校验，否则只能另存草稿 `*.draft.json` 再转正；保存时未改动的值保持文件原样（`2.0` 不变成 `2`），无改动不写盘。✏️ 跨字段错误带字段位置：`ConfigError` / `TemplateError` / `EventError` 增加 `details`（`[{message, pointers}]`），**异常文字逐字不变**；事件错误指向文件中的事件序号。✏️ Schema 的四条分配链加注解 `x-ordered`（校验器忽略，**契约版本仍为 2**）。`run` / `results` 接口预留，返回 501（M9）。计算结果、交付包格式不变；例 39–42 |
+| v0.21 🆕 | M8 | **前端参数配置工具第一版**（10.6）：`python -m fsm_mg ui [--dir] [--port]`，本地网页 + Python 标准库后端（`fsm_mg/ui/`），只绑定 127.0.0.1，读写限制在项目目录内（防路径穿越、本地 CSRF / DNS 重绑定）。编辑 case.json 全部参数节（含必填 `rated`、`events`、`disabled_rules`）与运行策略（预设 / template.json 引用 / 内联，分配链拖拽排序、门槛表单）；状态机 G/I/D/B 与 M01–M11 只读展示，新命令 `fsm` 导出只读 JSON（格式 `fsm-mg.fsm` v1）。表单完全由 Schema 生成（后端先展开为“表单模型”）；校验全部调用引擎现有函数，与 `schema validate` 同一入口（新模块 `validation.py`）；正式文件必须通过校验，否则只能另存草稿 `*.draft.json` 再转正；保存时未改动的值保持文件原样（`2.0` 不变成 `2`），无改动不写盘。✏️ 跨字段错误带字段位置：`ConfigError` / `TemplateError` / `EventError` 增加 `details`（`[{message, pointers}]`），**异常文字逐字不变**；事件错误指向文件中的事件序号。✏️ Schema 的四条分配链加注解 `x-ordered`（校验器忽略，**契约版本仍为 2**）。`run` / `results` 接口预留，返回 501（M9）。✏️ **问题 20 关闭**（已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` 并入第 2 层，作为**错误**（`schema validate`、面板、batch 枚举同时生效，文字与引擎原报错相同）；曲线行数不少于 horizon 只作**提醒**（`profiles_check`，不改变 `valid` 与退出码，不阻止保存），`run` 仍拒绝。计算结果、交付包格式不变；例 39–42 |
 
 ## 0 结论
 
@@ -639,7 +639,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 层 | 位置 | 管什么 | 例 |
 |---|---|---|---|
 | 1 Schema | `schema.errors()`；`case_from_dict`、`load_template_file`、`enumerate_combinations` 入口 | 单字段：类型、范围、枚举、必填、未知键、事件按 `kind` 的字段集 | step_h = 0.5、soc_min = 1.2、`p_kw` 拼错、M12、`fraction` = 1、I 态链含电网动作、对柴发设 SOC 门槛 |
-| 2 Python | `config.validate_case`、`templates.validate_template`、`events.check_stacking` | 跨字段：SOC 次序、启停机门槛次序、回差、黑启动 SOC 次序、`bess.charge_from_grid` 必须排最后、I 态柴发不得排在储能前、离网事件不重叠、设备事件叠加数 | soc_min > soc_max、start_soc ≥ stop_soc、两次离网重叠 |
+| 2 Python | `config.validate_case`、`templates.validate_template`、`events.check_stacking`、✏️ `validation.cycle_charging_check`（v0.21） | 跨字段：SOC 次序、启停机门槛次序、回差、黑启动 SOC 次序、`bess.charge_from_grid` 必须排最后、I 态柴发不得排在储能前、离网事件不重叠、设备事件叠加数、✏️ 有柴发且孤网策略为 `cycle_charging` 时 I.surplus 须含 `bess.charge` | soc_min > soc_max、start_soc ≥ stop_soc、两次离网重叠 |
 
 另有一条规则两层都查：装了柴发（`n_duty + n_standby > 0`）时 `p_unit_mw > 0`。
 
@@ -657,7 +657,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 **校验器**：`fsm_mg/schema.py`，纯 Python，无第三方依赖。只支持 Schema 用到的 2020-12 子集：本地 `$ref`、`type`、`enum`、`const`、`properties`、`required`、`additionalProperties`、`patternProperties`、`items`、`min/maxItems`、`uniqueItems`、`minimum`、`maximum`、`exclusiveMinimum/Maximum`、`minLength`、`pattern`、`allOf`、`anyOf`、`oneOf`、`not`、`if/then/else`。前端可直接用 Ajv 等标准校验器加载同一文件（一致性由 10.4 的夹具在 CI 中核对）。错误信息以 JSON Pointer 开头，例如 `/bess/soc_min: 1.2 > maximum 1`，便于定位表单字段；`schema.error_details()` 另给出字段中文名（`title`），供面板显示。
 
 **命令**：
-- `python -m fsm_mg schema validate <file.json> [--kind case|template|batch]`：先查 Schema，通过后再查跨字段规则；输出 `valid`、`schema_errors`、`cross_field_error`，不合格时退出码为 1。不给 `--kind` 时按内容自动判断。
+- `python -m fsm_mg schema validate <file.json> [--kind case|template|batch]`：先查 Schema，通过后再查跨字段规则；输出 `valid`、`schema_errors`、`cross_field_error`，不合格时退出码为 1。不给 `--kind` 时按内容自动判断。✏️ v0.21：case 另输出 `profiles_check`（曲线行数，只是提醒：行数不足时 stderr 打印 `warning: …`，`valid` 与退出码不变）。
 - `python -m fsm_mg schema dump --out <dir>`：导出三份 Schema 给前端。
 - `python -m fsm_mg schema migrate <file.json> --out <new.json>`：把停用键改写为新键，输出改动清单和改写后仍存在的 Schema 错误；必须指定 `--out`，不会隐式覆盖原文件。
 
@@ -833,7 +833,7 @@ fsm_mg/ui/
 
 未填写的字段不写入文件（显示为灰色的默认值），与“写上默认值”不同：以后程序默认值改变时，写死的旧默认值会成为隐性分歧。Schema 中没有的键显示在“未识别的键”框里，保存时原样保留。
 
-**校验**（与 `schema validate` 完全相同）：第 1 层 `schema.error_details`；第 1 层通过后才跑第 2 层 `validation.cross_field_check`（`case_from_dict` → `resolve_template` → `check_stacking`）；case 另做铭牌检查（`batch.rated_check`，曲线在项目目录之外时不读取）。跨字段错误的定位来自引擎自身：`validate_case`、`validate_template`、`parse_events` / `check_stacking` 把每条错误涉及的字段写进异常的 `details`；错误文字与 v0.20 逐字相同（例 39c）。
+**校验**（与 `schema validate` 完全相同）：第 1 层 `schema.error_details`；第 1 层通过后才跑第 2 层 `validation.cross_field_check`（`case_from_dict` → `resolve_template` → ✏️ `cycle_charging_check` → `check_stacking`；batch 为 `enumerate_combinations`，✏️ 对每个模板先做 `cycle_charging_check`）；case 另做两项**提醒**（不改变 `valid`、不阻止保存）：铭牌检查（`batch.rated_check`）与 ✏️ 曲线行数检查（`validation.profiles_check`：行数 ≥ horizon.hours / step_h；状态 `ok`、`short`、`no_profiles`（batch 基准 case 的曲线由气象数据生成，不核对）、`outside_dir`、`read_error`、`not_checked`）；曲线在项目目录之外时都不读取。跨字段错误的定位来自引擎自身：`validate_case`、`validate_template`、`parse_events` / `check_stacking` 把每条错误涉及的字段写进异常的 `details`；错误文字与 v0.20 逐字相同（例 39c）。
 
 **保存规则**：
 
@@ -863,7 +863,7 @@ fsm_mg/ui/
 | 6 | 本地 CSRF / DNS 重绑定 / 路径穿越 | 任意网页改写项目文件 | 见上文安全 ①–⑥ | 40a、服务端测试 |
 | 7 | Windows：系统编码、CRLF、BOM、8.3 短路径 | 中文乱码、整文件差异、路径误判 | 显式 UTF-8、LF、读兼容 BOM；项目目录先 `resolve` | 42c、40d |
 
-**限制**：batch.json 与交付包导出规格只读；不能新建 case（可“另存为”）；引擎在 `run` 时才做的两项检查（曲线行数不少于 horizon；`cycle_charging` 须在 I.surplus 含 `bess.charge`）不属于 `schema validate`，所以面板显示“可以保存”不保证一定能运行（第 16 节问题 20）；同一文件中的多条事件叠加错误只报第一条（与引擎相同）。
+**限制**：batch.json 与交付包导出规格只读；不能新建 case（可“另存为”）；✏️ 曲线行数不足只提醒（问题 20 已确认），所以“可以保存”时若有该提醒，补齐曲线前仍不能运行；case 引用的 template.json 保存后被他人改动时，case 不会自动重新校验，`run` 仍会检查；同一文件中的多条事件叠加错误只报第一条（与引擎相同）。
 
 ## 11 模块划分与仓库策略
 
@@ -1206,6 +1206,8 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - 39c 跨字段错误的位置与文字：`soc_min` = 0.6、`soc_max` = 0.5、`soc_restore − soc_shed` = 0.05 < 0.1 → 异常文字仍为 `bess: need 0 <= soc_min < soc_max <= 1; bess.soc0 outside [soc_min, soc_max]; …`，与 `details` 各条消息用 `; ` 连接后逐字相同；第一条指向 `/bess/soc_min`、`/bess/soc_max`，回差一条指向 `/loads/soc_restore`、`/loads/soc_shed`、`/loads/dsoc_min`。事件：文件中第 1、2 个事件为相互重叠的离网（第 0 个为设备事件）→ 指向 `/events/1`、`/events/2`（不是引擎排序后的序号）；设备事件 3–5 h 与 3.5–5.5 h 同时生效 → `/events/0`、`/events/1`。内联模板 G 态链首放 `bess.charge_from_grid`、I 态柴发排在储能前 → `/template/chain/G/deficit`、`/template/chain/I/deficit`；`template.json` 文件缺失 → `/template`。
 - 39d 停用键 `k16_after_m11` 标为 `retired` 并提示迁移；迁移写到新文件，原文件字节不变，目标已存在或等于原文件时 409；batch 契约 1 迁移写入 `pxx_pick = nearest`；契约版本 3 只报一条；缺 `rated` 的文件迁移后仍报缺 `rated`。
 - 39e 铭牌检查：`examples/day2` 原值通过；`pv_mw` = 2.5 MW（曲线最大 3.0 MW）只报 PV 一条警告，仍可保存；曲线在项目目录外、未指定、文件缺失分别为 `profiles_outside_dir`、`no_profiles`、`read_error`。
+- 39f ✏️ 循环充电与孤网盈余链（问题 20，错误）：`examples/day2`（3 + 1 台柴发）改用内联模板（预设 `storage_first__load_following`，I.surplus 置空）、`gen.policy_I = cycle_charging` → 第 2 层报 `template 'no_island_charge': cycle_charging needs bess.charge in I.surplus (otherwise the committed gen output is curtailed against RE)`，与 `engine.run` 的报错逐字相同，指向 `/gen/policy_I`、`/template/chain/I/surplus`、`/gen/n_duty`；策略写在模板 `gen_policy_I` 时首个位置为 `/template/gen_policy_I`；模板为 template.json 引用时指向 `/template`；`schema validate` 退出码 1，正式文件保存 422；柴发台数为 0 时通过（无柴发出力可弃）。batch 引用该模板时 `enumerate_combinations` 在运行前拒绝，指向 `/templates`、`/case`；`templates = "*"`（6 个预设 I.surplus 都含 `bess.charge`）通过。
+- 39g ✏️ 曲线行数（问题 20，提醒）：`examples/day2` 48 行、horizon 48 h → `ok`；horizon 改 72 h → `short`，消息 `profiles have 48 rows, horizon needs 72 (72 h at step 1 h)`（与 `engine.run` 报错相同），`valid` 仍为真、可保存为正式文件；`schema validate` 退出码 0，输出 `profiles_check.status = short`，stderr 有 `warning:`；`run` 仍拒绝。行数多于所需（24 h）为 `ok`；未指定、目录外、文件缺失分别为 `no_profiles`、`outside_dir`、`read_error`，均不影响 `valid`；`m5_batch/base_case.json` 为 `no_profiles`；第 1 层不通过时不给出该项。
 
 **例 40 路径与写入规则**（10.6，`tests/test_m8_api.py`、`tests/test_m8_server.py`）🆕
 - 40a `../x.json`、`a/../../x.json`、`/etc/passwd`、`C:\x.json`、`c:x.json`、UNC、反斜杠 `..`、NUL、空串一律拒绝；URL 编码的 `..%2F`、`%2e%2e/` 同样拒绝；指向目录外的符号链接（文件与目录）拒绝，且不出现在文件列表中。
@@ -1357,4 +1359,4 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 | 无储能或储能不可用时离网 | M01 判定为“储能可放 **或** 柴发可用”，柴发可单独接岛 | (c) 没有在役的构网储能时只能 M03（柴发不能单独成岛） | 现有算例都有储能，不变；无储能配置会变 |
 | B 态 | 只由储能建压，柴发 M08 后参与 | 一致 | 不变 |
 
-20. 🆕 **运行时才做的两项检查是否并入第 2 层**：曲线行数不少于 horizon、`cycle_charging` 须在 I.surplus 含 `bess.charge`（v0.18）目前只在 `run` 时检查，`schema validate` 与面板都不查，所以“校验通过”不保证能运行。并入第 2 层不改计算结果，但会改变 `schema validate` 对这类文件的判定（由通过变为不通过）。待确认。
+20. ✏️ **运行时才做的两项检查是否并入第 2 层**（v0.21 关闭，已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` → 并入第 2 层，作为错误（只取决于配置本身，结论确定）；曲线行数不少于 horizon → 只作提醒（依赖外部文件，曲线常在 case 之后生成或替换，保存时拦截会妨碍“先配参数、后补曲线”）。两项在 `run` 时仍检查。不改计算结果；`cycle_charging` 与 I.surplus 矛盾的文件 `schema validate` 由通过变为不通过（示例与 6 个预设均不触发）。例 39f、39g。

@@ -189,6 +189,100 @@ def test_39e_rated_check(proj):
     assert api.validate(proj, "day2/case.json", "case", doc)["rated_check"]["status"] == "read_error"
 
 
+def _cc_inline(policy_in_template: bool) -> dict:
+    """Inline template = preset storage_first__load_following with an empty island surplus chain."""
+    from fsm_mg.templates import PRESETS
+    t = PRESETS["storage_first__load_following"]
+    chain = copy.deepcopy(t.chain)
+    chain["I"]["surplus"] = []
+    out = {"id": "no_island_charge", "chain": chain, "gate": dict(t.gate)}
+    if policy_in_template:
+        out["gen_policy_I"] = "cycle_charging"
+    return out
+
+
+def test_39f_cycle_charging_chain_is_a_layer2_error(proj, capsys):
+    """Question 20 (decided): cycle_charging without bess.charge in I.surplus is refused at validation, with the
+    same text engine.run raises; pointers name the policy, the chain and the gen."""
+    from fsm_mg.engine import run
+    from fsm_mg.io import read_profiles
+    from fsm_mg.templates import resolve_template
+    doc = json.loads((proj / "day2" / "case.json").read_text("utf-8-sig"))      # 3 + 1 gens
+    doc["template"] = _cc_inline(False)
+    doc["gen"]["policy_I"] = "cycle_charging"                                    # policy from the case
+    v = api.validate(proj, "day2/case.json", "case", doc)
+    assert not v["valid"] and v["schema_errors"] == []
+    msg = ("template 'no_island_charge': cycle_charging needs bess.charge in I.surplus "
+           "(otherwise the committed gen output is curtailed against RE)")
+    assert v["cross_field_errors"] == [{"message": msg,
+                                        "pointers": ["/gen/policy_I", "/template/chain/I/surplus", "/gen/n_duty"]}]
+    with pytest.raises(ConfigError) as ei:                                       # the engine says the same
+        c = case_from_dict(doc, proj / "day2")
+        run(c, read_profiles(proj / "day2" / "profiles.csv"), resolve_template(c.template))
+    assert str(ei.value) == msg
+    doc["gen"]["policy_I"] = "load_following"                                    # policy from the template
+    doc["template"] = _cc_inline(True)
+    assert api.validate(proj, "day2/case.json", "case", doc)["cross_field_errors"][0]["pointers"][0] == \
+        "/template/gen_policy_I"
+    (proj / "day2" / "tpl.json").write_text(json.dumps(doc["template"]), encoding="utf-8")
+    doc["template"] = "tpl.json"                                                 # referenced file: /template
+    assert api.validate(proj, "day2/case.json", "case", doc)["cross_field_errors"][0]["pointers"] == \
+        ["/template", "/gen/n_duty"]
+    f = proj / "day2" / "cc.json"
+    f.write_text(json.dumps(doc), encoding="utf-8")
+    assert not cli_valid(f, "case", capsys)                                      # schema validate: invalid
+    with pytest.raises(api.ApiError) as ei:                                      # not saved as official
+        api.save(proj, "day2/cc.json", doc, "case", api.read_file(proj, "day2/cc.json")["etag"])
+    assert ei.value.status == 422
+    doc["gen"]["n_duty"] = doc["gen"]["n_standby"] = 0                           # no gen: nothing to curtail
+    assert api.validate(proj, "day2/case.json", "case", doc)["valid"]
+    # batch: checked for every template before any run
+    doc["gen"]["n_duty"] = 3
+    doc["template"] = "storage_first__load_following"
+    f.write_text(json.dumps(doc), encoding="utf-8")
+    spec = {"case": "cc.json", "templates": [_cc_inline(True)], "events": {"mode": "none"}}
+    with pytest.raises(ConfigError) as ei:
+        cross_field_check("batch", spec, proj / "day2")
+    assert str(ei.value) == msg and cross_field_details(ei.value, "batch", spec)[0]["pointers"] == \
+        ["/templates", "/case"]
+    spec["templates"] = "*"                                                      # every preset has bess.charge
+    cross_field_check("batch", spec, proj / "day2")
+
+
+def test_39g_profiles_rows_are_a_warning(proj, capsys):
+    """Question 20 (decided): fewer profile rows than the horizon needs is a warning (save allowed,
+    `schema validate` still valid with exit 0); engine.run keeps refusing with the same text."""
+    doc = json.loads((proj / "day2" / "case.json").read_text("utf-8-sig"))      # 48 h, 48 rows
+    pc = api.validate(proj, "day2/case.json", "case", doc)["profiles_check"]
+    assert pc == {"status": "ok", "rows": 48, "needed": 48}
+    doc["horizon"]["hours"] = 72
+    v = api.validate(proj, "day2/case.json", "case", doc)
+    msg = "profiles have 48 rows, horizon needs 72 (72 h at step 1 h)"
+    assert v["valid"] and v["profiles_check"] == {"status": "short", "rows": 48, "needed": 72, "message": msg,
+                                                  "pointers": ["/profiles", "/horizon/hours"]}
+    r = api.read_file(proj, "day2/case.json")
+    assert api.save(proj, "day2/case.json", doc, "case", r["etag"])["written"]   # a warning never blocks
+    rc = cli.main(["schema", "validate", str(proj / "day2" / "case.json"), "--kind", "case"])
+    out = capsys.readouterr()
+    assert rc == 0 and json.loads(out.out)["profiles_check"]["status"] == "short"
+    assert "warning: " + msg in out.err
+    from fsm_mg.engine import run
+    from fsm_mg.io import read_profiles
+    with pytest.raises(ConfigError) as ei:
+        run(case_from_dict(doc, proj / "day2"), read_profiles(proj / "day2" / "profiles.csv"))
+    assert str(ei.value) == msg
+    doc["horizon"]["hours"] = 24                                                 # more rows than needed: fine
+    assert api.validate(proj, "day2/case.json", "case", doc)["profiles_check"]["status"] == "ok"
+    for prof, st in ((None, "no_profiles"), ("../../outside.csv", "outside_dir"), ("missing.csv", "read_error")):
+        doc["profiles"] = prof
+        v = api.validate(proj, "day2/case.json", "case", doc)
+        assert v["profiles_check"]["status"] == st and v["valid"], prof
+    base = json.loads((proj / "m5_batch" / "base_case.json").read_text("utf-8-sig"))   # batch base: no profiles
+    assert api.validate(proj, "m5_batch/base_case.json", "case", base)["profiles_check"]["status"] == "no_profiles"
+    doc["bess"]["soc_min"] = 2                                                   # layer 1 fails: not reported
+    assert "profiles_check" not in api.validate(proj, "day2/case.json", "case", doc)
+
+
 # ====================================================================== 例 40 paths (unit level)
 @pytest.mark.parametrize("bad", ["../x.json", "a/../../x.json", "..", "/etc/passwd", "C:\\x.json", "c:x.json",
                                  "\\\\server\\share\\x.json", "//server/share/x.json", "a\\..\\..\\x.json",

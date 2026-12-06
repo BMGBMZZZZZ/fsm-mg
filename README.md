@@ -88,7 +88,7 @@ python -m fsm_mg ui --dir examples
 
 浏览器打开 `http://127.0.0.1:8765/`（`--port 0` 自动选空闲端口，`--no-browser` 不自动打开）。
 
-- **参数**：全部参数节，含必填的铭牌值 `rated`；表单由 `fsm_mg/schemas/*.schema.json` 生成，输入时由后端校验（与 `schema validate` 相同的两层校验），错误显示在对应字段旁，铭牌检查 `rated_check` 的警告显示在右侧。
+- **参数**：全部参数节，含必填的铭牌值 `rated`；表单由 `fsm_mg/schemas/*.schema.json` 生成，输入时由后端校验（与 `schema validate` 相同的两层校验），错误显示在对应字段旁；铭牌检查 `rated_check` 与曲线行数检查 `profiles_check` 只是提醒（不阻止保存），显示在右侧。有柴发且孤网策略为 `cycle_charging` 时，模板 I.surplus 必须含 `bess.charge`，否则校验不通过。
 - **运行策略**：选预设、引用 template.json，或基于预设内联自定义；分配链拖拽排序，门槛用表单。
 - **事件**：按类型编辑，带时间轴。
 - **状态机（只读）**：G/I/D/B 与 M01–M11；勾选“本 case 中关闭”编辑的是 `disabled_rules`。

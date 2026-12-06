@@ -193,6 +193,11 @@ def _schema_cmd(a) -> int:
         except (ValueError, OSError) as exc:
             layer2 = str(exc)
     ok = not errs and layer2 is None
-    print(json.dumps({"file": str(path), "kind": kind, "valid": ok, "schema_errors": errs,
-                      "cross_field_error": layer2}, ensure_ascii=False, indent=1))
+    out = {"file": str(path), "kind": kind, "valid": ok, "schema_errors": errs, "cross_field_error": layer2}
+    if kind == "case" and not errs:   # warning only: never changes valid / the exit code (v0.21 question 20)
+        from .validation import profiles_check
+        out["profiles_check"] = pc = profiles_check(raw, path.parent)
+        if pc["status"] in ("short", "read_error"):
+            print(f"warning: {pc['message']} (run will refuse this case)", file=sys.stderr)
+    print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0 if ok else 1

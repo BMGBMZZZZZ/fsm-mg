@@ -216,7 +216,8 @@ def _rated(root: Path, base_dir: Path, doc: dict) -> dict:
 
 
 def validate(root: Path, rel: str | None, kind: str | None, doc) -> dict:
-    """Layer 1 + layer 2 (only when layer 1 passes, as `schema validate`) + nameplate check (case)."""
+    """Layer 1 + layer 2 (only when layer 1 passes, as `schema validate`) + nameplate check and profiles row
+    count (case; warnings, never change `valid`)."""
     root = _root(root)
     from ..validation import cross_field_check, cross_field_details
     if rel:
@@ -246,6 +247,9 @@ def validate(root: Path, rel: str | None, kind: str | None, doc) -> dict:
            "valid": not det and not cross}
     if kind == "case" and isinstance(doc, dict) and status != "newer":
         out["rated_check"] = _rated(root, base_dir, doc)
+        if not det:                   # warning only: does not change `valid` (v0.21 question 20)
+            from ..validation import profiles_check
+            out["profiles_check"] = profiles_check(doc, base_dir, root, _profiles)
     return out
 
 
