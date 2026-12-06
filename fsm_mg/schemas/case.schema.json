@@ -597,7 +597,8 @@
            "bess.charge_from_grid"
           ]
          },
-         "uniqueItems": true
+         "uniqueItems": true,
+         "x-ordered": true
         },
         "surplus": {
          "type": "array",
@@ -609,7 +610,8 @@
            "bess.charge_from_grid"
           ]
          },
-         "uniqueItems": true
+         "uniqueItems": true,
+         "x-ordered": true
         }
        },
        "patternProperties": {
@@ -632,7 +634,8 @@
            "gen"
           ]
          },
-         "uniqueItems": true
+         "uniqueItems": true,
+         "x-ordered": true
         },
         "surplus": {
          "type": "array",
@@ -642,7 +645,8 @@
            "bess.charge"
           ]
          },
-         "uniqueItems": true
+         "uniqueItems": true,
+         "x-ordered": true
         }
        },
        "patternProperties": {

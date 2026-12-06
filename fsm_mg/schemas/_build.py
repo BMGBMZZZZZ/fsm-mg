@@ -53,8 +53,10 @@ def obj(title, props, required=(), group=None, cross=None, **kw):
 def template_def() -> dict:
     g_def = ["bess.discharge", "grid.import", "gen", "bess.charge_from_grid"]
     g_sur = ["bess.charge", "grid.export", "bess.charge_from_grid"]
+    # x-ordered (v0.21, M8): annotation for the panel -- the order of the items is the dispatch order (drag list),
+    # unlike e.g. disabled_rules (check boxes). Validators ignore it; the contract version is unchanged.
     chain = lambda acts, title: {"type": "array", "title": title, "items": {"enum": acts},  # noqa: E731
-                                 "uniqueItems": True}
+                                 "uniqueItems": True, "x-ordered": True}
     gate_val = {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"enum": SOC_SYMBOLS}],
                 "description": "SOC 门槛：数值（pu）或符号参数（取 case 中对应值）"}
     return obj("分配模板（Dispatch template）", {

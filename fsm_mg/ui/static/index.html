@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="fsm-token" content="{{TOKEN}}">
+<title>fsm-mg 参数配置</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header id="top">
+  <div class="brand">fsm-mg 参数配置 <span id="ver"></span></div>
+  <div id="curfile" class="curfile">未打开文件</div>
+  <div class="actions">
+    <button id="btn-validate" type="button" disabled>校验</button>
+    <button id="btn-save" type="button" class="primary" disabled>保存</button>
+    <button id="btn-draft" type="button" disabled>另存草稿</button>
+    <button id="btn-saveas" type="button" disabled>另存为…</button>
+    <button id="btn-migrate" type="button" disabled>迁移到新文件…</button>
+    <button id="btn-reload" type="button" disabled>重新载入</button>
+  </div>
+</header>
+<div id="layout">
+  <nav id="files"><div class="pane-title">项目文件 <span id="rootdir"></span></div><div id="filelist"></div></nav>
+  <main id="main">
+    <div id="banners"></div>
+    <div id="tabs" role="tablist"></div>
+    <div id="panes"><div class="empty">从左侧选择一个 case.json 或 template.json。</div></div>
+  </main>
+  <aside id="side"><div class="pane-title">校验结果</div><div id="results"><div class="muted">—</div></div></aside>
+</div>
+<div id="toast" class="toast hidden"></div>
+</body>
+</html>
