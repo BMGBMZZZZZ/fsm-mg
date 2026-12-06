@@ -9,7 +9,7 @@
 
 - ✅ **M8 完成**：前端参数配置工具第一版（设计稿 10.6，例 39–42）。`python -m fsm_mg ui [--dir] [--port]`；编辑 case / template（含运行策略），状态机只读；正式文件必须通过校验，否则另存草稿再转正。计算结果、交付包格式、契约版本（2）不变。
 - ✅ **问题 20 关闭**（已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` 并入第 2 层校验，作为错误；曲线行数不少于 horizon 只作提醒（`profiles_check`，不阻止保存、不改 `schema validate` 退出码）；`run` 时两项仍检查。例 39f、39g。
-- 🆕 待实现：M9 运行与结果查看、batch.json 编辑、状态机结构编辑、在面板中新建 case。
+- 🆕 待实现（⏸ 已登记、暂不推进）：M9 运行与结果查看、batch.json 编辑、状态机结构编辑、在面板中新建 case。
 - ✏️ 问题 12 已在 v0.20 关闭，从“待确认”表移到文末索引。
 
 ## 一、待你确认的问题（3 项）
@@ -22,12 +22,14 @@
 
 ## 二、待实现事项
 
+> ⏸ = 已登记、暂不推进（2026-12-06 确认）；恢复推进前先给设计中间稿。
+
 | 事项 | 内容 | 验收 / 说明 | 来源 |
 |---|---|---|---|
-| M9 运行与结果查看 🆕 | 面板中运行 case / batch、查看 summary、曲线与交付包自检结果；接口已预留（`POST /api/run`、`GET /api/results`、`GET /api/jobs/{id}` 返回 501） | 长任务须异步（任务号 + 轮询），不能阻塞界面；结果只读 | §10.6 |
-| batch.json 编辑 🆕 | 第一版只读查看与校验 | 表单模型需支持 batch 的 `templates`（`*` 或列表）、事件方案的 `oneOf`（含 null）、`package` / `p_curves` 块 | §10.6 |
-| 状态机结构编辑 🆕 | 第一版只读（`fsm-mg.fsm` v1，`editable: false`） | 先把同一时刻的判定顺序、守卫从引擎分支中抽成数据，再开放；格式已预留 `guards`、`actions`、`priority`、`layout` | §4、§10.6 |
-| 面板中新建 case 🆕 | 目前只能“另存为”已有文件 | 新建时只写必填节（`bess`、`grid`、`rated`），其余留空 = 默认值 | §10.6 |
+| M9 运行与结果查看 ⏸ | 面板中运行 case / batch、查看 summary、曲线与交付包自检结果；接口已预留（`POST /api/run`、`GET /api/results`、`GET /api/jobs/{id}` 返回 501） | 长任务须异步（任务号 + 轮询），不能阻塞界面；结果只读 | §10.6 |
+| batch.json 编辑 ⏸ | 第一版只读查看与校验 | 表单模型需支持 batch 的 `templates`（`*` 或列表）、事件方案的 `oneOf`（含 null）、`package` / `p_curves` 块 | §10.6 |
+| 状态机结构编辑 ⏸ | 第一版只读（`fsm-mg.fsm` v1，`editable: false`） | 先把同一时刻的判定顺序、守卫从引擎分支中抽成数据，再开放；格式已预留 `guards`、`actions`、`priority`、`layout` | §4、§10.6 |
+| 面板中新建 case ⏸ | 目前只能“另存为”已有文件 | 新建时只写必填节（`bess`、`grid`、`rated`），其余留空 = 默认值 | §10.6 |
 | 第 2 步联调 | 一周样例包 `examples/m7_package/out/`；全量包可用 `examples/m5_batch/batch_package.json` 现场生成（不入库，体积见 §14） | 第 2 步能按 `state`、`on__X` 分层并找到事件断面；反馈回填问题 10、12、13 | 契约“交付顺序” |
 | 构网裕度的取值 | `gf_headroom_mw` 目前是固定值；是否随在线柴发台数自动取“最大单台额定值”，以及是否要配套能量裕度 | 等实际项目数据或第 5–8 步暂态校核的反馈再定；默认 0 不影响结果 | §5.3、§15 |
 | 时序蒙特卡洛 | 按 λ、MTTR 抽样，多年重复，输出 LOLE、EENS | 可选模块；接口已保留，调用报 NotImplementedError。当前批算分布是“扫描起点等权”，不是概率指标 | §8、§15 |
