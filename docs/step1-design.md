@@ -27,7 +27,7 @@
 | v0.17 | — | 问题 16 关闭：M11 提交后在**同一时刻**按 D 态再判一次 M06 / M07（与 M05 → M07 一致），之后在 D 态内仍按段起点判；M07 的首次判定时刻不再随步长变化。`k16_mode = off` 的结果改变（例 26c、26d 重算，`off` 口径下例 11 的数据 1 h / 15 min 步长都在 1.38 h M07）；默认前瞻口径下现有示例与 CI 批算结果不变，`examples/m3_blackstart` 只是 `BLACKSTART_WAITING` 码提前到 M11 时刻记；新增例 26f（M08 与 M11 同刻，原 26d 的 `off` 部分）、例 34 |
 | v0.18 | — | 代码审查修正（不改设计口径，唯一的口径修正是第 1 条，已确认）：(1) 离网瞬间（M01 / M02 同刻）SOC 已在黑启动预留门槛及以下、且无柴发可接管时，同刻按 M11 受控停机处理并走 K16 准入，不再 M01 → M05 → M07（例 35a）；(2) 全部时刻比较统一用切分容差 T_TOL = 10⁻⁷ h，修正“动态时限与事件时刻相距 < 10⁻⁷ h 时守卫错过、推迟到下一步长”（例 35b）；(3) 细扫描不越出 `t_from` / `t_to`，组合上限按算例步长计；确定性计划离网的 `prep_h` 默认 4 h；模板 id 必须唯一；(4) 曲线 / 气象拒收 NaN、inf，曲线行数少于 horizon 时报错，气象分辨率须与 `step_h` 一致；(5) 交付包：自检对 NaN 判不合格，C01 按元件类别独立重算，事件超出年限或不落在区间起点时报错，`curtail_split` 与窗口边界先校验，`run --package` / `batch` 自检失败时退出码为 1，新增附加项 X5（并网点分方向限值），X4 加核唯一性与时刻范围；(6) 校验器 `enum` / `const` 中布尔不等于数（与 Ajv 一致）；(7) `cycle_charging` 须在 I.surplus 含 `bess.charge`，网购充电上限不高于充电门槛；窗口运行为 K16 前瞻留足 T_bs + hold_h；`code_version` 只取本仓库提交号 |
 | v0.19 | — | 交付包 events.csv 同一时刻的行顺序改为“设备事件 → 按引擎提交先后的模式转换”（原按 `event_id` 字母排序，同刻多次转换时状态链断开）；附加项 X3 加核时间顺序与转换首尾相接（例 36）；`ext__l2_codes` 的顺序含义写明、不改；无柴发批算对比与 `hold_h` 取舍写入第 15 节（维持 `hold_h` = T_bs）。电量与状态结果不变 |
-| v0.20 🆕 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年。✏️ **契约版本升为 2**：`pxx_pick` 默认由 `nearest` 改为 `outward`（已确认）；声明 `schema_version = 1` 且未写该键的 batch 文件仍按 `nearest`，`schema migrate` 把它显式写入并把版本改为 2；不写 `schema_version` 的文件按契约 2。含 P10 场景的批算结果因此改变（示例气象下 P10_wind、P10_solar、P10_re 都改取 2003 年），P90 / P50 / TMY 与压力场景不变，旧结果写 `"pxx_pick": "nearest"` 可复现。✏️ **铭牌额定值必填**（问题 12 关闭，已确认）：case.json 新增必填节 `rated`（`pv_mw` 交流侧、`wt_mw`、`load_imp_mw`、`load_non_mw` = 设计最大负荷），是交付包 elements.json 中 PV / WIND / 负荷 `rated_MW` 的唯一来源（不再取曲线最大值，`ext__rated_source = nameplate`），引擎不使用，电量与功率结果不变；曲线最大值超过额定 1% 只给警告（`rated_check`，进 `summary.json`、`batch_summary.json`、`package` 报告与 stderr）；batch `package.rated_mw` 与导出规格 `rated_mw` 停用（`schema migrate` 删除并提示）；M7a 样例包重新生成（只有 elements.json 与 manifest 的输入哈希变化，WIND 2.4991 → 2.5）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
+| v0.20 🆕 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年。✏️ **契约版本升为 2**：`pxx_pick` 默认由 `nearest` 改为 `outward`（已确认）；声明 `schema_version = 1` 且未写该键的 batch 文件仍按 `nearest`，`schema migrate` 把它显式写入并把版本改为 2；不写 `schema_version` 的文件按契约 2。含 P10 场景的批算结果因此改变（示例气象下 P10_wind、P10_solar、P10_re 都改取 2003 年），P90 / P50 / TMY 与压力场景不变，旧结果写 `"pxx_pick": "nearest"` 可复现。✏️ **铭牌额定值必填**（问题 12 关闭，已确认）：case.json 新增必填节 `rated`（`pv_mw` 交流侧、`wt_mw`、`load_imp_mw`、`load_non_mw` = 设计最大负荷），是交付包 elements.json 中 PV / WIND / 负荷 `rated_MW` 的唯一来源（不再取曲线最大值，`ext__rated_source = nameplate`），引擎不使用，电量与功率结果不变；曲线最大值超过额定值即警告（容差 10⁻⁶ MW，与交付包自检 C04 一致，已确认方案 A；`rated_check`，进 `summary.json`、`batch_summary.json`、`package` 报告与 stderr）；batch `package.rated_mw` 与导出规格 `rated_mw` 停用（`schema migrate` 删除并提示）；M7a 样例包重新生成（只有 elements.json 与 manifest 的输入哈希变化，WIND 2.4991 → 2.5）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
 
 ## 0 结论
 
@@ -594,7 +594,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `events[]` | — | `{kind, t_h, dur_h, ...}`，见第 8 节；`planned_islanding` 须填 `grid_available_during`（v0.12）；键名以 `_` 开头的视为注释 |
 | `disabled_rules` | — | 关闭的规则编号，如 `["M11"]` |
 | `max_device_events` | 个 | 同时生效的设备事件上限，默认 1 |
-| `rated.pv_mw, wt_mw, load_imp_mw, load_non_mw` | MW | 🆕 v0.20 **必填**，铭牌额定值：`pv_mw` 为**交流侧**额定（逆变器 MWac，不是 MWp，与旧模型 V1.7 一致）；`wt_mw` 为风电额定；负荷为各类的**设计最大负荷**（design maximum demand，通用口径，不限行业）；0 = 未安装。只用于交付包元件登记与一致性检查，引擎不使用；曲线最大值 > 额定 × 1.01 时警告（`rated_check`） |
+| `rated.pv_mw, wt_mw, load_imp_mw, load_non_mw` | MW | 🆕 v0.20 **必填**，铭牌额定值：`pv_mw` 为**交流侧**额定（逆变器 MWac，不是 MWp，与旧模型 V1.7 一致）；`wt_mw` 为风电额定；负荷为各类的**设计最大负荷**（design maximum demand，通用口径，不限行业）；0 = 未安装。只用于交付包元件登记与一致性检查，引擎不使用；曲线最大值 > 额定 + 10⁻⁶ MW 时警告（`rated_check`；与自检 C04 同一容差，此时交付包 C04 不通过） |
 
 **上下限与默认值**以 `fsm_mg/schemas/case.schema.json` 为准（本表只列含义）。读入时先过 Schema：任何一节出现未定义的键都会报错（原先顶层未定义键会被静默忽略），以 `_` 开头的注释键除外。
 
@@ -754,7 +754,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 1. **D 态与 B 态并入前的投运标志**：D 态全岛失电，所有电源 `on = 0`（含储能 PCS 和新能源）；B 态 T_enter 之前新能源未并入，`on__PV` / `on__WIND` = 0。v0.11 的写法是“未处于脱网事件即为 1”，那样 D 态会出现“全岛失电但新能源在线、出力为 0”的组合，第 2 步按投运标志分层时会把 D 态混进“新能源在线”的层。这一条改变了投运标志的口径，列为待确认问题 17。
 2. **事件编号**：外部事件按起始时刻编号为 `EV01`、`EV02`…；模式转换编号为 `TR_<规则>_<t_min>`。基准与窗口级场景用同一事件方案时编号相同，窗口外的 `event_id` 列才能逐行一致（C09）。
 3. **快照**：PRE 复制事件时刻之前那个区间，POST 复制之后那个区间；两者的 `t_start_min` = `t_end_min` = 事件时刻，SOC 与储能电量都取事件时刻的值。`t = 0` 的事件没有前一区间，PRE 取首区间的分配、初始 SOC。
-4. **元件登记全组一致**：同一批导出的所有场景共用一份 elements.json。✏️ v0.20 起新能源与负荷的 `rated_MW` 取 case.json 的 `rated` 铭牌值，与导出范围、选年无关（v0.14–v0.19 取全组曲线最大值，换导出范围或 P10 选年时会变，见 §14 v0.20 重跑）。注意自检 C04 要求 |P| ≤ rated_MW（容差 10⁻⁶ MW）：曲线超过铭牌值时输入只给警告，但交付包 C04 不通过。
+4. **元件登记全组一致**：同一批导出的所有场景共用一份 elements.json。✏️ v0.20 起新能源与负荷的 `rated_MW` 取 case.json 的 `rated` 铭牌值，与导出范围、选年无关（v0.14–v0.19 取全组曲线最大值，换导出范围或 P10 选年时会变，见 §14 v0.20 重跑）。自检 C04 要求 |P| ≤ rated_MW（容差 10⁻⁶ MW）；输入检查用同一容差（方案 A，已确认；C04 不放宽，交付契约不变）：**没有警告时这四类的 C04 一定通过**；有警告时 C04 可能不通过——警告看的是可用出力 / 需求曲线，C04 看的是弃电、切负荷之后的实发 / 已供功率，超额定的时刻若恰好被弃掉或切掉，C04 仍可通过（例 38）。
 5. **状态码组合**：states.json 只登记“第 1 层 + 至多一个设备事件”（4 + 4 × 4 = 20 个码）。`max_device_events` > 1 且确有两个设备事件同时生效时，导出报错，不临时造码（否则“所有场景共用同一份状态码”无法保证）。
 6. **弃电分摊**：`curtail_split = "pro_rata"`（默认，按可用出力比例）或次序列表，如 `["PV", "WIND"]` = 先弃光后弃风（问题 14）。只影响交付包的分电源列，不影响调度结果。
 7. **扩展字段**：timeseries / snapshots 的 `ext__` 列、events.csv 的 `ext__rule`、`ext__t_nominal_min`，manifest 的 `ext` 对象（η、E₀、模板、弃电分摊方式、可行域越界数、`rated_MVA` 的占位说明），elements.json 的 `ext__rated_source`。第 2 步若严格按列名白名单读取，需要忽略这些字段（待确认问题 18）。
@@ -1102,8 +1102,9 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 **例 38 铭牌额定值**（10.1、10.5，v0.20，`tests/test_m7.py`）🆕
 `examples/m7_package/case.json`，`rated` = PV 5.0、WIND 2.5、LOAD_IMP 2.6、LOAD_NONIMP 0.8 MW。
 - elements.json 中四类的 `rated_MW` 等于铭牌值，`ext__rated_source = nameplate`；ESS / DG / GRID 不变；`pv_mw = 0` 时不登记 PV；`rated` 缺失时登记报错。
-- 曲线 PV 5.05（= 5.0 × 1.01，恰在容差上）、WIND 2.6、LOAD_NONIMP 0.9：只对 WIND（+4.0 %）与 LOAD_NONIMP（+12.5 %）警告；`pv_mw = 0` 而曲线有出力时警告且 `over_pct` 为 null。
+- 曲线 PV 5.0 + 10⁻⁶（恰在容差上）、WIND 2.6、LOAD_IMP 2.6 + 2×10⁻⁶、LOAD_NONIMP 0.804：对 WIND（+4.0 %）、LOAD_IMP（超 2×10⁻⁶ MW，`over_pct` 舍入为 0）与 LOAD_NONIMP（+0.5 %，原 1 % 阈值下不报）警告，PV 不报；`pv_mw = 0` 而曲线有出力时警告且 `over_pct` 为 null。
 - case 缺 `rated`：Schema 报 missing required，跳过 Schema 时 Python 层也报错；batch `package.rated_mw` 报停用键并提示，`migrate` 删除；导出规格写 `rated_mw` 时 `package` 报错。
+- 端到端（`examples/day2`，PV 曲线最大 3.0 MW 且峰值未被弃）：`pv_mw = 2.5` 时警告且单个 case 包 C04 不通过；`pv_mw = 3.0 − 5×10⁻⁷`（容差内）不警告、C04 通过。
 
 ## 13 标准依据
 
@@ -1219,7 +1220,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 9. **`hold_h` 的默认值**：已确认（v0.10），默认与 T_bs 绑定（1 h）。
 10. **压力场景的 `probability`**：默认取 batch.json 中用户填写的权重，未填时为 null（典型年固定 1.0）。是否要按 Pxx 口径自动给权重（例如 P10 / P90 年各 0.1）？
 11. **交付包的导出范围**：已确认（v0.15），按 9.3 的默认范围，`package.export_top` 默认 3。原文：默认按 9.3 导出“基准 + 确定性最恶劣 + 扫描前 3”，事件组合作为以基准为 base 的 window 包。全部组合都导出不可行（约 1.5 亿行），请确认这个范围，或给出第 2 步需要的组合。
-12. **新能源和负荷的 `rated_MW`**：✏️ 已确认（v0.20）——铭牌值作为 case.json 必填输入 `rated`；PV 按交流侧，负荷按设计最大负荷（通用口径）；曲线超额定只警告（10.1、10.5）。
+12. **新能源和负荷的 `rated_MW`**：✏️ 已确认（v0.20）——铭牌值作为 case.json 必填输入 `rated`；PV 按交流侧，负荷按设计最大负荷（通用口径）；曲线超额定（容差 10⁻⁶ MW，同 C04）只警告（10.1、10.5）。
 13. **states.json 第 2 层的划分**：默认“第 1 层 + 生效设备事件”，state 填最细一层。第 2 步按 state 分层时，第 2 层的区间可能很少，是否需要合并？
 14. **新能源弃电的分摊**：默认按 PV / WIND 可用出力比例分摊。v0.14 起导出规格 `curtail_split` 可设固定次序（如 `["PV", "WIND"]` = 先弃光后弃风），只影响交付包的分电源列。若次序应由调度模板决定（并影响储能 / 电网分配），仍需在模板里加一项。
 15. **柴发在线、部分接管时，储能是否还守 SOC_bs**：已确认（v0.13），柴发在线时降到 `blackstart.soc_min`（第 4 节、例 28、9.4）。

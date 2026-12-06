@@ -420,10 +420,10 @@ def _check_one(d: str) -> dict:
 def rated_check(case: Case, profile_sets: dict[str, list[dict]]) -> dict | None:
     from dataclasses import asdict
 
-    from .config import RATED_TOL, rated_warnings
+    from .config import RATED_TOL_MW, rated_warnings
     if case.rated is None:
         return None
-    return {"rated_mw": asdict(case.rated), "tolerance": RATED_TOL,
+    return {"rated_mw": asdict(case.rated), "tolerance_mw": RATED_TOL_MW,
             "warnings": rated_warnings(case.rated, profile_sets)}
 
 

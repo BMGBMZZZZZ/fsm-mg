@@ -123,7 +123,7 @@ def _warn_rated(rc: dict | None) -> None:
     """v0.20: curve maximum above the nameplate rating -> warning on stderr (the run goes on)."""
     for w in (rc or {}).get("warnings", []):
         print(f"warning: {w['element']} curve max {w['curve_max_mw']:.4g} MW in '{w['profile']}' exceeds the "
-              f"nameplate rated {w['rated_mw']:.4g} MW by more than {rc['tolerance']:.0%} (check AC/DC side, units)",
+              f"nameplate rated {w['rated_mw']:.4g} MW (check AC/DC side, units; package self-check C04 will fail)",
               file=sys.stderr)
 
 

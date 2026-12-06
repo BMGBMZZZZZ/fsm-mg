@@ -89,26 +89,26 @@ class Blackstart:
 class Rated:
     """Nameplate ratings (v0.20, required in case.json): the element registry of the delivery package uses them,
     the engine does not. pv_mw is the AC-side rating (inverter, MWac), not MWp; loads are the design maximum
-    demand of each class. 0 = not installed. Profiles above rating x (1 + RATED_TOL) give warnings only."""
+    demand of each class. 0 = not installed. Profiles above rating + RATED_TOL_MW give warnings only."""
     pv_mw: float
     wt_mw: float
     load_imp_mw: float
     load_non_mw: float
 
 
-RATED_TOL = 0.01
+RATED_TOL_MW = 1e-6     # = checks.TOL_P: warn exactly when package self-check C04 (|P| <= rated_MW) would fail
 RATED_COLS = (("PV", "pv_mw", "pv_mw"), ("WIND", "wt_mw", "wt_mw"),
               ("LOAD_IMP", "load_imp_mw", "load_imp_mw"), ("LOAD_NONIMP", "load_non_mw", "load_non_mw"))
 
 
 def rated_warnings(rated: "Rated", profile_sets: dict[str, list[dict]]) -> list[dict]:
-    """Curve maximum above nameplate x (1 + RATED_TOL), per element and profile set (warnings, never errors)."""
+    """Curve maximum above nameplate + RATED_TOL_MW, per element and profile set (warnings, never errors)."""
     out = []
     for tid, attr, col in RATED_COLS:
         mw = getattr(rated, attr)
         for name, rows in profile_sets.items():
             cmax = max((r[col] for r in rows), default=0.0)
-            if cmax > mw * (1 + RATED_TOL) + 1e-9:
+            if cmax > mw + RATED_TOL_MW:
                 out.append({"element": tid, "profile": name, "rated_mw": mw, "curve_max_mw": cmax,
                             "over_pct": None if mw <= 0 else round((cmax / mw - 1) * 100, 3)})
     return out

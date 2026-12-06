@@ -232,9 +232,9 @@
    ],
    "x-group": "rated",
    "x-cross-field": [
-    "曲线最大值 ≤ 额定值 × 1.01，否则警告（rated_check）"
+    "曲线最大值 ≤ 额定值（容差 10⁻⁶ MW），否则警告（rated_check），交付包 C04 不通过"
    ],
-   "description": "交付包元件登记 rated_MW 的唯一来源；引擎不使用。0 = 未安装。曲线最大值超过额定值 1% 时只给警告"
+   "description": "交付包元件登记 rated_MW 的唯一来源；引擎不使用。0 = 未安装。曲线最大值超过额定值即警告（与交付包自检 C04 同一容差 10⁻⁶ MW）"
   },
   "gen": {
    "type": "object",

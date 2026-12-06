@@ -160,8 +160,8 @@ def case_schema() -> dict:
             "load_imp_mw": num("重要负荷设计最大负荷", "MW", minimum=0),
             "load_non_mw": num("非重要负荷设计最大负荷", "MW", minimum=0),
         }, ["pv_mw", "wt_mw", "load_imp_mw", "load_non_mw"], group="rated",
-           description="交付包元件登记 rated_MW 的唯一来源；引擎不使用。0 = 未安装。曲线最大值超过额定值 1% 时只给警告",
-           cross=["曲线最大值 ≤ 额定值 × 1.01，否则警告（rated_check）"]),
+           description="交付包元件登记 rated_MW 的唯一来源；引擎不使用。0 = 未安装。曲线最大值超过额定值即警告（与交付包自检 C04 同一容差 10⁻⁶ MW）",
+           cross=["曲线最大值 ≤ 额定值（容差 10⁻⁶ MW），否则警告（rated_check），交付包 C04 不通过"]),
         "gen": obj("柴发（N 台同型）", {
             "p_unit_mw": num("单台额定功率", "MW", 0.0, minimum=0),
             "n_duty": {"type": "integer", "minimum": 0, "title": "常用台数", "x-unit": "台", "default": 0},

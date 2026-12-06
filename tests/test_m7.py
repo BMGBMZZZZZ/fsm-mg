@@ -212,13 +212,35 @@ def test_rated_is_the_case_nameplate():
     assert "PV" not in {e["type_id"] for e in elements(no_pv)}
     with pytest.raises(PackageError, match="nameplate"):
         elements(dc_replace(case, rated=None))
-    # curves above nameplate x 1.01 -> warnings only; at 1.01 exactly no warning
-    a = [{"pv_mw": 5.05, "wt_mw": 2.6, "load_imp_mw": 2.0, "load_non_mw": 0.9}]
+    # any excess beyond 1e-6 MW (the C04 tolerance) -> warning only; at rated (+ 1e-6) no warning
+    a = [{"pv_mw": 5.0 + 1e-6, "wt_mw": 2.6, "load_imp_mw": 2.6 + 2e-6, "load_non_mw": 0.804}]
     rc = rated_check(case, {"a": a})
-    assert rc["tolerance"] == 0.01 and rc["rated_mw"]["pv_mw"] == 5.0
-    assert [(w["element"], w["over_pct"]) for w in rc["warnings"]] == [("WIND", 4.0), ("LOAD_NONIMP", 12.5)]
+    assert rc["tolerance_mw"] == 1e-6 and rc["rated_mw"]["pv_mw"] == 5.0
+    assert [(w["element"], w["over_pct"]) for w in rc["warnings"]] == [("WIND", 4.0), ("LOAD_IMP", 0.0),
+                                                                     ("LOAD_NONIMP", 0.5)]
     assert rated_check(no_pv, {"a": a})["warnings"][0] == {"element": "PV", "profile": "a", "rated_mw": 0.0,
-                                                           "curve_max_mw": 5.05, "over_pct": None}
+                                                           "curve_max_mw": 5.0 + 1e-6, "over_pct": None}
+
+
+@pytest.mark.parametrize("pv, warned, c04_ok", [(2.5, True, False), (3.0 - 5e-7, False, True)])
+def test_rated_warning_and_c04_agree(tmp_path, pv, warned, c04_ok):
+    """Option A (v0.20): the input warning uses the C04 tolerance (1e-6 MW). day2: PV curve max 3.0 MW, not curtailed
+    at its peak -> rated 2.5 warns and C04 fails; rated 3.0 - 5e-7 (within tolerance) neither warns nor fails."""
+    import json as _json
+
+    from fsm_mg.batch import rated_check
+    from fsm_mg.io import read_profiles
+    from fsm_mg.package import run_case
+    src = ROOT / "examples" / "day2"
+    raw = _json.loads((src / "case.json").read_text(encoding="utf-8"))
+    raw["rated"]["pv_mw"] = pv
+    (tmp_path / "case.json").write_text(_json.dumps(raw), encoding="utf-8")
+    (tmp_path / "profiles.csv").write_bytes((src / "profiles.csv").read_bytes())
+    case = load_case(tmp_path / "case.json")
+    rc = rated_check(case, {"p": read_profiles(tmp_path / "profiles.csv")})
+    assert bool(rc["warnings"]) is warned
+    rep = run_case(tmp_path / "case.json", tmp_path / "out", "t")
+    assert rep["passed"] is c04_ok and (rep["failed"] == ([] if c04_ok else ["C04"]))
 
 
 def test_rated_required_and_retired_package_key(tmp_path):
