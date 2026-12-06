@@ -228,19 +228,21 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
                       and e.t_h - EPS <= h["t_h"] <= e.t_end + EPS), None)
             if j is None:   # e.g. planned islanding cancelled / deferred past its window
                 row = {"event_id": eid, "type": MODE_EVENT_TYPE[e.kind], "t_h": e.t_h, "affected": "GRID",
-                       "before": None, "after": None, "ext__rule": "", "ext__t_nominal_min": _mn(e.t_h)}
+                       "before": None, "after": None, "ext__rule": "", "ext__t_nominal_min": _mn(e.t_h),
+                       "_ord": (1, -1, k)}
             else:
                 used.add(j)
                 h = hist[j]
                 row = {"event_id": eid, "type": MODE_EVENT_TYPE[e.kind], "t_h": h["t_h"], "affected": "GRID",
                        "before": h["from"], "after": h["to"], "ext__rule": h["rule"],
-                       "ext__t_nominal_min": _mn(e.t_h)}
+                       "ext__t_nominal_min": _mn(e.t_h), "_ord": (1, j, 0)}
         else:
             suf, typ, aff, _ = DEVICE[e.kind]
             if e.kind == "gen_unit_failure" and "DG" not in types:
                 aff = ()
             row = {"event_id": eid, "type": typ, "t_h": e.t_h, "affected": ";".join(a for a in aff if a in types),
-                   "before": None, "after": None, "ext__rule": "", "ext__t_nominal_min": _mn(e.t_h)}
+                   "before": None, "after": None, "ext__rule": "", "ext__t_nominal_min": _mn(e.t_h),
+                   "_ord": (0, k, 0)}
         ev_rows.append(row)
     for i, h in enumerate(hist):
         if i in used:
@@ -249,8 +251,11 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
                         "type": RULE_TYPE.get(h["rule"], h["rule"]), "t_h": h["t_h"],
                         "affected": ";".join(a for a in RULE_AFFECTED.get(h["rule"], ()) if a in types),
                         "before": h["from"], "after": h["to"], "ext__rule": h["rule"],
-                        "ext__t_nominal_min": _mn(h["t_h"])})
-    ev_rows.sort(key=lambda r: (round(r["t_h"], 9), r["event_id"]))
+                        "ext__t_nominal_min": _mn(h["t_h"]), "_ord": (1, i, 0)})
+    # by time; at one instant the device events first (they change the bounds at the segment start), then the
+    # mode transitions in the order the engine committed them (v0.19: was by event_id, so e.g. M01 -> M11 -> M07
+    # at one instant came out as EV01, TR_M07, TR_M11 and the state chain broke)
+    ev_rows.sort(key=lambda r: (round(r["t_h"], 9), r["_ord"]))
 
     # ---- timeseries
     rows = res.rows
