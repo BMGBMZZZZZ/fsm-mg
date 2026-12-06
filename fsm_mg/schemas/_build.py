@@ -15,7 +15,7 @@ BASE = "https://github.com/BMGBMZZZZZ/fsm-mg/schemas/"
 COMMENT = {"^_": {"description": "注释键（comment），以 _ 开头，程序忽略"}}
 PU = {"type": "number", "minimum": 0, "maximum": 1, "x-unit": "pu"}
 SOC_SYMBOLS = ["SOC_min", "SOC_max", "SOC_isl", "SOC_bs", "SOC_restore"]
-CONTRACT_VERSION = 1     # keep equal to fsm_mg.schema.CONTRACT_VERSION (tests/test_m6.py)
+CONTRACT_VERSION = 2     # keep equal to fsm_mg.schema.CONTRACT_VERSION (tests/test_m6.py)
 VERSION = {"type": "integer", "minimum": 1, "maximum": CONTRACT_VERSION, "title": "契约版本",
            "description": "可选。前端写入它所依据的契约版本；高于本程序支持的版本时报错并提示升级"}
 PRESET_IDS = [f"{g}__{i}" for g in ("grid_first", "reserve_first", "storage_first")
@@ -228,9 +228,10 @@ def batch_schema() -> dict:
             "kind": {"enum": ["low_re", "heat"]}, "days": num("窗口长度", "d", exclusiveMinimum=0),
             "into": {"type": "string", "default": "TMY"}, "growth": num("负荷增长系数", "pu", exclusiveMinimum=0)},
             ["kind", "days"])},
-        "pxx_pick": {"enum": ["nearest", "outward"], "default": "nearest", "title": "Pxx 取年方式（v0.20）",
+        "pxx_pick": {"enum": ["nearest", "outward"], "default": "outward", "title": "Pxx 取年方式（v0.20，契约 2）",
                      "description": "nearest：取年电量最接近 Pxx 值的实际年；outward：大年（xx < 50）取不低于 Pxx 值的最近年、"
-                                    "小年（xx > 50）取不高于 Pxx 值的最近年，P50 仍取最近"},
+                                    "小年（xx > 50）取不高于 Pxx 值的最近年，P50 仍取最近。契约 2 起默认 outward；"
+                                    "文件声明 schema_version = 1 且未写本键时按 nearest（契约 1 的规则）"},
         "tmy_weights": {"type": "object", "properties": {"pv_mw": {"type": "number", "minimum": 0},
                                                          "wt_mw": {"type": "number", "minimum": 0}},
                         "additionalProperties": False},

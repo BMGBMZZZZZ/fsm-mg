@@ -28,10 +28,14 @@ def test_case17_pxx_selection():
     # 10 years, constant wind w_y = y / 8760 MW -> annual energy y MWh (y = 1..10); year id 2000 + y
     data = {2000 + y: _year(lambda d, h, y=y: (0.0, y / H, 1.0, 0.0)) for y in range(1, 11)}
     # P90: exceeded with 90 % probability = 10th percentile: position 0.1 x 9 = 0.9 -> 1.9 MWh -> year with 2
-    assert select_pxx(data, "wt_mw", 90) == 2002
+    assert select_pxx(data, "wt_mw", 90, pick="nearest") == 2002
     # P10: position 8.1 -> 9.1 MWh -> year with 9
-    assert select_pxx(data, "wt_mw", 10) == 2009
+    assert select_pxx(data, "wt_mw", 10, pick="nearest") == 2009
     # P50: 5.5 MWh, tie between 5 and 6 -> the lower-energy year (conservative)
+    assert select_pxx(data, "wt_mw", 50, pick="nearest") == 2005
+    # default since contract 2 (v0.20): outward -> P90 the closest year <= 1.9 (1), P10 the closest >= 9.1 (10)
+    assert select_pxx(data, "wt_mw", 90) == 2001
+    assert select_pxx(data, "wt_mw", 10) == 2010
     assert select_pxx(data, "wt_mw", 50) == 2005
 
 

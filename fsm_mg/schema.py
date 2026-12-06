@@ -33,7 +33,7 @@ from pathlib import Path
 
 SCHEMA_DIR = Path(__file__).with_name("schemas")
 SCHEMAS = ("case", "template", "batch")
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2     # v0.20: batch pxx_pick default nearest -> outward (§10.3)
 
 # retired keys: (schema, parent pointer, key) -> (since, hint, migration(value) -> {new_key: new_value})
 RETIRED = {
@@ -302,6 +302,13 @@ def migrate(instance: dict, name: str = "case") -> tuple[dict, list[str]]:
                 else:
                     node[nk] = nv
                     notes.append(f"{parent}/{key} = {json.dumps(val)} -> {parent}/{nk} = {json.dumps(nv)}")
+    if name == "batch" and out.get("schema_version") == 1:
+        # contract 1 -> 2: the pxx_pick default changed; write the old rule explicitly so results stay the same
+        if "pxx_pick" not in out:
+            out["pxx_pick"] = "nearest"
+            notes.append('/pxx_pick = "nearest" written (contract 1 default; contract 2 default is "outward")')
+        out["schema_version"] = 2
+        notes.append("/schema_version = 1 -> 2")
     return out, notes
 
 

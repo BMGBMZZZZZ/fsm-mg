@@ -27,7 +27,7 @@
 | v0.17 | — | 问题 16 关闭：M11 提交后在**同一时刻**按 D 态再判一次 M06 / M07（与 M05 → M07 一致），之后在 D 态内仍按段起点判；M07 的首次判定时刻不再随步长变化。`k16_mode = off` 的结果改变（例 26c、26d 重算，`off` 口径下例 11 的数据 1 h / 15 min 步长都在 1.38 h M07）；默认前瞻口径下现有示例与 CI 批算结果不变，`examples/m3_blackstart` 只是 `BLACKSTART_WAITING` 码提前到 M11 时刻记；新增例 26f（M08 与 M11 同刻，原 26d 的 `off` 部分）、例 34 |
 | v0.18 | — | 代码审查修正（不改设计口径，唯一的口径修正是第 1 条，已确认）：(1) 离网瞬间（M01 / M02 同刻）SOC 已在黑启动预留门槛及以下、且无柴发可接管时，同刻按 M11 受控停机处理并走 K16 准入，不再 M01 → M05 → M07（例 35a）；(2) 全部时刻比较统一用切分容差 T_TOL = 10⁻⁷ h，修正“动态时限与事件时刻相距 < 10⁻⁷ h 时守卫错过、推迟到下一步长”（例 35b）；(3) 细扫描不越出 `t_from` / `t_to`，组合上限按算例步长计；确定性计划离网的 `prep_h` 默认 4 h；模板 id 必须唯一；(4) 曲线 / 气象拒收 NaN、inf，曲线行数少于 horizon 时报错，气象分辨率须与 `step_h` 一致；(5) 交付包：自检对 NaN 判不合格，C01 按元件类别独立重算，事件超出年限或不落在区间起点时报错，`curtail_split` 与窗口边界先校验，`run --package` / `batch` 自检失败时退出码为 1，新增附加项 X5（并网点分方向限值），X4 加核唯一性与时刻范围；(6) 校验器 `enum` / `const` 中布尔不等于数（与 Ajv 一致）；(7) `cycle_charging` 须在 I.surplus 含 `bess.charge`，网购充电上限不高于充电门槛；窗口运行为 K16 前瞻留足 T_bs + hold_h；`code_version` 只取本仓库提交号 |
 | v0.19 | — | 交付包 events.csv 同一时刻的行顺序改为“设备事件 → 按引擎提交先后的模式转换”（原按 `event_id` 字母排序，同刻多次转换时状态链断开）；附加项 X3 加核时间顺序与转换首尾相接（例 36）；`ext__l2_codes` 的顺序含义写明、不改；无柴发批算对比与 `hold_h` 取舍写入第 15 节（维持 `hold_h` = T_bs）。电量与状态结果不变 |
-| v0.20 🆕 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年（默认 `nearest` 不变）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
+| v0.20 🆕 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年。✏️ **契约版本升为 2**：`pxx_pick` 默认由 `nearest` 改为 `outward`（已确认）；声明 `schema_version = 1` 且未写该键的 batch 文件仍按 `nearest`，`schema migrate` 把它显式写入并把版本改为 2；不写 `schema_version` 的文件按契约 2。含 P10 场景的批算结果因此改变（示例气象下 P10_wind、P10_solar、P10_re 都改取 2003 年），P90 / P50 / TMY 与压力场景不变，旧结果写 `"pxx_pick": "nearest"` 可复现；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
 
 ## 0 结论
 
@@ -330,7 +330,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `<into>+low_re<d>d` | 在所有年份中找连续 d 天风光总电量最小的窗口，把该窗口（全部列，含同期负荷）嵌入 `into` 场景的**同一日历位置** | 窗口只在同一年内滑动，不跨年；并列取最早 | 风光同枯 |
 | `<into>+heat<d>d` | 同上，找连续 d 天负荷（P_imp + P_non）最大的窗口；可选 `growth` 对整年负荷乘系数 | 同上 | 极热周 / 负荷增长 |
 
-🆕 **Pxx 取年的失效模式（v0.20）**：年数少时 Pxx 值落在两个实际年之间，`nearest` 可能取到“不够大的大年”。例：`examples/m5_batch` 的 6 个合成年 RE 年电量 6976 / 7109 / 7518 / 7591 / 7882 / 9187 MWh，P10 值 = 7882 + 0.5 × (9187 − 7882) ≈ 8534.4，正好落在两年中点（两侧距离都是 652.3），`nearest` 按“距离相同取电量较低的年”取 7882（低于 TMY 的 7934，大年比典型年还小）；`outward` 取 9187。另一个原因是 TMY-FS 按逐月日电量分布选月，**不约束年电量**，本例 TMY 年电量约在 P78（成熟方法本身的性质，不改）。处理：(1) 用作反送、弃电、高电压校核的大年建议 `outward`；(2) Pxx 场景的 meta 记 `target_mwh`、`energy_mwh`、`n_years`、`tmy_energy_mwh`，年数 < 10 或大年低于 TMY、小年高于 TMY 时写 `warnings`（进 `batch_summary.json`）；(3) 根本办法是用 ≥ 10–20 年的气象记录；按年电量比例缩放曲线（P50 × E_P10 / E_P50）能精确命中 Pxx 值，但破坏同年风光荷相关性、风电缩放会越过额定，未采用。默认仍为 `nearest`，现有结果不变。
+🆕 **Pxx 取年的失效模式（v0.20）**：年数少时 Pxx 值落在两个实际年之间，`nearest` 可能取到“不够大的大年”。例：`examples/m5_batch` 的 6 个合成年 RE 年电量 6976 / 7109 / 7518 / 7591 / 7882 / 9187 MWh，P10 值 = 7882 + 0.5 × (9187 − 7882) ≈ 8534.4，正好落在两年中点（两侧距离都是 652.3），`nearest` 按“距离相同取电量较低的年”取 7882（低于 TMY 的 7934，大年比典型年还小）；`outward` 取 9187。另一个原因是 TMY-FS 按逐月日电量分布选月，**不约束年电量**，本例 TMY 年电量约在 P78（成熟方法本身的性质，不改）。处理：(1) 用作反送、弃电、高电压校核的大年建议 `outward`；(2) Pxx 场景的 meta 记 `target_mwh`、`energy_mwh`、`n_years`、`tmy_energy_mwh`，年数 < 10 或大年低于 TMY、小年高于 TMY 时写 `warnings`（进 `batch_summary.json`）；(3) 根本办法是用 ≥ 10–20 年的气象记录；按年电量比例缩放曲线（P50 × E_P10 / E_P50）能精确命中 Pxx 值，但破坏同年风光荷相关性、风电缩放会越过额定，未采用。✏️ 契约 2 起默认 `outward`（声明 `schema_version = 1` 的文件仍为 `nearest`，见 10.3）。
 
 批量规格 `batch.json`（例：`examples/m5_batch/batch.json`）：
 
@@ -625,6 +625,13 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 三份文件由 `fsm_mg/schemas/_build.py` 统一生成，不要手改；例 22 核对提交的文件与生成结果一致。
 
+🆕 **契约版本历史**：
+
+| 版本 | 程序版本 | 变化 | 旧文件如何保持原结果 |
+|---|---|---|---|
+| 1 | v0.8–v0.19 | 初版 | — |
+| 2 | v0.20 | batch `pxx_pick` 默认 `nearest` → `outward`（7.1）；新增可选块 `p_curves`（9.5） | 声明 `schema_version = 1` 的文件自动按 `nearest`；或运行 `schema migrate --kind batch` 显式写入 `"pxx_pick": "nearest"` 并升为 2；未声明版本的文件按 2（例 37i） |
+
 **两层校验**：
 
 | 层 | 位置 | 管什么 | 例 |
@@ -658,7 +665,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | # | 失效模式 | 后果 | 防护 | 核对 |
 |---|---|---|---|---|
 | 1 | 程序升级后停用旧键（v0.7 的 `k16_after_m11` 就是实例） | 旧 case 文件整份被拒，只看到“unknown key” | 停用键表 `RETIRED`：报错改为“已在 vX 停用，改用 …，可运行 schema migrate”；`migrate()` 自动改写，新键已存在时以新键为准 | 27b |
-| 2 | 前端按更新的契约写文件，后端还是旧版本 | 一串“unknown key”，看不出是版本问题 | 可选字段 `schema_version`（当前 1）；高于本程序版本时只报一条“请升级 fsm-mg” | 27c |
+| 2 | 前端按更新的契约写文件，后端还是旧版本 | 一串“unknown key”，看不出是版本问题 | 可选字段 `schema_version`（✏️ 当前 2）；高于本程序版本时只报一条“请升级 fsm-mg” | 27c |
 | 3 | 前端校验器（Ajv）与本程序的子集校验器对同一文件判定不同 | 面板显示通过、后端拒绝，或反之 | 共用夹具 `tests/fixtures/contract.json`（41 例，合法与非法各半左右；v0.12 加 3 例：计划离网缺 / 带 `grid_available_during`，批算计划离网缺该字段）：pytest 用本程序校验，CI 的 `contract` 作业用 Ajv 8.20.0（`strict: false`，忽略 `x-` 注解）校验，两边都必须与预期一致 | 27a + CI |
 | 4 | NaN / Infinity：Python 的 json 能读，且与 NaN 的任何比较都为假，`minimum` / `maximum` 检查会被绕过 | 非法数值进入计算 | 校验器先拒绝非有限数 | 27d |
 | 5 | oneOf 报错只给“都不匹配”，看不出错在哪个字段 | 用户无法定位 | 按 `kind`（事件）或 JSON 类型（模板：字符串 / 对象）找出用户所指的分支，完整报告该分支的错误；找不到时给最接近的一条 | 27e |
@@ -917,6 +924,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - P90 = 第 10 百分位：位置 0.1 × 9 = 0.9 → 1 + 0.9 × (2 − 1) = 1.9 MWh → 最近的实际年为 2 MWh（2002）。
 - P10：位置 8.1 → 9.1 MWh → 2009。
 - P50：5.5 MWh，5 与 6 等距 → 取较低者 2005。
+- 以上为 `nearest`。🆕 默认 `outward`（契约 2）：P90 取 ≤ 1.9 的最近年 2001，P10 取 ≥ 9.1 的最近年 2010，P50 仍为 2005。
 
 **例 18 TMY 逐月 FS**：3 年，日电量逐日恒定。1 月三年分别为 1 / 2 / 3，2 月为 3 / 1 / 2，其余月份为 1 / 2 / 3（单位 MWh/d，PV、WT 相同）。
 - 合并样本取值 {1, 2, 3}，长期 CDF = 1/3、2/3、1。日电量恒为 v 的年份，其 CDF 在 x < v 时为 0、x ≥ v 时为 1。
@@ -1014,7 +1022,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 **例 27 严格模式的防护**（对应 10.4 的 9 条）
 - (a) 夹具 38 例逐一核对：本程序判定与预期一致；同一夹具在 CI 中由 Ajv 校验，也必须一致（本地实测 0 处不一致）。
 - (b) `blackstart.k16_after_m11 = false` 报 `/blackstart: retired key 'k16_after_m11' (since v0.7)`，并给出替代键。`migrate` 改写为 `k16_mode = "off"`，改写后无 Schema 错误，原输入不变；`k16_mode` 已存在时保留 `k16_mode`，丢弃旧键并在清单中说明。命令行 `schema migrate` 写到 `--out`，原文件不变。
-- (c) `schema_version = 2`（另带一个未来字段）只报一条：`/schema_version: file is for contract version 2 … update fsm-mg`。
+- (c) ✏️ `schema_version = 3`（另带一个未来字段）只报一条：`/schema_version: file is for contract version 3 … update fsm-mg`；1 与 2 都合法（v0.20 契约升为 2）。
 - (d) `bess.soc0` 为 NaN、+∞、−∞ 时报 non-finite；直接从含 `NaN` 字面量的 JSON 文本读入也被拒。
 - (e) `bess_derate` 事件 `fraction = 1.0` 且多一个键 `unit`：报 `/events/0/fraction: 1.0 >= exclusiveMaximum 1` 和 `/events/0: unknown key 'unit'`，而不是“都不匹配”。内联模板 I 态链含 `grid.import` 报 `/template/chain/I/deficit/0` 的枚举错误。`soc_min = 1.2` 的错误详情为 `{pointer: /bess/soc_min, message: 1.2 > maximum 1, title: SOC 下限}`。
 - (f) case.json 与曲线 CSV 带 BOM、`gen.n_duty = 3.0`：正常读入，`n_duty` 为整数 3，曲线与无 BOM 版本相同。
@@ -1087,6 +1095,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - 37e 去掉 `p_curves` 块：不写 `p_curves.csv`，`combos.csv`、`envelope.csv`、`sections.json` 与有该块时逐字节相同。
 - 37f `template` 不在 `templates` 中报错；`events.mode = none` 时无事件组；`worst_event = false` 时只有 `MAX_IMPORT_EVENT`。
 - 37g 该模板下每个事件组合整年重算求逐小时 P_GRID 峰值：`MAX_IMPORT_EVENT` 的峰值等于其中最大者，峰值并列时下网电量最大；表中该组 P_GRID 最大值等于此峰值。
+- 37i 契约 2：默认 `outward`；`schema_version = 1` 且无 `pxx_pick` 时按 `nearest`，显式写了以显式为准；`migrate` 写入 `nearest` 并把版本改为 2，原输入不变；两种版本声明下 P10_re 的 `pick` 分别为 `nearest` / `outward`。
 - 37h `pxx_pick`：6 年 RE 年电量同 7.1 的例子，`nearest` 取 7882、`outward` 取 9187；P90 两种方式都取 6976；P50 不受影响；非法取值报错；6 年时 meta 有 `warnings`，12 年且无 TMY 时没有。
 
 ## 13 标准依据

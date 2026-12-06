@@ -70,7 +70,7 @@ python -m fsm_mg run examples/m3_blackstart/case.json --out out/m3 --package
 python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_package --workers 4
 ```
 
-8760 h 有功功率表（v0.20，设计稿 §9.5）：在 batch.json 里加 `p_curves` 块，批算输出目录多一张 `p_curves.csv`——每小时一行，每个场景一组 7 列（`P_PV, P_WT, P_BESS, P_DG, P_GRID, P_LOAD_IMP, P_LOAD_NON`，MW，发出为正、吸收为负），各场景基准一组 + 最恶劣事件一组 `WORST_EVENT` + 下网峰值最大事件一组 `MAX_IMPORT_EVENT`，与拓扑解耦，作为后续潮流计算的输入；不写这一块则输出与 v0.19 相同，交付包不变。气象年数少时 P10 大年可能取到比 TMY 还小的年，示例用 `"pxx_pick": "outward"`（大年取不低于 P10 值的最近实际年，设计稿 §7.1）：
+8760 h 有功功率表（v0.20，设计稿 §9.5）：在 batch.json 里加 `p_curves` 块，批算输出目录多一张 `p_curves.csv`——每小时一行，每个场景一组 7 列（`P_PV, P_WT, P_BESS, P_DG, P_GRID, P_LOAD_IMP, P_LOAD_NON`，MW，发出为正、吸收为负），各场景基准一组 + 最恶劣事件一组 `WORST_EVENT` + 下网峰值最大事件一组 `MAX_IMPORT_EVENT`，与拓扑解耦，作为后续潮流计算的输入；不写这一块则输出与 v0.19 相同，交付包不变。契约版本 2 起 Pxx 选年默认 `"pxx_pick": "outward"`（大年取不低于 P10 值的最近实际年、小年取不高于 P90 值的最近实际年，设计稿 §7.1、§10.3）；声明 `schema_version: 1` 的旧 batch 文件仍按原规则 `nearest`：
 
 ```bash
 python -m fsm_mg batch examples/m5_batch/batch_p_curves.json --out out/p_curves --workers 4

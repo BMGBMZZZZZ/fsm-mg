@@ -166,10 +166,10 @@ def test_37h_pxx_outward_pick_and_warnings():
     from fsm_mg.scenarios import build_scenarios, select_pxx
     # the 6 synthetic years of examples/m5_batch (RE energy, MWh): P10 value 8534.5 sits halfway between 7882 and 9187
     data = _years([7591, 7109, 9187, 7882, 6976, 7518])
-    assert select_pxx(data, "re", 10) == 2003                       # nearest: 7882 (652.5 vs 652.5 -> lower)
-    assert select_pxx(data, "re", 10, pick="outward") == 2002       # outward: the closest year >= 8534.5
-    assert select_pxx(data, "re", 90) == select_pxx(data, "re", 90, pick="outward") == 2004   # 6976 <= 7042.5
-    assert select_pxx(data, "re", 50, pick="outward") == select_pxx(data, "re", 50)
+    assert select_pxx(data, "re", 10, pick="nearest") == 2003       # nearest: 7882 (652.5 vs 652.5 -> lower)
+    assert select_pxx(data, "re", 10) == 2002                       # outward (default): the closest year >= 8534.5
+    assert select_pxx(data, "re", 90, pick="nearest") == select_pxx(data, "re", 90) == 2004   # 6976 <= 7042.5
+    assert select_pxx(data, "re", 50, pick="nearest") == select_pxx(data, "re", 50)
     # the default (nearest) keeps the v0.19 choice on the real example weather, exact ties included
     spec_mod = importlib.util.spec_from_file_location("mw6", ROOT / "examples" / "m5_batch" / "make_weather.py")
     mw = importlib.util.module_from_spec(spec_mod)
@@ -178,17 +178,39 @@ def test_37h_pxx_outward_pick_and_warnings():
     for r in mw.make(6):
         real.setdefault(int(r[0]), []).append(dict(zip(("pv_mw", "wt_mw", "load_imp_mw", "load_non_mw"),
                                                        map(float, r[1:]))))
-    got = {(k, p): select_pxx(real, k, p) for k in ("re", "pv_mw", "wt_mw") for p in (10, 90)}
+    got = {(k, p): select_pxx(real, k, p, pick="nearest") for k in ("re", "pv_mw", "wt_mw") for p in (10, 90)}
     assert got == {("re", 10): 2004, ("re", 90): 2005, ("pv_mw", 10): 2002, ("pv_mw", 90): 2004,
                    ("wt_mw", 10): 2004, ("wt_mw", 90): 2002}
-    out = {(k, p): select_pxx(real, k, p, pick="outward") for k in ("re", "pv_mw", "wt_mw") for p in (10, 90)}
+    out = {(k, p): select_pxx(real, k, p) for k in ("re", "pv_mw", "wt_mw") for p in (10, 90)}
     assert out == {**got, ("re", 10): 2003, ("pv_mw", 10): 2003, ("wt_mw", 10): 2003}
     with pytest.raises(ValueError, match="pxx_pick"):
         select_pxx(data, "re", 10, pick="up")
-    sc = build_scenarios(data, ["P10_re", "P90_re"], pxx_pick="outward")
+    sc = build_scenarios(data, ["P10_re", "P90_re"])
     m = sc["P10_re"]["meta"]
     assert (m["year"], m["pick"], m["n_years"]) == (2002, "outward", 6) and m["energy_mwh"] >= m["target_mwh"]
     assert any("only 6 weather years" in w for w in m["warnings"])
     # 12 years, no TMY: no warning
-    many = build_scenarios(_years([7000 + 100 * i for i in range(12)]), ["P10_re"], pxx_pick="outward")
+    many = build_scenarios(_years([7000 + 100 * i for i in range(12)]), ["P10_re"])
     assert "warnings" not in many["P10_re"]["meta"]
+
+
+def test_37i_contract_2_default_and_version_1_files(d):
+    """Contract 2 (v0.20): pxx_pick defaults to outward; a batch file declaring schema_version = 1 without
+    pxx_pick keeps nearest; schema migrate writes it explicitly."""
+    from fsm_mg.batch import pxx_pick
+    from fsm_mg.schema import CONTRACT_VERSION, errors, migrate
+    assert CONTRACT_VERSION == 2
+    assert pxx_pick({}) == "outward" and pxx_pick({"schema_version": 2}) == "outward"
+    assert pxx_pick({"schema_version": 1}) == "nearest"
+    assert pxx_pick({"schema_version": 1, "pxx_pick": "outward"}) == "outward"
+    v1 = {"case": "base_case.json", "weather": "weather.csv", "scenarios": ["P10_re"], "schema_version": 1}
+    assert errors(v1, "batch") == []
+    new, notes = migrate(v1, "batch")
+    assert new["pxx_pick"] == "nearest" and new["schema_version"] == 2 and len(notes) == 2 and errors(new, "batch") == []
+    assert "pxx_pick" not in v1                                            # input not modified
+    kept, _ = migrate({**v1, "pxx_pick": "outward"}, "batch")
+    assert kept["pxx_pick"] == "outward"
+    e_v1 = enumerate_combinations({**v1, "templates": [TPL]}, d)["scenarios"]["P10_re"]["meta"]
+    e_v2 = enumerate_combinations({**v1, "templates": [TPL], "schema_version": 2}, d)["scenarios"]["P10_re"]["meta"]
+    assert (e_v1["pick"], e_v2["pick"]) == ("nearest", "outward")
+    assert e_v2["energy_mwh"] >= e_v2["target_mwh"]

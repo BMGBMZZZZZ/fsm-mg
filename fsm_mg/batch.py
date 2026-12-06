@@ -461,6 +461,14 @@ def count_combinations(n_scen: int, n_tpl: int, ev_spec: dict, horizon_h: float,
     return n_scen * n_tpl * per
 
 
+def pxx_pick(spec: dict) -> str:
+    """Contract version 2 (v0.20) changed the default to outward; a file that declares
+    schema_version = 1 and omits pxx_pick keeps the version-1 rule (nearest)."""
+    if "pxx_pick" in spec:
+        return spec["pxx_pick"]
+    return "nearest" if spec.get("schema_version") == 1 else "outward"
+
+
 def enumerate_combinations(spec: dict, base_dir: Path | str = ".") -> dict:
     """Resolve a batch spec into case, scenario profiles, templates and the upper bound of runs."""
     from .schema import errors
@@ -472,7 +480,7 @@ def enumerate_combinations(spec: dict, base_dir: Path | str = ".") -> dict:
     if spec.get("weather"):
         data = read_weather(base_dir / spec["weather"])
         scen = build_scenarios(data, spec.get("scenarios", ["TMY"]), case.horizon.step_h,
-                               spec.get("stress"), spec.get("tmy_weights"), spec.get("pxx_pick", "nearest"))
+                               spec.get("stress"), spec.get("tmy_weights"), pxx_pick(spec))
     else:
         if not case.profiles:
             raise BatchError("batch needs 'weather' or case.profiles")

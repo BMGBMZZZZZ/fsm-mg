@@ -61,11 +61,11 @@ FEW_YEARS = 10     # below this the empirical P10 / P90 rest on one or two years
 
 
 def select_pxx(data: dict[int, list[dict]], key: str, pxx: float, step_h: float = 1.0,
-               pick: str = "nearest") -> int:
+               pick: str = "outward") -> int:
     """Year for the Pxx value of the annual energy of `key` (pv_mw / wt_mw / re),
     Pxx = energy exceeded with probability xx% (P90 = low year, P10 = high year).
     pick = nearest: the year closest to the Pxx value, ties to the lower-energy year (v0.19 and before).
-    pick = outward (v0.20): the closest year on the far side of the Pxx value from the median, i.e. for
+    pick = outward (v0.20, default since contract version 2): the closest year on the far side of the Pxx value from the median, i.e. for
     xx < 50 (high year) the closest year with energy >= Pxx, for xx > 50 (low year) the closest year with
     energy <= Pxx; P50 stays nearest. A high year is then never below its Pxx value, a low year never above."""
     if not 0 < pxx < 100:
@@ -173,7 +173,7 @@ def load_growth(rows: list[dict], factor: float) -> list[dict]:
 
 def build_scenarios(data: dict[int, list[dict]], names: list[str], step_h: float = 1.0,
                     stress: list[dict] | None = None, tmy_weights: dict | None = None,
-                    pxx_pick: str = "nearest") -> dict[str, dict]:
+                    pxx_pick: str = "outward") -> dict[str, dict]:
     """Named weather scenarios -> {name: {"profile": rows, "meta": {...}}}.
     names: TMY, P50_<k>, P10_<k>, P90_<k>, Y<year>, with k in wind | solar | re.
     stress: [{"kind": "low_re" | "heat", "days": d, "into": "TMY", "growth": f?}] -> extra

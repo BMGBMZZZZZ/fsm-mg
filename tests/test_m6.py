@@ -222,9 +222,10 @@ def test_case27b_retired_key_hint_and_migrate(tmp_path):
 
 
 def test_case27c_newer_contract_version_refused_with_clear_message():
-    (e,) = errors({**GOOD, "schema_version": 2, "new_field_from_future": 1}, "case")
-    assert e.startswith("/schema_version: file is for contract version 2") and "update fsm-mg" in e
+    (e,) = errors({**GOOD, "schema_version": 3, "new_field_from_future": 1}, "case")
+    assert e.startswith("/schema_version: file is for contract version 3") and "update fsm-mg" in e
     assert errors({**GOOD, "schema_version": 1}, "case") == []
+    assert errors({**GOOD, "schema_version": 2}, "case") == []
     from fsm_mg.schema import CONTRACT_VERSION
     from fsm_mg.schemas import _build
     assert _build.CONTRACT_VERSION == CONTRACT_VERSION
