@@ -189,6 +189,53 @@
    ],
    "x-group": "grid"
   },
+  "rated": {
+   "type": "object",
+   "title": "铭牌额定功率（v0.20，必填）",
+   "properties": {
+    "pv_mw": {
+     "type": "number",
+     "title": "光伏额定功率（交流侧，逆变器额定 MWac，不是 MWp）",
+     "x-unit": "MW",
+     "minimum": 0
+    },
+    "wt_mw": {
+     "type": "number",
+     "title": "风电额定功率",
+     "x-unit": "MW",
+     "minimum": 0
+    },
+    "load_imp_mw": {
+     "type": "number",
+     "title": "重要负荷设计最大负荷",
+     "x-unit": "MW",
+     "minimum": 0
+    },
+    "load_non_mw": {
+     "type": "number",
+     "title": "非重要负荷设计最大负荷",
+     "x-unit": "MW",
+     "minimum": 0
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "pv_mw",
+    "wt_mw",
+    "load_imp_mw",
+    "load_non_mw"
+   ],
+   "x-group": "rated",
+   "x-cross-field": [
+    "曲线最大值 ≤ 额定值 × 1.01，否则警告（rated_check）"
+   ],
+   "description": "交付包元件登记 rated_MW 的唯一来源；引擎不使用。0 = 未安装。曲线最大值超过额定值 1% 时只给警告"
+  },
   "gen": {
    "type": "object",
    "title": "柴发（N 台同型）",
@@ -517,7 +564,8 @@
  "additionalProperties": false,
  "required": [
   "bess",
-  "grid"
+  "grid",
+  "rated"
  ],
  "$defs": {
   "template": {

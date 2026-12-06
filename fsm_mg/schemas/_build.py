@@ -154,6 +154,14 @@ def case_schema() -> dict:
             "t_enter_h": num("再并网延时 T_enter（IEEE 1547-2018 §4.10，默认 300 s）", "h", 300.0 / 3600.0,
                              minimum=0),
         }, ["p_import_max_mw"], group="grid"),
+        "rated": obj("铭牌额定功率（v0.20，必填）", {
+            "pv_mw": num("光伏额定功率（交流侧，逆变器额定 MWac，不是 MWp）", "MW", minimum=0),
+            "wt_mw": num("风电额定功率", "MW", minimum=0),
+            "load_imp_mw": num("重要负荷设计最大负荷", "MW", minimum=0),
+            "load_non_mw": num("非重要负荷设计最大负荷", "MW", minimum=0),
+        }, ["pv_mw", "wt_mw", "load_imp_mw", "load_non_mw"], group="rated",
+           description="交付包元件登记 rated_MW 的唯一来源；引擎不使用。0 = 未安装。曲线最大值超过额定值 1% 时只给警告",
+           cross=["曲线最大值 ≤ 额定值 × 1.01，否则警告（rated_check）"]),
         "gen": obj("柴发（N 台同型）", {
             "p_unit_mw": num("单台额定功率", "MW", 0.0, minimum=0),
             "n_duty": {"type": "integer", "minimum": 0, "title": "常用台数", "x-unit": "台", "default": 0},
@@ -204,7 +212,7 @@ def case_schema() -> dict:
     return {"$schema": D, "$id": BASE + "case.schema.json", "title": "fsm-mg case.json（Step 1 输入）",
             "description": "单位 MW / MWh / h / pu；储能放电为正、下网为正。只校验单字段；跨字段规则见各节 x-cross-field，"
                            "由 Python（config.validate_case 等）执行。",
-            **obj("case", props, ["bess", "grid"]), "$defs": defs}
+            **obj("case", props, ["bess", "grid", "rated"]), "$defs": defs}
 
 
 def template_schema() -> dict:
@@ -257,8 +265,6 @@ def batch_schema() -> dict:
                                           "deterministic / case 时导出该事件方案；基准总是导出"},
             "probability": {"type": "object", "title": "场景权重（按场景名）", "description": "未填：TMY 为 1.0，其余为 null",
                             "additionalProperties": {"type": ["number", "null"], "minimum": 0, "maximum": 1}},
-            "rated_mw": obj("额定功率覆盖（默认取全部场景曲线最大值）", {
-                k: num(k, "MW", minimum=0) for k in ("PV", "WIND", "LOAD_IMP", "LOAD_NONIMP")}),
             "curtail_split": {"default": "pro_rata", "title": "弃电分摊", "oneOf": [
                 {"const": "pro_rata", "title": "按可用出力比例"},
                 {"type": "array", "items": {"enum": ["PV", "WIND"]}, "minItems": 2, "maxItems": 2, "uniqueItems": True,

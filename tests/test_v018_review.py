@@ -162,7 +162,7 @@ def test_b1_nan_in_package_fails(m7, tmp_path, col, item):
 def _pkg(events, hours=48):
     c = _case(events=events, horizon={"step_h": 1.0, "hours": hours})
     res = run(c, PROF)
-    return build(c, res, scenario_id="t", elements_=elements(c, [PROF]))
+    return build(c, res, scenario_id="t", elements_=elements(c))
 
 
 def test_b2_event_after_horizon_rejected():
@@ -183,14 +183,14 @@ def test_b2_event_next_to_a_cut_maps_to_that_interval():
 def test_b2_curtail_split_validated_up_front():
     c = _case(events=[])
     with pytest.raises(PackageError, match="curtail_split"):
-        build(c, run(c, PROF), scenario_id="t", elements_=elements(c, [PROF]), curtail_split="wind_first")
+        build(c, run(c, PROF), scenario_id="t", elements_=elements(c), curtail_split="wind_first")
 
 
 def test_window_boundary_must_be_an_interval_start():
     c = _case(events=[])
     res = run(c, PROF)
     with pytest.raises(PackageError, match="interval boundary"):
-        build(c, res, scenario_id="w", elements_=elements(c, [PROF]), scenario_class="window",
+        build(c, res, scenario_id="w", elements_=elements(c), scenario_class="window",
               windows=[{"window_id": "W1", "label": "x", "start_min": 84.5 * 60, "end_min": 30 * 60}])
 
 

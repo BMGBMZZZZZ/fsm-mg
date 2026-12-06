@@ -23,6 +23,7 @@ def _case(**over):
     }
     for k, v in over.items():
         raw[k].update(v)
+    raw.setdefault("rated", {"pv_mw": 10, "wt_mw": 10, "load_imp_mw": 10, "load_non_mw": 10})
     return case_from_dict(raw)
 
 

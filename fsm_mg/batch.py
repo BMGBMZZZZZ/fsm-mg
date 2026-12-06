@@ -407,7 +407,7 @@ def package_plan(spec: dict, base_dir: Path, e: dict, out: Path) -> dict:
         if spec.get(key):
             hashes[spec[key]] = hashlib.sha256((base_dir / spec[key]).read_bytes()).hexdigest()
     return {"out": str(out), "export_top": ps.get("export_top", 3), "curtail_split": ps.get("curtail_split", "pro_rata"),
-            "elements": elements_(e["case"], list(profiles.values()), ps.get("rated_mw")),
+            "elements": elements_(e["case"]),
             "scenarios": info, "profiles": profiles, "hashes": hashes}
 
 
@@ -415,6 +415,16 @@ def _check_one(d: str) -> dict:
     from .checks import check_dir
     chk = check_dir(d, write=True)
     return {"dir": d, "passed": chk["passed"], "failed": [i["id"] for i in chk["items"] if not i["passed"]]}
+
+
+def rated_check(case: Case, profile_sets: dict[str, list[dict]]) -> dict | None:
+    from dataclasses import asdict
+
+    from .config import RATED_TOL, rated_warnings
+    if case.rated is None:
+        return None
+    return {"rated_mw": asdict(case.rated), "tolerance": RATED_TOL,
+            "warnings": rated_warnings(case.rated, profile_sets)}
 
 
 def _collect_p_curves(parts: list[dict], pc: dict, scen_order: list[str]) -> dict:
@@ -510,6 +520,7 @@ class BatchResult:
     scenarios_meta: dict = field(default_factory=dict)
     timing: dict = field(default_factory=dict)
     p_curves: dict | None = None      # v0.20: {"groups": [...], "hours": n, "template", "curtail_split"}
+    rated_check: dict | None = None   # v0.20: nameplate vs curve maxima of every scenario (warnings only)
 
     def distributions(self) -> dict:
         out = {}
@@ -551,6 +562,7 @@ def run_batch(spec: dict, base_dir: Path | str = ".", workers: int = 1,
     else:
         parts = [_run_pair(j) for j in jobs]
     res = BatchResult(scenarios_meta={k: v["meta"] for k, v in e["scenarios"].items()})
+    res.rated_check = rated_check(case, {k: v["profile"] for k, v in e["scenarios"].items()})
     for p in parts:
         res.combos.extend(p["combos"])
         if res.envelope is None:
@@ -604,12 +616,15 @@ def write_batch(res: BatchResult, out_dir: str | Path) -> Path:
     (out / "sections.json").write_text(json.dumps(section_list(res.sections), ensure_ascii=False, indent=2),
                                        encoding="utf-8")
     summary = {"timing": res.timing, "distributions": res.distributions(), "scenarios": res.scenarios_meta}
+    if res.rated_check is not None:
+        summary["rated_check"] = res.rated_check
     if res.p_curves is not None:     # v0.20, §9.5: only when the batch spec has a p_curves block
         from . import pcurves
         pcv = res.p_curves
         chk = pcurves.write(pcv["groups"], pcv["hours"], out / "p_curves.csv")
         summary["p_curves"] = {
             **chk, "template": pcv["template"], "curtail_split": pcv["curtail_split"],
+            "rated_mw": (res.rated_check or {}).get("rated_mw"),
             "sign": "+ delivers into the system, - absorbs; P_BESS discharge +, P_GRID import +, loads -",
             "elements": list(pcurves.ELEMENTS),
             "groups": [{k: v for k, v in g.items() if k != "cols"} for g in pcv["groups"]]}

@@ -9,7 +9,8 @@ consumption.
 The package is a *view* of an engine run (fsm_mg.engine.run); nothing here changes the
 dispatch. Rules the requirement leaves open are fixed in §10.5 and parameterised here:
 
-  rated_mw       overrides of rated_MW per type_id (open item 12; default: group-wide curve max)
+  rated_MW       PV / WIND / loads from the case nameplate `rated` (v0.20, open item 12 closed); ESS / DG / GRID
+                 from bess / gen / grid as before
   curtail_split  "pro_rata" (default) or an order such as ["PV", "WIND"] (open item 14)
   probability    per scenario, written as given (open item 10; default null for stress)
 """
@@ -74,22 +75,17 @@ def state_code(mode: str, device_kinds: list[str]) -> str:
     return f"{mode}_{DEVICE[kinds[0]][0]}" if kinds else mode
 
 
-def elements(case: Case, profile_sets: list[list[dict]], rated_mw: dict | None = None) -> list[dict]:
-    """Element registry, identical for every scenario of a group: curve-based ratings are the
-    maximum over *all* profiles of the group (open item 12), unless overridden in rated_mw."""
-    rated_mw = dict(rated_mw or {})
-    unknown = set(rated_mw) - {"PV", "WIND", "LOAD_IMP", "LOAD_NONIMP"}
-    if unknown:
-        raise PackageError(f"rated_mw: only PV / WIND / LOAD_IMP / LOAD_NONIMP may be overridden, got {sorted(unknown)}")
-
-    def cmax(col):
-        return max((r[col] for rows in profile_sets for r in rows), default=0.0)
-
+def elements(case: Case) -> list[dict]:
+    """Element registry, identical for every scenario of a group: PV / WIND / loads from the case nameplate
+    `rated` (v0.20; the curve maximum is no longer used, so the registry does not move with the scenario set)."""
+    if case.rated is None:
+        raise PackageError("case.rated (nameplate ratings) is required for the element registry")
+    rt = case.rated
     out = []
-    for tid, kind, col in (("PV", "pv", "pv_mw"), ("WIND", "wind", "wt_mw")):
-        mw = float(rated_mw.get(tid, cmax(col)))
+    for tid, kind, mw in (("PV", "pv", rt.pv_mw), ("WIND", "wind", rt.wt_mw)):
+        mw = float(mw)
         if mw > 0:
-            out.append(_el(tid, kind, mw, mw, 1, rated_src="override" if tid in rated_mw else "curve_max"))
+            out.append(_el(tid, kind, mw, mw, 1, rated_src="nameplate"))
     b = case.bess
     if b.p_mw > 0 and b.e_mwh > 0:
         out.append(_el("ESS", "ess", b.p_mw, b.p_mw, 1, ess_E_MWh=b.e_mwh, soc_min=b.soc_min, soc_max=b.soc_max))
@@ -97,10 +93,8 @@ def elements(case: Case, profile_sets: list[list[dict]], rated_mw: dict | None =
     n = g.n_duty + g.n_standby
     if n > 0 and g.p_unit_mw > 0:
         out.append(_el("DG", "dg", g.p_unit_mw * n, g.p_unit_mw, n))
-    for tid, cls, col in (("LOAD_IMP", "important", "load_imp_mw"), ("LOAD_NONIMP", "non_important", "load_non_mw")):
-        mw = float(rated_mw.get(tid, cmax(col)))
-        out.append(_el(tid, "load", mw, None, None, load_class=cls,
-                       rated_src="override" if tid in rated_mw else "curve_max"))
+    for tid, cls, mw in (("LOAD_IMP", "important", rt.load_imp_mw), ("LOAD_NONIMP", "non_important", rt.load_non_mw)):
+        out.append(_el(tid, "load", float(mw), None, None, load_class=cls, rated_src="nameplate"))
     gr = case.grid
     exp = gr.p_export_max_mw if gr.allow_export else 0.0
     out.append(_el("GRID", "grid", max(gr.p_import_max_mw, exp), None, None,
@@ -527,7 +521,10 @@ def run_spec(spec_path: str | Path, out_root: str | Path) -> list[dict]:
     if len(set(ids)) != len(ids):
         raise PackageError("scenario_id must be unique")
     profiles = {s["scenario_id"]: read_profiles(base_dir / s["profiles"]) for s in scen}
-    els = elements(case, list(profiles.values()), spec.get("rated_mw"))
+    if "rated_mw" in spec:
+        raise PackageError("package spec key 'rated_mw' was retired in v0.20: give the nameplate ratings in "
+                           "case.json 'rated' (pv_mw AC side, wt_mw, load_imp_mw, load_non_mw)")
+    els = elements(case)
     split = spec.get("curtail_split", "pro_rata")
     tpl = resolve_template(spec.get("template") or case.template)
     pkgs: dict[str, Package] = {}
@@ -569,7 +566,9 @@ def run_spec(spec_path: str | Path, out_root: str | Path) -> list[dict]:
     report = []
     for sid in ids:
         chk = check_dir(Path(out_root) / sid, write=True)
+        from .batch import rated_check
         report.append({"scenario_id": sid, "passed": chk["passed"],
+                       "rated_check": rated_check(case, {sid: profiles[sid]}),
                        "failed": [c["id"] for c in chk["items"] if not c["passed"]],
                        "intervals": len(pkgs[sid].timeseries), "events": len(pkgs[sid].events),
                        "windows": pkgs[sid].manifest["windows"]})
@@ -590,7 +589,7 @@ def run_case(case_path: str | Path, out_root: str | Path, scenario_id: str | Non
     res = run(case, prof, tpl)
     reg = check_run(case, res.rows)
     sid = scenario_id or case_path.parent.name or "case"
-    pkg = build(case, res, scenario_id=sid, elements_=elements(case, [prof]), input_hashes={
+    pkg = build(case, res, scenario_id=sid, elements_=elements(case), input_hashes={
         case_path.name: sha256(case_path), case.profiles: sha256(case.base_dir / case.profiles)},
         feasibility_violations=len(reg.violations))
     d = write(pkg, out_root)

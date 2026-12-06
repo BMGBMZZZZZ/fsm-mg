@@ -40,6 +40,9 @@ RETIRED = {
     ("case", "/blackstart", "k16_after_m11"): (
         "v0.7", "改用 blackstart.k16_mode（true → \"simple\"，false → \"off\"；默认 \"lookahead\"）",
         lambda v: {"k16_mode": "simple" if v else "off"}),
+    ("batch", "/package", "rated_mw"): (
+        "v0.20", "额定功率改为铭牌值，在 case.json 的 rated 中填写（pv_mw 交流侧、wt_mw、load_imp_mw、load_non_mw）",
+        lambda v: {}),
 }
 
 # required fields without a default: the error carries the field's description as a hint
@@ -296,7 +299,10 @@ def migrate(instance: dict, name: str = "case") -> tuple[dict, list[str]]:
             node = node.get(part) if isinstance(node, dict) else None
         if isinstance(node, dict) and key in node:
             val = node.pop(key)
-            for nk, nv in fn(val).items():
+            new = fn(val)
+            if not new:
+                notes.append(f"{parent}/{key} removed: {hint}")
+            for nk, nv in new.items():
                 if nk in node:
                     notes.append(f"{parent}/{key} dropped: {parent}/{nk} already set")
                 else:

@@ -4,6 +4,7 @@
   "profiles": "profiles.csv",
   "bess": {"p_mw": 1.5, "e_mwh": 6.0, "soc0": 0.6, "soc_min": 0.1, "soc_max": 0.95, "soc_isl": 0.5, "eta_ch": 0.95, "eta_dis": 0.95},
   "grid": {"p_import_max_mw": 4.0, "p_export_max_mw": 1.0, "allow_export": true},
+  "rated": {"_note": "铭牌额定值（合成）：pv_mw 为交流侧", "pv_mw": 3.0, "wt_mw": 1.0, "load_imp_mw": 2.5, "load_non_mw": 0.8},
   "gen": {"p_unit_mw": 0.8, "n_duty": 3, "n_standby": 1, "p_min_pu": 0.3, "allow_in_G": false, "policy_I": "load_following"},
   "loads": {"soc_restore": 0.6, "soc_shed": 0.2, "t_off_min_h": 1.0},
   "template": "reserve_first__load_following",

@@ -86,6 +86,35 @@ class Blackstart:
 
 
 @dataclass
+class Rated:
+    """Nameplate ratings (v0.20, required in case.json): the element registry of the delivery package uses them,
+    the engine does not. pv_mw is the AC-side rating (inverter, MWac), not MWp; loads are the design maximum
+    demand of each class. 0 = not installed. Profiles above rating x (1 + RATED_TOL) give warnings only."""
+    pv_mw: float
+    wt_mw: float
+    load_imp_mw: float
+    load_non_mw: float
+
+
+RATED_TOL = 0.01
+RATED_COLS = (("PV", "pv_mw", "pv_mw"), ("WIND", "wt_mw", "wt_mw"),
+              ("LOAD_IMP", "load_imp_mw", "load_imp_mw"), ("LOAD_NONIMP", "load_non_mw", "load_non_mw"))
+
+
+def rated_warnings(rated: "Rated", profile_sets: dict[str, list[dict]]) -> list[dict]:
+    """Curve maximum above nameplate x (1 + RATED_TOL), per element and profile set (warnings, never errors)."""
+    out = []
+    for tid, attr, col in RATED_COLS:
+        mw = getattr(rated, attr)
+        for name, rows in profile_sets.items():
+            cmax = max((r[col] for r in rows), default=0.0)
+            if cmax > mw * (1 + RATED_TOL) + 1e-9:
+                out.append({"element": tid, "profile": name, "rated_mw": mw, "curve_max_mw": cmax,
+                            "over_pct": None if mw <= 0 else round((cmax / mw - 1) * 100, 3)})
+    return out
+
+
+@dataclass
 class Case:
     horizon: Horizon
     bess: Bess
@@ -99,6 +128,7 @@ class Case:
     disabled_rules: list[str] = field(default_factory=list)
     max_device_events: int = 1           # stacking: islanding x at most this many concurrent device events
     base_dir: Path = Path(".")
+    rated: Rated | None = None           # required in case.json (v0.20); None only for cases built in code
 
     @property
     def bs_hold_h(self) -> float:
@@ -151,6 +181,9 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".", check_schema: bool = T
             raise ConfigError("schema: " + "; ".join(errs))
     if "bess" not in raw or "grid" not in raw:
         raise ConfigError("case needs 'bess' and 'grid' sections")
+    if "rated" not in raw:
+        raise ConfigError("case needs a 'rated' section (nameplate ratings: pv_mw AC side, wt_mw, "
+                          "load_imp_mw, load_non_mw = design maximum demand), v0.20")
     template = raw.get("template", "storage_first__load_following")
     if isinstance(template, str) and template.endswith(".json"):
         template = load_template_file(Path(base_dir) / template)
@@ -167,6 +200,7 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".", check_schema: bool = T
         disabled_rules=list(raw.get("disabled_rules", [])),
         max_device_events=int(raw.get("max_device_events", 1)),   # 2.0 -> 2 (valid JSON Schema integer)
         base_dir=Path(base_dir),
+        rated=_build(Rated, raw["rated"], "rated"),
     )
     validate_case(case)
     return case
@@ -190,6 +224,11 @@ def validate_case(case: Case) -> None:
     errs: list[str] = []
     if h.step_h not in (1.0, 0.25):
         errs.append("horizon.step_h must be 1 or 0.25")
+    if case.rated is not None:
+        bad = [a for _, a, _ in RATED_COLS
+               if not isinstance(getattr(case.rated, a), (int, float)) or not getattr(case.rated, a) >= 0]
+        if bad:
+            errs.append(f"rated: {bad} must be >= 0")
     if not (0 <= b.soc_min < b.soc_max <= 1):
         errs.append("bess: need 0 <= soc_min < soc_max <= 1")
     if not (b.soc_min <= b.soc0 <= b.soc_max):

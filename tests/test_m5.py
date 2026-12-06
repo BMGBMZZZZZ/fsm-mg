@@ -78,6 +78,7 @@ def _case(hours=720, **over):
            "gen": {"p_unit_mw": 0.8, "n_duty": 1, "n_standby": 1, "t_start_h": 0.05},
            "blackstart": {"enabled": True}}
     raw.update(over)
+    raw.setdefault("rated", {"pv_mw": 10, "wt_mw": 10, "load_imp_mw": 10, "load_non_mw": 10})
     return case_from_dict(raw)
 
 
@@ -127,7 +128,7 @@ def test_case21a_coarse_then_fine_sweep_matches_brute_force(tmp_path):
             f"{r['pv_mw']},{r['wt_mw']},{r['load_imp_mw']},{r['load_non_mw']}" for r in prof), encoding="utf-8")
     raw = {"horizon": {"hours": 240}, "profiles": "profiles.csv",
            "bess": {"p_mw": 1.5, "e_mwh": 6, "soc_bs": 0.15, "soc_isl": 0.5},
-           "grid": {"p_import_max_mw": 4, "p_export_max_mw": 1}, "gen": {"n_duty": 0},
+           "grid": {"p_import_max_mw": 4, "p_export_max_mw": 1}, "rated": {"pv_mw": 10, "wt_mw": 10, "load_imp_mw": 10, "load_non_mw": 10}, "gen": {"n_duty": 0},
            "blackstart": {"enabled": True}}
     (tmp_path / "case.json").write_text(json.dumps(raw), encoding="utf-8")
     isl = {"kind": "unplanned_islanding", "dur_h": 12}
@@ -154,7 +155,7 @@ def test_case21b_envelope_two_templates(tmp_path):
                                            encoding="utf-8")
     raw = {"horizon": {"hours": 3}, "profiles": "profiles.csv",
            "bess": {"p_mw": 0.5, "e_mwh": 10, "soc0": 0.9, "soc_min": 0.1, "soc_max": 0.95},
-           "grid": {"p_import_max_mw": 5}, "gen": {"n_duty": 0}}
+           "grid": {"p_import_max_mw": 5}, "rated": {"pv_mw": 10, "wt_mw": 10, "load_imp_mw": 10, "load_non_mw": 10}, "gen": {"n_duty": 0}}
     (tmp_path / "case.json").write_text(json.dumps(raw), encoding="utf-8")
     res = run_batch({"case": "case.json", "templates": ["storage_first__load_following",
                                                         "grid_first__load_following"]}, tmp_path)

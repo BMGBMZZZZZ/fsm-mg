@@ -12,14 +12,14 @@
   "soc_max": null,
   "pcc_import_limit_MW": null,
   "pcc_export_limit_MW": null,
-  "ext__rated_source": "curve_max"
+  "ext__rated_source": "nameplate"
  },
  {
   "type_id": "WIND",
   "kind": "wind",
-  "rated_MW": 2.4991,
-  "rated_MVA": 2.4991,
-  "unit_rated_MW": 2.4991,
+  "rated_MW": 2.5,
+  "rated_MVA": 2.5,
+  "unit_rated_MW": 2.5,
   "n_installed": 1,
   "load_class": null,
   "ess_E_MWh": null,
@@ -27,7 +27,7 @@
   "soc_max": null,
   "pcc_import_limit_MW": null,
   "pcc_export_limit_MW": null,
-  "ext__rated_source": "curve_max"
+  "ext__rated_source": "nameplate"
  },
  {
   "type_id": "ESS",
@@ -70,7 +70,7 @@
   "soc_max": null,
   "pcc_import_limit_MW": null,
   "pcc_export_limit_MW": null,
-  "ext__rated_source": "curve_max"
+  "ext__rated_source": "nameplate"
  },
  {
   "type_id": "LOAD_NONIMP",
@@ -85,7 +85,7 @@
   "soc_max": null,
   "pcc_import_limit_MW": null,
   "pcc_export_limit_MW": null,
-  "ext__rated_source": "curve_max"
+  "ext__rated_source": "nameplate"
  },
  {
   "type_id": "GRID",

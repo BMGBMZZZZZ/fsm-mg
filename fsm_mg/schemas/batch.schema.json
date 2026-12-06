@@ -283,42 +283,6 @@
       "maximum": 1
      }
     },
-    "rated_mw": {
-     "type": "object",
-     "title": "额定功率覆盖（默认取全部场景曲线最大值）",
-     "properties": {
-      "PV": {
-       "type": "number",
-       "title": "PV",
-       "x-unit": "MW",
-       "minimum": 0
-      },
-      "WIND": {
-       "type": "number",
-       "title": "WIND",
-       "x-unit": "MW",
-       "minimum": 0
-      },
-      "LOAD_IMP": {
-       "type": "number",
-       "title": "LOAD_IMP",
-       "x-unit": "MW",
-       "minimum": 0
-      },
-      "LOAD_NONIMP": {
-       "type": "number",
-       "title": "LOAD_NONIMP",
-       "x-unit": "MW",
-       "minimum": 0
-      }
-     },
-     "patternProperties": {
-      "^_": {
-       "description": "注释键（comment），以 _ 开头，程序忽略"
-      }
-     },
-     "additionalProperties": false
-    },
     "curtail_split": {
      "default": "pro_rata",
      "title": "弃电分摊",

@@ -194,18 +194,58 @@ def test_curtail_split_rules():
         _split_curtail(1.0, 1.0, 1.0, ["PV"])
 
 
-def test_rated_group_max_and_override():
+def test_rated_is_the_case_nameplate():
+    """v0.20: PV / WIND / loads come from case.rated (nameplate), not from curve maxima; ESS / DG / GRID as before."""
+    from dataclasses import replace as dc_replace
+
+    from fsm_mg.batch import rated_check
+    from fsm_mg.config import Rated
     case = load_case(ROOT / "examples" / "m7_package" / "case.json")
-    a = [{"pv_mw": 1.0, "wt_mw": 2.0, "load_imp_mw": 3.0, "load_non_mw": 0.5}]
-    b = [{"pv_mw": 4.0, "wt_mw": 0.5, "load_imp_mw": 2.0, "load_non_mw": 0.7}]
-    el = {e["type_id"]: e for e in elements(case, [a, b])}
-    assert (el["PV"]["rated_MW"], el["WIND"]["rated_MW"], el["LOAD_IMP"]["rated_MW"]) == (4.0, 2.0, 3.0)
+    el = {e["type_id"]: e for e in elements(case)}
+    assert (el["PV"]["rated_MW"], el["WIND"]["rated_MW"], el["LOAD_IMP"]["rated_MW"], el["LOAD_NONIMP"]["rated_MW"]) \
+        == (5.0, 2.5, 2.6, 0.8)
+    assert {el[k]["ext__rated_source"] for k in ("PV", "WIND", "LOAD_IMP", "LOAD_NONIMP")} == {"nameplate"}
     assert el["DG"]["rated_MW"] == 2.0 and el["DG"]["unit_rated_MW"] == 1.0 and el["DG"]["n_installed"] == 2
     assert (el["GRID"]["pcc_import_limit_MW"], el["GRID"]["pcc_export_limit_MW"]) == (5.0, 2.0)
-    el = {e["type_id"]: e for e in elements(case, [a, b], {"PV": 6.0})}
-    assert el["PV"]["rated_MW"] == 6.0 and el["PV"]["ext__rated_source"] == "override"
-    with pytest.raises(PackageError):
-        elements(case, [a], {"ESS": 3.0})
+    # 0 = not installed: no PV element
+    no_pv = dc_replace(case, rated=Rated(0.0, 2.5, 2.6, 0.8))
+    assert "PV" not in {e["type_id"] for e in elements(no_pv)}
+    with pytest.raises(PackageError, match="nameplate"):
+        elements(dc_replace(case, rated=None))
+    # curves above nameplate x 1.01 -> warnings only; at 1.01 exactly no warning
+    a = [{"pv_mw": 5.05, "wt_mw": 2.6, "load_imp_mw": 2.0, "load_non_mw": 0.9}]
+    rc = rated_check(case, {"a": a})
+    assert rc["tolerance"] == 0.01 and rc["rated_mw"]["pv_mw"] == 5.0
+    assert [(w["element"], w["over_pct"]) for w in rc["warnings"]] == [("WIND", 4.0), ("LOAD_NONIMP", 12.5)]
+    assert rated_check(no_pv, {"a": a})["warnings"][0] == {"element": "PV", "profile": "a", "rated_mw": 0.0,
+                                                           "curve_max_mw": 5.05, "over_pct": None}
+
+
+def test_rated_required_and_retired_package_key(tmp_path):
+    import json as _json
+
+    from fsm_mg.config import ConfigError, case_from_dict
+    from fsm_mg.schema import errors, migrate
+    raw = _json.loads((ROOT / "examples" / "m7_package" / "case.json").read_text(encoding="utf-8"))
+    raw.pop("rated")
+    assert any("rated" in e for e in errors(raw, "case"))
+    with pytest.raises(ConfigError, match="rated"):
+        case_from_dict(raw, check_schema=False)
+    with pytest.raises(ConfigError, match="schema"):
+        case_from_dict(raw)
+    b = {"case": "c.json", "package": {"export_top": 1, "rated_mw": {"PV": 6.0}}}
+    (e,) = errors(b, "batch")
+    assert "retired key 'rated_mw' (since v0.20)" in e and "rated" in e
+    new, notes = migrate(b, "batch")
+    assert new["package"] == {"export_top": 1} and "removed" in notes[0] and errors(new, "batch") == []
+    spec = _json.loads((ROOT / "examples" / "m7_package" / "package.json").read_text(encoding="utf-8"))
+    spec["rated_mw"] = {}
+    for f in ("case.json", "profiles_typical.csv", "profiles_lowre.csv"):
+        (tmp_path / f).write_bytes((ROOT / "examples" / "m7_package" / f).read_bytes())
+    (tmp_path / "package.json").write_text(_json.dumps(spec), encoding="utf-8")
+    from fsm_mg.package import run_spec
+    with pytest.raises(PackageError, match="retired in v0.20"):
+        run_spec(tmp_path / "package.json", tmp_path / "out")
 
 
 def test_state_codes():

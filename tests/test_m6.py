@@ -23,7 +23,7 @@ from fsm_mg.templates import PRESETS, TemplateError, resolve_template
 
 ROOT = Path(__file__).resolve().parents[1]
 GOOD = {"horizon": {"step_h": 1, "hours": 24}, "bess": {"p_mw": 1, "e_mwh": 4},
-        "grid": {"p_import_max_mw": 3}}
+        "grid": {"p_import_max_mw": 3}, "rated": {"pv_mw": 10, "wt_mw": 10, "load_imp_mw": 10, "load_non_mw": 10}}
 
 
 def _with(path: str, value):
