@@ -23,6 +23,7 @@ def _case(h=0.0, p=2.0, soc0=0.8, gen=None, tpl="storage_first__load_following")
         "horizon": {"step_h": 1, "hours": 3},
         "bess": {"p_mw": p, "e_mwh": 8.0, "soc0": soc0, "gf_headroom_mw": h},
         "grid": {"p_import_max_mw": 5},
+        "rated": {"pv_mw": 10, "wt_mw": 10, "load_imp_mw": 10, "load_non_mw": 10},
         "gen": gen or {"p_unit_mw": 1.0, "n_duty": 1},
         "template": tpl,
         "events": [{"kind": "unplanned_islanding", "t_h": 1, "dur_h": 1.5}]}, Path("."))
@@ -76,7 +77,7 @@ def test_32c_no_bess_in_service_gen_holds_island(tmp_path):
     res = run(c, prof)
     r = _row(res, 1.0)
     assert r["mode"] == "I" and r["p_gen"] == pytest.approx(0.5) and r["p_unserved_imp"] == 0.0
-    pkg = build(c, res, scenario_id="no_bess", elements_=elements(c, [prof]))
+    pkg = build(c, res, scenario_id="no_bess", elements_=elements(c))
     assert "ESS" not in {e["type_id"] for e in pkg.elements}
     assert [x["reference_source"] for x in pkg.timeseries] == ["GRID", "DG", "DG", "DG", "GRID"]
     assert check_dir(write(pkg, tmp_path), write=True)["passed"]
@@ -87,7 +88,7 @@ def test_32d_with_bess_in_service_reference_is_ess(tmp_path):
     c = _case(0.5, soc0=0.1)
     prof = _prof(0.8)
     res = run(c, prof)
-    pkg = build(c, res, scenario_id="at_floor", elements_=elements(c, [prof]))
+    pkg = build(c, res, scenario_id="at_floor", elements_=elements(c))
     isl = [x for x in pkg.timeseries if x["state"] == "I"]
     assert isl and all(x["reference_source"] == "ESS" and x["on__ESS"] == 1 for x in isl)
     assert any(x["P__DG__MW"] > 0 for x in isl)

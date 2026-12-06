@@ -33,7 +33,7 @@ def _pkg(tmp_path):
     c = _case()
     res = run(c, PROF)
     assert [h["rule"] for h in res.transitions if h["t_h"] == 10.0] == ["M01", "M11", "M07"]
-    pkg = build(c, res, scenario_id="order", elements_=elements(c, [PROF]))
+    pkg = build(c, res, scenario_id="order", elements_=elements(c))
     return pkg, write(pkg, tmp_path)
 
 

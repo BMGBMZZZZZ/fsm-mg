@@ -33,13 +33,16 @@ from pathlib import Path
 
 SCHEMA_DIR = Path(__file__).with_name("schemas")
 SCHEMAS = ("case", "template", "batch")
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2     # v0.20: batch pxx_pick default nearest -> outward (§10.3)
 
 # retired keys: (schema, parent pointer, key) -> (since, hint, migration(value) -> {new_key: new_value})
 RETIRED = {
     ("case", "/blackstart", "k16_after_m11"): (
         "v0.7", "改用 blackstart.k16_mode（true → \"simple\"，false → \"off\"；默认 \"lookahead\"）",
         lambda v: {"k16_mode": "simple" if v else "off"}),
+    ("batch", "/package", "rated_mw"): (
+        "v0.20", "额定功率改为铭牌值，在 case.json 的 rated 中填写（pv_mw 交流侧、wt_mw、load_imp_mw、load_non_mw）",
+        lambda v: {}),
 }
 
 # required fields without a default: the error carries the field's description as a hint
@@ -296,12 +299,22 @@ def migrate(instance: dict, name: str = "case") -> tuple[dict, list[str]]:
             node = node.get(part) if isinstance(node, dict) else None
         if isinstance(node, dict) and key in node:
             val = node.pop(key)
-            for nk, nv in fn(val).items():
+            new = fn(val)
+            if not new:
+                notes.append(f"{parent}/{key} removed: {hint}")
+            for nk, nv in new.items():
                 if nk in node:
                     notes.append(f"{parent}/{key} dropped: {parent}/{nk} already set")
                 else:
                     node[nk] = nv
                     notes.append(f"{parent}/{key} = {json.dumps(val)} -> {parent}/{nk} = {json.dumps(nv)}")
+    if name == "batch" and out.get("schema_version") == 1:
+        # contract 1 -> 2: the pxx_pick default changed; write the old rule explicitly so results stay the same
+        if "pxx_pick" not in out:
+            out["pxx_pick"] = "nearest"
+            notes.append('/pxx_pick = "nearest" written (contract 1 default; contract 2 default is "outward")')
+        out["schema_version"] = 2
+        notes.append("/schema_version = 1 -> 2")
     return out, notes
 
 

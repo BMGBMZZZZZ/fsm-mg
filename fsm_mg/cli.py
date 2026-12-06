@@ -69,6 +69,8 @@ def main(argv=None) -> int:
         from .package import run_spec
         rep = run_spec(a.spec, a.out)
         print(json.dumps(rep, ensure_ascii=False, indent=1))
+        for r in rep:
+            _warn_rated(r.get("rated_check"))
         return 0 if all(r["passed"] for r in rep) else 1
     if a.cmd == "check":
         from .checks import check_dir
@@ -86,6 +88,7 @@ def main(argv=None) -> int:
         pkg_dir = Path(a.out) / "package" if "package" in spec else None
         res = run_batch(spec, spec_path.parent, a.workers, pkg_dir)
         out = write_batch(res, a.out)
+        _warn_rated(res.rated_check)
         print(json.dumps({"out": str(out), **res.timing}, ensure_ascii=False))
         # a failed package self-check disqualifies the delivery (balance-output.v1): non-zero exit
         return 0 if res.timing.get("package", {}).get("all_passed", True) else 1
@@ -97,7 +100,10 @@ def main(argv=None) -> int:
     tpl = resolve_template(a.template or case.template)
     res = run(case, profiles, tpl)
     reg = check_run(case, res.rows)
-    out = write_outputs(res, a.out, reg)
+    from .batch import rated_check
+    rc = rated_check(case, {"profiles": profiles})
+    out = write_outputs(res, a.out, reg, rc)
+    _warn_rated(rc)
     s = res.summary()
     pkg = None
     if a.package is not None:
@@ -111,6 +117,14 @@ def main(argv=None) -> int:
                       "event_soc": [{k: x[k] for k in ("kind", "t_h", "soc_req", "soc_start", "margin", "status")}
                                     for x in s["event_soc"]]}, ensure_ascii=False))
     return 0 if pkg is None or pkg["passed"] else 1
+
+
+def _warn_rated(rc: dict | None) -> None:
+    """v0.20: curve maximum above the nameplate rating -> warning on stderr (the run goes on)."""
+    for w in (rc or {}).get("warnings", []):
+        print(f"warning: {w['element']} curve max {w['curve_max_mw']:.4g} MW in '{w['profile']}' exceeds the "
+              f"nameplate rated {w['rated_mw']:.4g} MW (check AC/DC side, units; package self-check C04 will fail)",
+              file=sys.stderr)
 
 
 def _schema_cmd(a) -> int:

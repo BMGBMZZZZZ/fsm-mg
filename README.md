@@ -70,8 +70,16 @@ python -m fsm_mg run examples/m3_blackstart/case.json --out out/m3 --package
 python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_package --workers 4
 ```
 
-## 状态（v0.19）
+8760 h 有功功率表（v0.20，设计稿 §9.5）：在 batch.json 里加 `p_curves` 块，批算输出目录多一张 `p_curves.csv`——每小时一行，每个场景一组 7 列（`P_PV, P_WT, P_BESS, P_DG, P_GRID, P_LOAD_IMP, P_LOAD_NON`，MW，发出为正、吸收为负），各场景基准一组 + 最恶劣事件一组 `WORST_EVENT` + 下网峰值最大事件一组 `MAX_IMPORT_EVENT`，与拓扑解耦，作为后续潮流计算的输入；不写这一块则输出与 v0.19 相同，交付包不变。契约版本 2 起 Pxx 选年默认 `"pxx_pick": "outward"`（大年取不低于 P10 值的最近实际年、小年取不高于 P90 值的最近实际年，设计稿 §7.1、§10.3）；声明 `schema_version: 1` 的旧 batch 文件仍按原规则 `nearest`：
 
-已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延；`grid_available_during` 必填）、M05（同刻提交）、M11（黑启动预留；提交后同刻再判 M07）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试；M11 之后按前瞻判断准入，可选简化 K16；黑启动成功后预留门槛降为 blackstart.soc_min；柴发容量不足时部分接管、记缺供；柴发在线时储能放到 blackstart.soc_min）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界，记义务中断 `obligation_break`）、事件窗口所需 SOC（轻量版全局可行集：每个离网事件的 `soc_req` 与裕度，进 `summary.json` 与批算 `combos.csv`）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算；前端契约（case / template / batch 的 JSON Schema、无依赖校验器、Schema 单字段 + Python 跨字段两层校验、template.json 文件引用；契约版本、停用键迁移 `schema migrate`、与 Ajv 的一致性夹具）；交付包 balance-output.v1（M7a：列映射、元件登记、状态码、事件与 PRE / POST 快照、窗口级恢复段、10 项自检 + 4 项附加，一周样例包）；批量导出交付包（M7b：基准 + 确定性 / 扫描最差组合，精确窗口拼接，逐包自检）；构网储能 + 跟网柴发（`bess.gf_headroom_mw` 构网功率裕度，默认 0）。
+```bash
+python -m fsm_mg batch examples/m5_batch/batch_p_curves.json --out out/p_curves --workers 4
+```
+
+从 v0.19 升级或新建项目，先读 [docs/upgrade-v0.20.md](docs/upgrade-v0.20.md)（输入要求与处理清单）。case.json 须填铭牌额定值 `rated`（v0.20，必填；`pv_mw` 为交流侧额定，负荷为设计最大负荷，0 = 未安装）：交付包 elements.json 的额定功率取自这里；曲线最大值超过额定值即警告（`rated_check`，容差与交付包自检 C04 相同，10⁻⁶ MW；这时交付包 C04 不通过）。
+
+## 状态（v0.20）
+
+已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延；`grid_available_during` 必填）、M05（同刻提交）、M11（黑启动预留；提交后同刻再判 M07）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试；M11 之后按前瞻判断准入，可选简化 K16；黑启动成功后预留门槛降为 blackstart.soc_min；柴发容量不足时部分接管、记缺供；柴发在线时储能放到 blackstart.soc_min）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界，记义务中断 `obligation_break`）、事件窗口所需 SOC（轻量版全局可行集：每个离网事件的 `soc_req` 与裕度，进 `summary.json` 与批算 `combos.csv`）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算；前端契约（case / template / batch 的 JSON Schema、无依赖校验器、Schema 单字段 + Python 跨字段两层校验、template.json 文件引用；契约版本、停用键迁移 `schema migrate`、与 Ajv 的一致性夹具）；交付包 balance-output.v1（M7a：列映射、元件登记、状态码、事件与 PRE / POST 快照、窗口级恢复段、10 项自检 + 4 项附加，一周样例包）；批量导出交付包（M7b：基准 + 确定性 / 扫描最差组合，精确窗口拼接，逐包自检）；构网储能 + 跟网柴发（`bess.gf_headroom_mw` 构网功率裕度，默认 0）；8760 h 有功功率表 `p_curves.csv`、Pxx 选年 `outward`（契约 2）、铭牌额定值 `rated`（v0.20）。
 
 待实现与待确认：见 [docs/open-items.md](docs/open-items.md)（时序蒙特卡洛等；设计稿第 16 节问题 10、12–14）。

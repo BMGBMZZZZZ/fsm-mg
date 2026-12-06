@@ -20,6 +20,7 @@
   "p_export_max_mw": 1.0,
   "allow_export": true
  },
+ "rated": {"_note": "铭牌额定值（合成）：pv_mw 为交流侧", "pv_mw": 3.0, "wt_mw": 1.0, "load_imp_mw": 2.5, "load_non_mw": 0.8},
  "gen": {
   "p_unit_mw": 0.8,
   "n_duty": 3,

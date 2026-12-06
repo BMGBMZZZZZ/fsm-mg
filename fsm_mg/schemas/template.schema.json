@@ -7,7 +7,7 @@
   "schema_version": {
    "type": "integer",
    "minimum": 1,
-   "maximum": 1,
+   "maximum": 2,
    "title": "契约版本",
    "description": "可选。前端写入它所依据的契约版本；高于本程序支持的版本时报错并提示升级"
   },

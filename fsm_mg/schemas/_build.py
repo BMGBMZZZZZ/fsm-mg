@@ -15,7 +15,7 @@ BASE = "https://github.com/BMGBMZZZZZ/fsm-mg/schemas/"
 COMMENT = {"^_": {"description": "注释键（comment），以 _ 开头，程序忽略"}}
 PU = {"type": "number", "minimum": 0, "maximum": 1, "x-unit": "pu"}
 SOC_SYMBOLS = ["SOC_min", "SOC_max", "SOC_isl", "SOC_bs", "SOC_restore"]
-CONTRACT_VERSION = 1     # keep equal to fsm_mg.schema.CONTRACT_VERSION (tests/test_m6.py)
+CONTRACT_VERSION = 2     # keep equal to fsm_mg.schema.CONTRACT_VERSION (tests/test_m6.py)
 VERSION = {"type": "integer", "minimum": 1, "maximum": CONTRACT_VERSION, "title": "契约版本",
            "description": "可选。前端写入它所依据的契约版本；高于本程序支持的版本时报错并提示升级"}
 PRESET_IDS = [f"{g}__{i}" for g in ("grid_first", "reserve_first", "storage_first")
@@ -154,6 +154,14 @@ def case_schema() -> dict:
             "t_enter_h": num("再并网延时 T_enter（IEEE 1547-2018 §4.10，默认 300 s）", "h", 300.0 / 3600.0,
                              minimum=0),
         }, ["p_import_max_mw"], group="grid"),
+        "rated": obj("铭牌额定功率（v0.20，必填）", {
+            "pv_mw": num("光伏额定功率（交流侧，逆变器额定 MWac，不是 MWp）", "MW", minimum=0),
+            "wt_mw": num("风电额定功率", "MW", minimum=0),
+            "load_imp_mw": num("重要负荷设计最大负荷", "MW", minimum=0),
+            "load_non_mw": num("非重要负荷设计最大负荷", "MW", minimum=0),
+        }, ["pv_mw", "wt_mw", "load_imp_mw", "load_non_mw"], group="rated",
+           description="交付包元件登记 rated_MW 的唯一来源；引擎不使用。0 = 未安装。曲线最大值超过额定值即警告（与交付包自检 C04 同一容差 10⁻⁶ MW）",
+           cross=["曲线最大值 ≤ 额定值（容差 10⁻⁶ MW），否则警告（rated_check），交付包 C04 不通过"]),
         "gen": obj("柴发（N 台同型）", {
             "p_unit_mw": num("单台额定功率", "MW", 0.0, minimum=0),
             "n_duty": {"type": "integer", "minimum": 0, "title": "常用台数", "x-unit": "台", "default": 0},
@@ -204,7 +212,7 @@ def case_schema() -> dict:
     return {"$schema": D, "$id": BASE + "case.schema.json", "title": "fsm-mg case.json（Step 1 输入）",
             "description": "单位 MW / MWh / h / pu；储能放电为正、下网为正。只校验单字段；跨字段规则见各节 x-cross-field，"
                            "由 Python（config.validate_case 等）执行。",
-            **obj("case", props, ["bess", "grid"]), "$defs": defs}
+            **obj("case", props, ["bess", "grid", "rated"]), "$defs": defs}
 
 
 def template_schema() -> dict:
@@ -228,6 +236,10 @@ def batch_schema() -> dict:
             "kind": {"enum": ["low_re", "heat"]}, "days": num("窗口长度", "d", exclusiveMinimum=0),
             "into": {"type": "string", "default": "TMY"}, "growth": num("负荷增长系数", "pu", exclusiveMinimum=0)},
             ["kind", "days"])},
+        "pxx_pick": {"enum": ["nearest", "outward"], "default": "outward", "title": "Pxx 取年方式（v0.20，契约 2）",
+                     "description": "nearest：取年电量最接近 Pxx 值的实际年；outward：大年（xx < 50）取不低于 Pxx 值的最近年、"
+                                    "小年（xx > 50）取不高于 Pxx 值的最近年，P50 仍取最近。契约 2 起默认 outward；"
+                                    "文件声明 schema_version = 1 且未写本键时按 nearest（契约 1 的规则）"},
         "tmy_weights": {"type": "object", "properties": {"pv_mw": {"type": "number", "minimum": 0},
                                                          "wt_mw": {"type": "number", "minimum": 0}},
                         "additionalProperties": False},
@@ -253,13 +265,22 @@ def batch_schema() -> dict:
                                           "deterministic / case 时导出该事件方案；基准总是导出"},
             "probability": {"type": "object", "title": "场景权重（按场景名）", "description": "未填：TMY 为 1.0，其余为 null",
                             "additionalProperties": {"type": ["number", "null"], "minimum": 0, "maximum": 1}},
-            "rated_mw": obj("额定功率覆盖（默认取全部场景曲线最大值）", {
-                k: num(k, "MW", minimum=0) for k in ("PV", "WIND", "LOAD_IMP", "LOAD_NONIMP")}),
             "curtail_split": {"default": "pro_rata", "title": "弃电分摊", "oneOf": [
                 {"const": "pro_rata", "title": "按可用出力比例"},
                 {"type": "array", "items": {"enum": ["PV", "WIND"]}, "minItems": 2, "maxItems": 2, "uniqueItems": True,
                  "title": "固定次序（先弃第一个）"}]},
         }, description="存在即导出到 <out>/package/<scenario_id>；不写则不导出"),
+        "p_curves": obj("8760 h 有功功率表（§9.5，v0.20）", {
+            "template": {"type": "string", "default": "reserve_first__load_following", "title": "采用的运行策略（分配模板 id）",
+                         "description": "必须在 templates 之中；表里各场景都用这一个模板"},
+            "worst_event": {"type": "boolean", "default": True, "title": "加一组最恶劣事件列 WORST_EVENT",
+                            "description": "该模板下全部事件组合中按 EENS、切负荷、最低 SOC 取最恶劣的一个"},
+            "curtail_split": {"default": "pro_rata", "title": "弃电分摊到 PV / WT", "oneOf": [
+                {"const": "pro_rata", "title": "按可用出力比例"},
+                {"type": "array", "items": {"enum": ["PV", "WIND"]}, "minItems": 2, "maxItems": 2, "uniqueItems": True,
+                 "title": "固定次序（先弃第一个）"}]},
+        }, description="存在即输出 <out>/p_curves.csv：每小时一行，每个场景一组 7 列有功功率，发出为正、吸收为负；"
+                       "不写则输出与 v0.19 相同"),
     }
     return {"$schema": D, "$id": BASE + "batch.schema.json", "title": "fsm-mg batch.json（M5 组合枚举）",
             **obj("batch", props, ["case"]), "$defs": defs}

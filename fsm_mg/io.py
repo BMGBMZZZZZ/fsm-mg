@@ -24,7 +24,7 @@ def read_profiles(path: str | Path) -> list[dict]:
     return rows
 
 
-def write_outputs(result, out_dir: str | Path, region=None) -> Path:
+def write_outputs(result, out_dir: str | Path, region=None, rated_check: dict | None = None) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     if result.rows:
@@ -41,6 +41,8 @@ def write_outputs(result, out_dir: str | Path, region=None) -> Path:
                 w = csv.DictWriter(f, fieldnames=list(region.rows[0]))
                 w.writeheader()
                 w.writerows(region.rows)
+    if rated_check is not None:
+        summary["rated_check"] = rated_check
     summary["transitions_log"] = result.transitions
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return out

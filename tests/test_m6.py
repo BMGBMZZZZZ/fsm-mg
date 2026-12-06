@@ -23,7 +23,7 @@ from fsm_mg.templates import PRESETS, TemplateError, resolve_template
 
 ROOT = Path(__file__).resolve().parents[1]
 GOOD = {"horizon": {"step_h": 1, "hours": 24}, "bess": {"p_mw": 1, "e_mwh": 4},
-        "grid": {"p_import_max_mw": 3}}
+        "grid": {"p_import_max_mw": 3}, "rated": {"pv_mw": 10, "wt_mw": 10, "load_imp_mw": 10, "load_non_mw": 10}}
 
 
 def _with(path: str, value):
@@ -222,9 +222,10 @@ def test_case27b_retired_key_hint_and_migrate(tmp_path):
 
 
 def test_case27c_newer_contract_version_refused_with_clear_message():
-    (e,) = errors({**GOOD, "schema_version": 2, "new_field_from_future": 1}, "case")
-    assert e.startswith("/schema_version: file is for contract version 2") and "update fsm-mg" in e
+    (e,) = errors({**GOOD, "schema_version": 3, "new_field_from_future": 1}, "case")
+    assert e.startswith("/schema_version: file is for contract version 3") and "update fsm-mg" in e
     assert errors({**GOOD, "schema_version": 1}, "case") == []
+    assert errors({**GOOD, "schema_version": 2}, "case") == []
     from fsm_mg.schema import CONTRACT_VERSION
     from fsm_mg.schemas import _build
     assert _build.CONTRACT_VERSION == CONTRACT_VERSION

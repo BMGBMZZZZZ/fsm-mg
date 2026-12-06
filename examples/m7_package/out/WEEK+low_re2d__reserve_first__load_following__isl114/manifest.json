@@ -17,10 +17,10 @@
  "horizon_min": 10080.0,
  "step_min": 60.0,
  "sign_convention": "gen/discharge/import positive; load positive as consumption",
- "code_version": "37f86e7582bd1d634dd2c6c0b8c0c605efd9bc6a-dirty",
+ "code_version": "d210064ef00c51530eb736623369d120529aedd4-dirty",
  "input_hashes": {
-  "package.json": "ce2a688281679884737a0f8e7b95dc644152d15df4385bc19123f6395705738d",
-  "case.json": "b2aecbc38c362b0e4bf36a3cca0924d23187e0f881913c2f16a4b36c22ed299c",
+  "package.json": "f2516e7d8cec8727e14b4dbb8637a25f95a0440194c78846dfdd7748fdcce7ea",
+  "case.json": "01f4ddc7808764b45802e5f1d7f66d8da0f3f5ebdd2894e72f69a782e6bb04ca",
   "profiles_lowre.csv": "122e6446e255d89b4579a6fd75238d2de17806c3fd798251574a9da165535df8"
  },
  "ext": {

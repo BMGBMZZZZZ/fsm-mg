@@ -12,6 +12,5 @@
    "base_scenario_id": "WEEK__reserve_first__load_following__isl114",
    "windows": [{"window_id": "W1", "label": "风光同枯", "start_h": 84, "end_h": 132}]}
  ],
- "rated_mw": {},
  "curtail_split": "pro_rata"
 }
