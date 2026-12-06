@@ -29,7 +29,7 @@
 | v0.19 | — | 交付包 events.csv 同一时刻的行顺序改为“设备事件 → 按引擎提交先后的模式转换”（原按 `event_id` 字母排序，同刻多次转换时状态链断开）；附加项 X3 加核时间顺序与转换首尾相接（例 36）；`ext__l2_codes` 的顺序含义写明、不改；无柴发批算对比与 `hold_h` 取舍写入第 15 节（维持 `hold_h` = T_bs）。电量与状态结果不变 |
 | v0.20 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年。**契约版本升为 2**：`pxx_pick` 默认由 `nearest` 改为 `outward`（已确认）；声明 `schema_version = 1` 且未写该键的 batch 文件仍按 `nearest`，`schema migrate` 把它显式写入并把版本改为 2；不写 `schema_version` 的文件按契约 2。含 P10 场景的批算结果因此改变（示例气象下 P10_wind、P10_solar、P10_re 都改取 2003 年），P90 / P50 / TMY 与压力场景不变，旧结果写 `"pxx_pick": "nearest"` 可复现。**铭牌额定值必填**（问题 12 关闭，已确认）：case.json 新增必填节 `rated`（`pv_mw` 交流侧、`wt_mw`、`load_imp_mw`、`load_non_mw` = 设计最大负荷），是交付包 elements.json 中 PV / WIND / 负荷 `rated_MW` 的唯一来源（不再取曲线最大值，`ext__rated_source = nameplate`），引擎不使用，电量与功率结果不变；曲线最大值超过额定值即警告（容差 10⁻⁶ MW，与交付包自检 C04 一致，已确认方案 A；`rated_check`，进 `summary.json`、`batch_summary.json`、`package` 报告与 stderr）；batch `package.rated_mw` 与导出规格 `rated_mw` 停用（`schema migrate` 删除并提示）；M7a 样例包重新生成（只有 elements.json 与 manifest 的输入哈希变化，WIND 2.4991 → 2.5）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
 | v0.21 | M8 | **前端参数配置工具第一版**（10.6）：`python -m fsm_mg ui [--dir] [--port]`，本地网页 + Python 标准库后端（`fsm_mg/ui/`），只绑定 127.0.0.1，读写限制在项目目录内（防路径穿越、本地 CSRF / DNS 重绑定）。编辑 case.json 全部参数节（含必填 `rated`、`events`、`disabled_rules`）与运行策略（预设 / template.json 引用 / 内联，分配链拖拽排序、门槛表单）；状态机 G/I/D/B 与 M01–M11 只读展示，新命令 `fsm` 导出只读 JSON（格式 `fsm-mg.fsm` v1）。表单完全由 Schema 生成（后端先展开为“表单模型”）；校验全部调用引擎现有函数，与 `schema validate` 同一入口（新模块 `validation.py`）；正式文件必须通过校验，否则只能另存草稿 `*.draft.json` 再转正；保存时未改动的值保持文件原样（`2.0` 不变成 `2`），无改动不写盘。跨字段错误带字段位置：`ConfigError` / `TemplateError` / `EventError` 增加 `details`（`[{message, pointers}]`），**异常文字逐字不变**；事件错误指向文件中的事件序号。Schema 的四条分配链加注解 `x-ordered`（校验器忽略，**契约版本仍为 2**）。`run` / `results` 接口预留，返回 501（M9）。**问题 20 关闭**（已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` 并入第 2 层，作为**错误**（`schema validate`、面板、batch 枚举同时生效，文字与引擎原报错相同）；曲线行数不少于 horizon 只作**提醒**（`profiles_check`，不改变 `valid` 与退出码，不阻止保存），`run` 仍拒绝。**问题 10、13 关闭，问题 14 移交**（已确认，只改文档、不改代码与默认值）：`probability` 不按 Pxx 自动赋权；states.json 第 2 层不合并；弃电分摊的次序在第 2 步“典型运行断面抽取”时按项目接线与调度 / 合同规则确定，Step 1 维持 `pro_rata` 默认与 `curtail_split` 参数。计算结果、交付包格式不变；例 39–42 |
-| v0.22 🆕 | — | **p_curves 扩展为第 2 步（典型运行断面提取）的唯一输入**（9.5，已确认需求见第 2 步仓库 `docs/step1-request.md`）：`p_curves.csv` 每组在 7 个 P 列之后加 7 列 `STATE`（小时内占时最长的第 1 层状态）、`MIXED`（小时内第 1 层状态或投运标志有变化）、`ON_PV / ON_WT / ON_BESS / ON_DG`（与交付包 `on__X` 同口径，共用 `package.on_flags`）、`SOC`（小时末全站 SOC）；新文件 `p_curves_modes.csv`（按引擎原始分段，每组每种“第 1 层状态 + 4 个投运标志”一行：累计时长、段数、代表时段的 7 个 P 与 SOC）；`batch_summary.json` 的 `p_curves` 加 `registry`（元件额定值）、`modes_file`、`state_columns`、`checks`（P1–P6），各组加 `scenario_class`、`base_group`、`windows_h`、`probability`；自检任一不通过批算退出码为 1。**原 7 列逐字节不变**（示例 `batch_p_curves.json`：投影后 sha256 与 v0.21 的 `p_curves.csv` 相同），`combos.csv`、`envelope.csv`、`sections.json`、交付包 balance-output.v1 不变；batch 输入契约不变（版本仍为 2）。例 43 |
+| v0.22 🆕 | — | **p_curves 扩展为第 2 步（典型运行断面提取）的唯一输入**（9.5，已确认需求见第 2 步仓库 `docs/step1-request.md`）：`p_curves.csv` 每组在 7 个 P 列之后加 7 列 `STATE`（小时内占时最长的第 1 层状态）、`MIXED`（小时内第 1 层状态或投运标志有变化）、`ON_PV / ON_WT / ON_BESS / ON_DG`（与交付包 `on__X` 同口径，共用 `package.on_flags`）、`SOC`（小时末全站 SOC）；新文件 `p_curves_modes.csv`（按引擎原始分段，每组每种“第 1 层状态 + 4 个投运标志”一行：累计时长、段数、代表时段的 7 个 P 与 SOC）；`batch_summary.json` 的 `p_curves` 加 `registry`（元件额定值）、`modes_file`、`state_columns`、`checks`（P1–P8），各组加 `scenario_class`、`base_group`、`windows_h`、`probability`；自检任一不通过批算退出码为 1。问题 21、22 关闭（已确认）：新增 `p_curves_mode_reps.csv`（每种方式放电 / 充电 / 下网 / 上网最大各一段，并列先比时长，可选门槛 `p_curves.rep_min_dt_h`，batch 新增可选键、默认不改变任何输出，**契约版本仍为 2**），`p_curves_modes.csv` 不变；事件组 `probability` 固定为 null；柴发在线台数与第 2 层码移交第 2 步。**原 7 列逐字节不变**（示例 `batch_p_curves.json`：投影后 sha256 与 v0.21 的 `p_curves.csv` 相同），`combos.csv`、`envelope.csv`、`sections.json`、交付包 balance-output.v1 不变；batch 输入契约不变（版本仍为 2）。例 43 |
 
 ## 0 结论
 
@@ -548,6 +548,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `worst_event` | true | 是否加一组最恶劣事件列 `WORST_EVENT` |
 | `max_import_event` | true | 是否加一组下网峰值最大事件列 `MAX_IMPORT_EVENT` |
 | `curtail_split` | `pro_rata` | 弃电分摊到 PV / WT 的方法，同 10.5 |
+| `rep_min_dt_h` 🆕 | null | 运行方式代表时段的最短时长（h，> 0；v0.22，问题 21 方案 D），只作用于 `p_curves_mode_reps.csv`，见 9.5.1；null = 不设门槛 |
 
 **列组**：
 - 每个 batch 场景（`scenarios` 与 `stress` 生成的全部场景，按 batch 中的顺序）一组**基准**列（无事件）。例 `examples/m5_batch/batch_p_curves.json`：`TMY`（典型年）、`P90_re`（新能源小年）、`P10_re`（新能源大年）、`TMY+low_re3d`（风光同枯 3 天压力窗口）。
@@ -601,6 +602,25 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `rep_P_PV … rep_P_LOAD_NON` | 代表时段的 7 个 P（段值，不是小时平均），符号同 `p_curves.csv` |
 | `rep_SOC` | 代表时段末 SOC |
 
+> 这里的 `rep_*` 保持上述规则不变（第 2 步契约已按此列定义），多指标的代表时段见下面的 `p_curves_mode_reps.csv`。
+
+**运行方式代表时段表 `p_curves_mode_reps.csv`**（问题 21 确认：方案 C + E，D 为可选参数）：长表，按段，与 `p_curves_modes.csv` 同一套方式键和窗口；该文件与 `p_curves.csv` 都不受此表影响（逐字节相同，例 43k）。
+
+| 列 | 含义 |
+|---|---|
+| `group, state, on_PV, on_WT, on_BESS, on_DG` | 方式键，与 `p_curves_modes.csv` 一一对应 |
+| `rep_kind` | 该段代表的指标，多个时按下列次序以 `;` 连接：`BESS_DIS_MAX`（P_BESS 最大，放电）、`BESS_CH_MAX`（P_BESS 最小，充电）、`IMPORT_MAX`（P_GRID 最大，下网）、`EXPORT_MAX`（P_GRID 最小，上网）；该方式没有任何一项生效时为 `IDLE` |
+| `t_start_h, dt_h` | 代表段（window 组为窗口内的段片） |
+| `P_PV … P_LOAD_NON` | 代表段的 7 个 P（段值），符号同 `p_curves.csv` |
+| `SOC` | 代表段末 SOC |
+| `below_min_dt` | 1 = 设了 `rep_min_dt_h`，但该指标没有达到门槛的段，退回全部段选取；否则 0 |
+
+规则：
+- **生效**：某指标在该方式中至少有一段的 P 沿其方向 > 10⁻⁹ MW（例如从不充电的方式没有 `BESS_CH_MAX` 行，孤网方式没有 `IMPORT_MAX` / `EXPORT_MAX` 行）。每种方式至少一行：一项都不生效时出一行 `IDLE`（最长的段，并列取最早）。
+- **选段（E）**：沿该指标方向的 P 最大者；并列（10⁻⁹ MW）取**时长较长**的，再并列取最早。不再用 \|P_GRID\| 破并列，秒级切分段只在它本身就是极值时才会被选中。
+- **门槛（D，可选）**：`p_curves.rep_min_dt_h` 设定后，短于门槛（容差 10⁻⁹ h）的段不参与；某指标的生效段都短于门槛时退回全部生效段，并标 `below_min_dt = 1`，不会悄悄丢掉一个指标。默认 null（不设）：短时工况也是真实工况（如复网前 5 min 的孤网段），是否排除由用户决定。
+- **合并**：同一段代表多个指标时只出一行（例如复网回充时充电最大与下网最大常落在同一段）。每种方式最多 4 行。
+
 window 组的窗口：压力窗口场景取 [窗口起点, 恢复段结束)（恢复段结束按交付包同一规则 `package.recovery_ends`，与嵌入年同模板基准逐行比对；为此该对多跑一次嵌入年基准）；`WORST_EVENT`、`MAX_IMPORT_EVENT` 沿用 `window_h`（精确窗口拼接的 [t0, t_conv)）。
 
 **`batch_summary.json` 的 `p_curves` 新增键**：
@@ -610,9 +630,11 @@ window 组的窗口：压力窗口场景取 [窗口起点, 恢复段结束)（�
 | `groups[].scenario_class` | `year` / `window`（压力窗口场景与两个事件组为 `window`；带负荷增长的压力场景整年，为 `year`） |
 | `groups[].base_group` | window 组的基准组名（压力窗口 = 嵌入场景，如 `TMY`；事件组 = 来源场景）；year 组为 null |
 | `groups[].windows_h` | `[[h0, h1), …]`；year 组为 `[]` |
-| `groups[].probability` | 与交付包相同：TMY / case 为 1.0，其余为 `package.probability` 中用户填写值，未填为 null；**事件组沿用来源场景的值**（与交付包事件窗口包一致），不是事件发生概率 |
+| `groups[].probability` | 场景组与交付包相同：TMY / case 为 1.0，其余为 `package.probability` 中用户填写值，未填为 null。**事件组固定为 null**（问题 22a 确认）：事件组合逐一校核，不参与概率加权。注意与交付包事件窗口包不同（交付包仍沿用来源场景的值，本版不改交付包） |
 | `registry` | 元件额定值：`PV`、`WT`、`LOAD_IMP`、`LOAD_NON`（铭牌 `rated_MW`）；`BESS`（`rated_MW`、`E_MWh`、`soc_min`、`soc_max`）；`DG`（`rated_MW` = 单台 × 台数（常用 + 备用）、`unit_MW`、`n_units`）；`GRID`（`import_max_MW`、`export_max_MW`，不允许上网时为 0） |
 | `modes_file` | `"p_curves_modes.csv"` |
+| `reps_file` | `"p_curves_mode_reps.csv"` |
+| `rep_min_dt_h` | 所用门槛（null = 未设） |
 | `state_columns` | 新增 7 列的列名后缀 |
 | `checks` | 自检结果：`passed`、`items[]`（`id, desc, passed, n_fail, first`）、`p_columns_sha256`（hour + 全部 P 列投影的 sha256） |
 
@@ -626,11 +648,14 @@ window 组的窗口：压力窗口场景取 [窗口起点, 恢复段结束)（�
 | P4 | `p_curves_modes.csv`：year 组 duration_h 之和 = horizon（8760 h），window 组 = 窗口小时数之和（10⁻⁶ h） |
 | P5 | `p_curves_modes.csv` 每行代表时段 7 个 P 之和 \|·\| ≤ 10⁻⁶ MW（写出前的值；CSV 每格 6 位小数，读回后 ≤ 4 × 10⁻⁶） |
 | P6 | 从 `p_curves.csv` 投影出 hour + 各组 7 个 P 列，与 v0.21 写法逐字节相同 |
+| P7 | `p_curves_mode_reps.csv`：`p_curves_modes.csv` 的每种方式至少一行、没有清单外的方式；`rep_kind` 只含已定义的指标，同一方式内每个指标至多出现一次；所列指标的 P 沿其方向 > 0；`below_min_dt` ∈ {0, 1} |
+| P8 | `p_curves_mode_reps.csv` 每行 7 个 P 之和 \|·\| ≤ 10⁻⁶ MW（写出前的值） |
 
 **使用注意**（第 2 步）：
 - MIXED = 1 的小时，7 个 P 是小时平均，可能与 STATE / ON_* 不自洽。例：复网小时 STATE = G、ON_DG = 0，但 P_DG > 0（前 5 min 孤网柴发仍在发）。该类小时宜作为过渡态单独处理，或取 `p_curves_modes.csv` 的代表时段。
-- 代表时段按“P_BESS 最大”取，只充不放的方式（如复网后回充的 G）选到的是 P_BESS = 0 的段，**不是**下网峰值段；代表时段也可能是极短的切分段（示例 P10_re 的 G 方式 `rep_dt_h` = 0.000368 h，SOC 到限切段）。
-- year 组是无事件运行，示例中只有一种方式（G，柴发停）；I / D / B 方式只出现在 window 组。只有 STATE 与投运标志，不含第 2 层设备事件（如 `I_DG_N1`）和在线台数；需要时看交付包 `state`、`ext__dg_units_on`。
+- `p_curves_modes.csv` 的 `rep_*` 只按“P_BESS 最大”取：只充不放的方式选到的是 P_BESS = 0 的段，也可能选到秒级切分段（示例 P10_re 的 G 方式 `rep_dt_h` = 0.000368 h）。断面取用以 `p_curves_mode_reps.csv` 为准；该表中秒级段只在它本身就是极值时出现（示例 MAX_IMPORT_EVENT 的 G 方式，充电最大 −1.8441 MW 只持续 0.007389 h），需要排除时设 `rep_min_dt_h`。
+- window 组的 8760 h 列在窗口外与来源场景相同：聚类、计小时数只能用 `windows_h` 内的小时，否则窗口外的小时会被重复计入。
+- year 组是无事件运行，示例中只有一种方式（G，柴发停）；I / D / B 方式只出现在 window 组。只有 STATE 与投运标志，不含第 2 层设备事件（如 `G_N1` 对应主变 / 进线 N-1 拓扑、`I_DG_N1`）和柴发在线台数（孤网最小 / 最大短路方式）。问题 22b 确认：本步不加，移交第 2 步（断面抽取）处理；数据来源为交付包 `state`、`ext__dg_units_on`，或由第 2 步提出列需求后在本步补列。
 
 ## 10 输入输出契约
 
@@ -672,6 +697,7 @@ window 组的窗口：压力窗口场景取 [窗口起点, 恢复段结束)（�
 | `combos.csv` | （`batch` 输出）每个组合一行：`scenario, template, plan`、9.2 所列指标、`min_soc`；v0.12 增加 `soc_req, soc_start, soc_margin, event_status`（基准组合为空） |
 | `p_curves.csv` | （`batch` 输出，有 `p_curves` 块时，v0.20）每小时一行，每个场景一组 7 列有功功率 + ✏️ 7 列状态（v0.22），见 9.5、9.5.1 |
 | `p_curves_modes.csv` 🆕 | （同上，v0.22）运行方式清单：每组每种（第 1 层状态, 4 个投运标志）一行，见 9.5.1 |
+| `p_curves_mode_reps.csv` 🆕 | （同上，v0.22）运行方式代表时段：每种方式按放电 / 充电 / 下网 / 上网最大各一段，长表，见 9.5.1 |
 | `batch_summary.json` | （`batch` 输出）`timing`（总耗时、组合数、上界、窗口运行次数等）、`distributions`（v0.12 增加 `soc_margin`、`event_status`）、`scenarios`（各场景取用的年份、TMY 各月来源年、压力窗口位置）；`p_curves`（v0.20，见 9.5；✏️ v0.22 增加 `registry`、`modes_file`、`checks` 与各组的类别、窗口、概率，见 9.5.1） |
 
 ### 10.3 前端面板契约（JSON Schema）
@@ -1289,19 +1315,24 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 
 **例 43 第 2 步输入扩展**（9.5.1，v0.22，`tests/test_p_curves_states.py`）🆕
 batch 同例 37（模板只取 `reserve_first__load_following`，`package.probability` 填 P90_re = 0.1、`export_top = 0`）；D / B 覆盖用 `examples/m3_blackstart`（48 h，离网 20 h，M11 停机进 D，黑启动 B，复网）。
-- 43a 每组 14 列（7 P + 7 状态），共 1 + 6 × 14 = 85 列；`checks` P1–P6 全部通过。
+- 43a 每组 14 列（7 P + 7 状态），共 1 + 6 × 14 = 85 列；`checks` P1–P8 全部通过；`reps_file`、`rep_min_dt_h = null` 写入 summary。
 - 43b hour + 7 P 列的投影与冻结的 v0.21 写出函数逐字节相同，`p_columns_sha256` 一致。
-- 43c `scenario_class / base_group / windows_h / probability`：三个年场景为 `year`、null、`[]`，概率 1.0、0.1、null；`TMY+low_re3d` 为 `window`、基准 `TMY`、窗口起点 = 场景 meta 的 `start_h`，终点不早于压力期结束；事件组 `windows_h = [window_h]`、基准 = 来源场景、概率 = 来源场景的值；`registry` 各项等于 base_case（DG 2.4 = 0.8 × 3）。
+- 43c `scenario_class / base_group / windows_h / probability`：三个年场景为 `year`、null、`[]`，概率 1.0、0.1、null；`TMY+low_re3d` 为 `window`、基准 `TMY`、窗口起点 = 场景 meta 的 `start_h`，终点不早于压力期结束；事件组 `windows_h = [window_h]`、基准 = 来源场景、概率为 null（来源场景 P90_re 自身为 0.1，不传递）；`registry` 各项等于 base_case（DG 2.4 = 0.8 × 3）。
 - 43d 压力窗口终点等于同一 batch 导出的交付包 manifest 的 `recovery_end_min / 60`。
 - 43e `WORST_EVENT`：带该事件整年重算，按定义逐小时暴力求 STATE / MIXED / ON_* / SOC，与表一致（窗口前后各多 1 h）；运行方式的 duration_h 与按段暴力累计一致。
 - 43f 基准组与直接整年运行一致；year 组 duration_h 之和 = 8760、`n_segments` 之和 = 引擎段数；每行代表时段 7 个 P 之和 < 4 × 10⁻⁶ MW。
 - 43g m3_blackstart：G、I、D、B 都出现；每个 MIXED = 0 的小时 STATE 与 ON_* 等于交付包同一小时的 `state` 前缀与 `on__PV / on__WIND / on__ESS / on__DG`；D 且 MIXED = 0 的小时 ON_* 与 7 个 P 全 0；清单有 D 方式且标志全 0；自检通过。
-- 43h 篡改一个 D 小时的 ON_BESS、SOC 与 P_GRID：P1、P2、P6 不通过。
+- 43h 篡改一个 D 小时的 ON_BESS、SOC 与 P_GRID，并在代表时段表中重复一个指标或写入未定义指标：P1、P2、P6、P7 不通过。
 - 43i 自检不通过时 `write_batch` 置 `p_curves_passed = False`，`batch` 命令退出码 1；恢复后为 0。
+- 43j 代表时段表：MAX_IMPORT_EVENT（整年带事件重算、窗口内）与 P10_re（整年）按规则暴力求每种方式各指标的代表段，与表逐项一致；方式键与 `p_curves_modes.csv` 一一对应；每行 7 个 P 之和 < 4 × 10⁻⁶ MW；`p_curves_modes.csv` 的 `rep_*` 仍按原规则（暴力核对）。
+- 43k `rep_min_dt_h = 0.25`：`p_curves.csv`、`p_curves_modes.csv` 与不设门槛时逐字节相同；代表段 ≥ 0.25 h 或标 `below_min_dt = 1`；P90_re 与暴力结果一致；0、−1、true、字符串报错（Schema 亦拒绝 0）。
+- 43l 手造分段：放电只出现在 0.1 h 段、门槛 0.5 h → 退回并标 1；充电最大与下网最大同一段 → 一行 `BESS_CH_MAX;IMPORT_MAX`；D 方式无交换 → `IDLE` 取最长段；窗口 [0.5, 1.5) 截取后代表段为截取的 0.5 h 段片。
+- 43m 并列：放电同为 2.0 MW 的 0.01 h（\|P_GRID\| 大）、0.8 h、0.8 h 三段 → 取 1.0 h 起的 0.8 h 段（较长，再取最早）；下网最大本身是 0.01 h 段时仍选它（不设门槛不排除）。
 
 手算核对（示例 `examples/m5_batch/batch_p_curves.json`，气象 `make_weather.py` 默认 6 年；`WORST_EVENT` = P90_re，非计划离网 4217 h 起 8 h + 1 台柴发 4219 h 起故障 4 h，`window_h` = [4217, 4227)）：
 - **含离网的小时 4225**：引擎段 [4225, 4225.083333) I 态、柴发 ON（P_DG 1.5649 MW，再并网延时 5 min）；[4225.083333, 4226) G 态、柴发 OFF、储能 −2.0 MW 回充、下网 3.8649 MW、段末 SOC 0.317708。G 占 0.916667 h > I 占 0.083333 h → STATE = G；状态 I→G 且柴发 1→0 → MIXED = 1；取 G 下的组合 → ON = (PV 1, WT 1, BESS 1, DG 0)；小时末 = 段末 → SOC = 0.317708。表中一致。顺带：P_GRID = 3.8649 × 0.916667 = 3.542825，P_DG = 1.5649 × 0.083333 = 0.130408（即上面“MIXED = 1 时 P 与 ON_* 不自洽”的实例）。纯孤网小时 4218：一段 I、柴发 ON → STATE = I，MIXED = 0，ON = (1, 1, 1, 1)，SOC = 0.114289，P_GRID = 0。
 - **运行方式 duration_h**：`WORST_EVENT` 的 (I, 1, 1, 1, 1) 从 4217 到 4225.083333 = 8.083333 h，共 11 段（4217、4218、4219 两段（4219.111913 SOC 到 soc_min 切段）、4220 两段、4221–4224 四段、4225 首段）；(G, 1, 1, 1, 0) = 4225.083333→4227 = 1.916667 h，3 段；合计 10 h = 窗口长度。`MAX_IMPORT_EVENT`（[3947, 3958)）：(I, 柴发 0) 3947→3951.384287 = 4.384287 h（5 段），(I, 柴发 1) 3951.384287→3955.083333 = 3.699046 h（6 段），(G) 3955.083333→3958 = 2.916667 h（4 段），合计 11 h。表中一致。
+- **代表时段表**（问题 21）：`WORST_EVENT` 的 G 方式（复网后 [4225.083333, 4227)，3 段）中，充电最大 −2.0 MW 与下网最大 3.8649 MW 同时出现在 [4225.083333, 4226)（0.916667 h）与 [4226, 4226.767544)（0.767544 h）两段，按 E 两项都取较长的前一段，故一行 `BESS_CH_MAX;IMPORT_MAX`（4226.767544 起 SOC 回到 0.5，P_BESS = 0、下网 1.8649 MW）；该方式从不放电、从不上网，无另两项。原 `p_curves_modes.csv` 中同一方式的 `rep_*` 按 P_BESS 最大选到 [4226.767544, 4227) 的空闲段（P_BESS = 0、下网 1.8649 MW），即问题 21 所指的缺陷。`MAX_IMPORT_EVENT` 的 G 方式：下网 4.0 MW（并网点限值）出现在 [3955.083333, 3956)（0.916667 h）与 [3956, 3957)（1.0 h）两段，按 E 取较长的 3956 h 段。
 
 ## 13 标准依据
 
@@ -1436,5 +1467,5 @@ batch 同例 37（模板只取 `reserve_first__load_following`，`package.probab
 | B 态 | 只由储能建压，柴发 M08 后参与 | 一致 | 不变 |
 
 20. **运行时才做的两项检查是否并入第 2 层**（v0.21 关闭，已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` → 并入第 2 层，作为错误（只取决于配置本身，结论确定）；曲线行数不少于 horizon → 只作提醒（依赖外部文件，曲线常在 case 之后生成或替换，保存时拦截会妨碍“先配参数、后补曲线”）。两项在 `run` 时仍检查。不改计算结果；`cycle_charging` 与 I.surplus 矛盾的文件 `schema validate` 由通过变为不通过（示例与 6 个预设均不触发）。例 39f、39g。
-21. 🆕 **p_curves 运行方式代表时段的选取**（v0.22，待确认）：现按需求取 P_BESS 最大 → |P_GRID| 大 → 最早（9.5.1）。只充不放的方式选到 P_BESS = 0 的段而非下网峰值段，且可能选到秒级切分段。是否改为每种方式两个代表（放电最大、充电 / 下网最大），或加最短时长门槛？
-22. 🆕 **事件组的 `probability` 与柴发在线台数**（v0.22，待确认）：事件组沿用来源场景的概率（与交付包事件窗口包一致）；`ON_DG` 只表示有无机组在线。第 2 步是否需要事件组单独的权重（或固定 null），以及每小时在线台数 / 第 2 层设备事件码列？
+21. 🆕 **p_curves 运行方式代表时段的选取**（v0.22 关闭，已确认）：方案 C + E，D 为可选参数。另出 `p_curves_mode_reps.csv`：每种方式按放电最大、充电最大、下网最大、上网最大各取一段（只取生效的指标，无一生效时 `IDLE`），并列先比时长；可选门槛 `p_curves.rep_min_dt_h`（默认 null）。原 `p_curves_modes.csv` 与 `p_curves.csv` 逐字节不变（9.5.1，例 43j–43m）。
+22. 🆕 **事件组的 `probability` 与柴发在线台数**（v0.22 关闭，已确认）：(a) 事件组 `probability` 固定为 null（逐一校核，不参与概率加权；交付包不改，口径差异已在 9.5.1 注明）；(b) 柴发在线台数与第 2 层状态码本步不加，移交第 2 步（断面抽取）处理。

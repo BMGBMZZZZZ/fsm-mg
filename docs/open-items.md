@@ -8,15 +8,13 @@
 ## 本次更新（v0.21 → v0.22）
 
 - ✅ **p_curves 扩展为第 2 步唯一输入**（设计稿 9.5.1，例 43）：每组加 `STATE / MIXED / ON_PV / ON_WT / ON_BESS / ON_DG / SOC` 7 列；新文件 `p_curves_modes.csv`（运行方式清单）；`batch_summary.json` 的 `p_curves` 加 `registry`、`modes_file`、`checks`（P1–P6，不通过退出码 1）与各组 `scenario_class / base_group / windows_h / probability`。原 7 列逐字节不变，交付包不变。
-- 🆕 问题 21、22 待确认（见下表）。
+- ✅ **问题 21 关闭**（已确认 C + E，D 可选）：新增 `p_curves_mode_reps.csv`，每种方式按放电 / 充电 / 下网 / 上网最大各取一段，并列先比时长；可选门槛 `p_curves.rep_min_dt_h`（默认 null）。`p_curves.csv`、`p_curves_modes.csv` 逐字节不变。
+- ✅ **问题 22 关闭**：(a) 事件组 `probability` 固定为 null；(b) 柴发在线台数与第 2 层状态码本步不加，移交第 2 步（见下表“第 2 步移交”）。
 - ✏️ “第 2 步联调”改为以 p_curves 产物为输入。
 
-## 一、待你确认的问题（2 项）🆕
+## 一、待你确认的问题（0 项）
 
-| 编号 | 问题 | 现状（v0.22 默认） | 影响 |
-|---|---|---|---|
-| 21 | `p_curves_modes.csv` 代表时段的选取规则 | 按需求：P_BESS 最大 → \|P_GRID\| 大 → 最早。只充不放的方式（复网回充的 G）选到 P_BESS = 0 的段，不是下网峰值段；也可能选到秒级切分段（示例 P10_re 的 `rep_dt_h` = 0.000368 h） | 第 2 步“每种方式至少一张断面”的那一张是否有代表性；可选：按方式给两个代表（放电最大、充电最大）或加最短时长门槛 |
-| 22 | 事件组 `probability` 与柴发台数 | 事件组沿用来源场景的概率（与交付包事件窗口包一致，P90_re 来源时为用户值或 null，TMY 来源时为 1.0）；`ON_DG` 只表示有无机组在线，不含在线台数与第 2 层设备事件码 | 第 2 步聚类以小时数为权重时，事件组若被当作“概率 1.0”的年场景会被高估；N-1 后的在线台数影响短路容量与保护整定校核 |
+目前没有待确认的问题。
 
 ## 二、待实现事项
 
@@ -28,7 +26,8 @@
 | batch.json 编辑 ⏸ | 第一版只读查看与校验 | 表单模型需支持 batch 的 `templates`（`*` 或列表）、事件方案的 `oneOf`（含 null）、`package` / `p_curves` 块 | §10.6 |
 | 状态机结构编辑 ⏸ | 第一版只读（`fsm-mg.fsm` v1，`editable: false`） | 先把同一时刻的判定顺序、守卫从引擎分支中抽成数据，再开放；格式已预留 `guards`、`actions`、`priority`、`layout` | §4、§10.6 |
 | 面板中新建 case ⏸ | 目前只能“另存为”已有文件 | 新建时只写必填节（`bess`、`grid`、`rated`），其余留空 = 默认值 | §10.6 |
-| 第 2 步联调 ✏️ | v0.22 起第 2 步只读 `p_curves.csv` + `p_curves_modes.csv` + `batch_summary.json` 的 `p_curves` 块（`examples/m5_batch/batch_p_curves.json` 现场生成）；交付包样例 `examples/m7_package/out/` 保留作对拍 | 第 2 步能按 STATE + ON_* 分层、每种方式至少一张断面；P1–P6 通过 | 第 2 步 `docs/step1-request.md`、`docs/contracts/p-curves-input.md` |
+| 第 2 步联调 ✏️ | v0.22 起第 2 步只读 `p_curves.csv` + `p_curves_modes.csv` + `p_curves_mode_reps.csv` + `batch_summary.json` 的 `p_curves` 块（`examples/m5_batch/batch_p_curves.json` 现场生成）；交付包样例 `examples/m7_package/out/` 保留作对拍 | 第 2 步能按 STATE + ON_* 分层、每种方式至少一张断面；P1–P6 通过 | 第 2 步 `docs/step1-request.md`、`docs/contracts/p-curves-input.md` |
+| 柴发在线台数与第 2 层状态码（问题 22b 移交）🆕 | 第 2 步断面抽取时处理：`G_N1` 小时需换 N-1 拓扑（主变 / 进线退出）；孤网最小 / 最大短路方式取决于柴发在线台数；柴发负载率与旋转备用核对 | 数据来源：交付包 `state`、`ext__dg_units_on`；若第 2 步需要在 p_curves 中直接给出，提出列需求后本步补列（引擎已有数据，工作量小） | 设计稿第 16 节问题 22 |
 | 弃电分摊次序（问题 14 移交） | 第 2 步“典型运行断面抽取”时确定 PV / WIND 弃电次序：PV 与 WT 是否接在不同母线 / 馈线、调度或绿电直供合同的消纳优先级 | Step 1 维持 `curtail_split = pro_rata`，需要时在导出规格 / batch `package` 中改为次序列表即可，无需改代码 | §10.5、§16 问题 14 |
 | 构网裕度的取值 | `gf_headroom_mw` 目前是固定值；是否随在线柴发台数自动取“最大单台额定值”，以及是否要配套能量裕度 | 等实际项目数据或第 5–8 步暂态校核的反馈再定；默认 0 不影响结果 | §5.3、§15 |
 | 时序蒙特卡洛 | 按 λ、MTTR 抽样，多年重复，输出 LOLE、EENS | 可选模块；接口已保留，调用报 NotImplementedError。当前批算分布是“扫描起点等权”，不是概率指标 | §8、§15 |
@@ -71,6 +70,8 @@
 | 13 | states.json 第 2 层的划分 | 不合并（20 个码），第 2 步按前缀归并 | v0.21 |
 | 14 | 新能源弃电的分摊 | Step 1 维持 `pro_rata` + `curtail_split`；次序移交第 2 步典型运行断面抽取 | v0.21 |
 | 20 | 运行时才做的两项检查是否并入第 2 层 | `cycle_charging` 与 I.surplus 矛盾 → 错误（第 2 层）；曲线行数不足 → 提醒（`profiles_check`）；`run` 时仍检查 | v0.21 |
+| 21 ✅ | p_curves 运行方式代表时段的选取 | C + E（4 指标、并列先比时长），D 可选（`rep_min_dt_h`）；新增 `p_curves_mode_reps.csv`，原文件不变 | v0.22 |
+| 22 ✅ | 事件组 `probability` 与柴发在线台数 | 事件组概率固定 null；台数与第 2 层码移交第 2 步 | v0.22 |
 | M7a | 交付包 balance-output.v1 样例 | 已实现，样例包自检全部通过 | v0.14 |
 | M7b | 批量导出交付包 | 已实现，全量实测见 §14 | v0.16 |
 | M8 | 前端参数配置工具第一版 | 已实现，例 39–42 | v0.21 |

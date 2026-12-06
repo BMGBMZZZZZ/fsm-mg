@@ -41,6 +41,13 @@ STATES = ("G", "I", "D", "B")                 # layer 1; layer-2 codes (G_N1, ..
 ON_KEYS = ("ON_PV", "ON_WT", "ON_BESS", "ON_DG")
 STATE_COLS = ("STATE", "MIXED") + ON_KEYS + ("SOC",)
 MODES_FILE = "p_curves_modes.csv"
+REPS_FILE = "p_curves_mode_reps.csv"           # v0.22, question 21
+# representative kinds: (name, element index, direction); a kind is "active" in a mode if some piece has
+# direction * P > 1e-9 (e.g. a mode that never charges has no BESS_CH_MAX row)
+REP_KINDS = (("BESS_DIS_MAX", 2, 1), ("BESS_CH_MAX", 2, -1), ("IMPORT_MAX", 4, 1), ("EXPORT_MAX", 4, -1))
+IDLE_KIND = "IDLE"
+REP_COLS = ("group", "state", "on_PV", "on_WT", "on_BESS", "on_DG", "rep_kind", "t_start_h", "dt_h",
+            *ELEMENTS, "SOC", "below_min_dt")
 MODE_COLS = ("group", "state", "on_PV", "on_WT", "on_BESS", "on_DG", "duration_h", "n_segments",
              "rep_t_start_h", "rep_dt_h", "rep_P_PV", "rep_P_WT", "rep_P_BESS", "rep_P_DG", "rep_P_GRID",
              "rep_P_LOAD_IMP", "rep_P_LOAD_NON", "rep_SOC")
@@ -205,6 +212,52 @@ def modes(segs: list[dict], windows: list[list[float]] | None) -> list[dict]:
     return rows
 
 
+def _pieces(segs: list[dict], windows: list[list[float]] | None):
+    """(mode key, piece start, piece length, segment) of every segment piece inside `windows` (None = all)."""
+    spans = windows if windows is not None else [[-math.inf, math.inf]]
+    for sg in segs:
+        t0, t1 = sg["t0"], sg["t0"] + sg["dt"]
+        for a, b in spans:
+            lo, hi = max(t0, a), min(t1, b)
+            if hi - lo > 1e-12:
+                yield (sg["state"], sg["on"]), lo, hi - lo, sg
+
+
+def mode_reps(segs: list[dict], windows: list[list[float]] | None, min_dt_h: float | None = None) -> list[dict]:
+    """Representatives of every mode (question 21, v0.22), long format, for p_curves_mode_reps.csv.
+    Per mode and per active kind (REP_KINDS): the piece with the extreme P in the kind's direction; tie (1e-9 MW):
+    the longer piece, then the earliest. Pieces shorter than min_dt_h (optional) do not compete; if a kind has no
+    piece long enough, the shortcut falls back to all pieces of the mode and the row is flagged below_min_dt = 1.
+    A mode with no active kind gets one IDLE row (its longest piece, then earliest). One piece that represents
+    several kinds is one row, the kinds joined by ';' in REP_KINDS order. Rows sorted like modes()."""
+    by_mode: dict[tuple, list] = {}
+    for key, lo, dt, sg in _pieces(segs, windows):
+        by_mode.setdefault(key, []).append((lo, dt, sg))
+    rows = []
+    for key in sorted(by_mode, key=lambda k: (STATES.index(k[0]), [-x for x in k[1]])):
+        pcs = by_mode[key]
+        long_ = lambda x: min_dt_h is None or x[1] >= min_dt_h - 1e-9   # noqa: E731
+        picked: dict[tuple, list] = {}          # (lo, dt, below) -> [kinds, piece]
+        for name, k, d in REP_KINDS:
+            act = [x for x in pcs if d * x[2]["p"][k] > 1e-9]
+            if not act:
+                continue
+            pool = [x for x in act if long_(x)]
+            below = int(not pool)
+            best = min(pool or act, key=lambda x: (-round(d * x[2]["p"][k], 9), -round(x[1], 9), x[0]))
+            picked.setdefault((best[0], best[1], below), [[], best])[0].append(name)
+        if not picked:
+            pool = [x for x in pcs if long_(x)]
+            best = min(pool or pcs, key=lambda x: (-round(x[1], 9), x[0]))
+            picked[(best[0], best[1], int(not pool))] = [[IDLE_KIND], best]
+        for (lo, dt, below), (kinds, (_, _, sg)) in sorted(picked.items(), key=lambda kv: kv[0][0]):
+            rows.append({"state": key[0], "on_PV": key[1][0], "on_WT": key[1][1], "on_BESS": key[1][2],
+                         "on_DG": key[1][3], "rep_kind": ";".join(kinds), "t_start_h": lo, "dt_h": dt,
+                         **dict(zip(ELEMENTS, sg["p"])), "SOC": sg["soc"], "below_min_dt": below,
+                         "_sum": sum(sg["p"])})
+    return rows
+
+
 def config(spec: dict, template_ids: list[str]) -> dict | None:
     pc = spec.get("p_curves")
     if pc is None:
@@ -215,8 +268,13 @@ def config(spec: dict, template_ids: list[str]) -> dict | None:
         raise BatchError(f"p_curves.template {tpl!r} is not among the batch templates {template_ids}")
     split = pc.get("curtail_split", "pro_rata")
     check_curtail_split(split)
+    min_dt = pc.get("rep_min_dt_h")
+    if min_dt is not None and not (isinstance(min_dt, (int, float)) and not isinstance(min_dt, bool) and min_dt > 0):
+        from .batch import BatchError
+        raise BatchError(f"p_curves.rep_min_dt_h must be a positive number of hours or null, got {min_dt!r}")
     return {"template": tpl, "worst_event": pc.get("worst_event", True),
-            "max_import_event": pc.get("max_import_event", True), "curtail_split": split}
+            "max_import_event": pc.get("max_import_event", True), "curtail_split": split,
+            "rep_min_dt_h": None if min_dt is None else float(min_dt)}
 
 
 def _fmt(v: float) -> str:
@@ -259,9 +317,16 @@ def write(groups: list[dict], hours: int, path: Path, soc_lim: tuple[float, floa
             for m in g["modes"]:
                 w.writerow([g["name"]] + [m[k] if isinstance(m[k], (str, int)) else _fmt(m[k])
                                           for k in MODE_COLS[1:]])
+    with open(path.parent / REPS_FILE, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(REP_COLS)
+        for g in groups:
+            for m in g["reps"]:
+                w.writerow([g["name"]] + [m[k] if isinstance(m[k], (str, int)) else _fmt(m[k])
+                                          for k in REP_COLS[1:]])
     checks = run_checks(groups, hours, path, soc_lim)
     return {"file": path.name, "rows": hours, "columns": len(header), "max_abs_row_sum_mw": max_sum,
-            "modes_file": MODES_FILE, "checks": checks}
+            "modes_file": MODES_FILE, "reps_file": REPS_FILE, "checks": checks}
 
 
 TOL_P = 1e-6     # MW; also the rounding of a CSV cell
@@ -328,5 +393,32 @@ def run_checks(groups: list[dict], hours: int, path: Path, soc_lim: tuple[float,
     proj = buf.getvalue()
     item("P6", "the hour + 7 P columns, projected out of p_curves.csv, equal the v0.21 table byte for byte",
          [] if proj == ref else [{"why": "projection differs from the v0.21 writer"}])
+    with open(path.parent / REPS_FILE, newline="", encoding="utf-8") as f:
+        rrows = list(csv.DictReader(f))
+    mk = lambda r: (r["group"], r["state"], r["on_PV"], r["on_WT"], r["on_BESS"], r["on_DG"])   # noqa: E731
+    bad = []
+    in_modes, in_reps = {mk(r) for r in mrows}, {mk(r) for r in rrows}
+    bad += [{"mode": list(k), "why": "no representative"} for k in sorted(in_modes - in_reps)]
+    bad += [{"mode": list(k), "why": "not in p_curves_modes.csv"} for k in sorted(in_reps - in_modes)]
+    names = {n for n, _, _ in REP_KINDS} | {IDLE_KIND}
+    for r in rrows:
+        kinds = r["rep_kind"].split(";")
+        if not kinds or any(k not in names for k in kinds) or len(set(kinds)) != len(kinds) or \
+                r["below_min_dt"] not in ("0", "1"):
+            bad.append({"mode": list(mk(r)), "why": f"rep_kind {r['rep_kind']!r} / below_min_dt"})
+        for n, k, d in REP_KINDS:
+            if n in kinds and not d * float(r[ELEMENTS[k]]) > 0:
+                bad.append({"mode": list(mk(r)), "why": f"{n} with {ELEMENTS[k]} = {r[ELEMENTS[k]]}"})
+    seen: dict[tuple, set] = {}
+    for r in rrows:
+        for k in r["rep_kind"].split(";"):
+            if k in seen.setdefault(mk(r), set()):
+                bad.append({"mode": list(mk(r)), "why": f"{k} twice"})
+            seen[mk(r)].add(k)
+    item("P7", "p_curves_mode_reps.csv: every mode of p_curves_modes.csv has >= 1 row and no other mode; "
+               "kinds known, each at most once per mode, P in the kind's direction", bad)
+    bad = [{"group": g["name"], "state": m["state"], "rep_kind": m["rep_kind"], "sum": m["_sum"]}
+           for g in groups for m in g["reps"] if abs(m["_sum"]) > TOL_P]
+    item("P8", "p_curves_mode_reps.csv: |sum of the 7 P| <= 1e-6 MW on every row (before rounding)", bad)
     return {"passed": all(i["passed"] for i in items), "items": items,
             "p_columns_sha256": hashlib.sha256(proj.encode("utf-8")).hexdigest()}

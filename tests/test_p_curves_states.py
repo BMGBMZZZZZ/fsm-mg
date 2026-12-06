@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from fsm_mg import pcurves
-from fsm_mg.batch import enumerate_combinations, run_batch, write_batch
+from fsm_mg.batch import BatchError, enumerate_combinations, run_batch, write_batch
 from fsm_mg.config import load_case
 from fsm_mg.engine import run
 from fsm_mg.events import event_plan
@@ -110,7 +110,9 @@ def test_43a_columns_and_checks(batch):
     want = ["hour"] + [f"{g}__{c}" for g in GROUPS for c in ELEMENTS + STATE_COLS]
     assert list(rows[0]) == want and pc["columns"] == 1 + 6 * 14 and len(rows) == 8760
     assert pc["modes_file"] == "p_curves_modes.csv" and pc["state_columns"] == list(STATE_COLS)
-    assert pc["checks"]["passed"] and [i["id"] for i in pc["checks"]["items"]] == ["P1", "P2", "P3", "P4", "P5", "P6"]
+    assert pc["checks"]["passed"]
+    assert [i["id"] for i in pc["checks"]["items"]] == ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"]
+    assert pc["reps_file"] == "p_curves_mode_reps.csv" and pc["rep_min_dt_h"] is None
 
 
 def test_43b_p_columns_byte_identical_to_v021(batch, tmp_path):
@@ -130,6 +132,7 @@ def test_43b_p_columns_byte_identical_to_v021(batch, tmp_path):
 def test_43c_group_meta_and_registry(batch):
     _, _, _, summary = batch
     g = {x["name"]: x for x in summary["p_curves"]["groups"]}
+    assert all("reps" not in x and "modes" not in x for x in g.values())
     for n in ("TMY", "P90_re", "P10_re"):
         assert (g[n]["scenario_class"], g[n]["base_group"], g[n]["windows_h"]) == ("year", None, [])
     assert [g[n]["probability"] for n in ("TMY", "P90_re", "P10_re", "TMY+low_re3d")] == [1.0, 0.1, None, None]
@@ -141,7 +144,8 @@ def test_43c_group_meta_and_registry(batch):
     for n in ("WORST_EVENT", "MAX_IMPORT_EVENT"):
         assert g[n]["scenario_class"] == "window" and g[n]["base_group"] == g[n]["scenario"]
         assert g[n]["windows_h"] == [g[n]["window_h"]]
-        assert g[n]["probability"] == g[g[n]["scenario"]]["probability"]
+        assert g[n]["probability"] is None          # question 22a: events are never weighted
+    assert g["WORST_EVENT"]["scenario"] == "P90_re"   # whose own probability is 0.1, not passed on
     reg = summary["p_curves"]["registry"]
     assert reg["PV"]["rated_MW"] == 3.0 and reg["WT"]["rated_MW"] == 2.0
     assert reg["BESS"] == {"rated_MW": 2.0, "E_MWh": 8.0, "soc_min": 0.1, "soc_max": 0.95}
@@ -223,7 +227,8 @@ def _blackstart_group():
     hours = int(case.horizon.hours)
     soc0 = res.e_stored0_mwh / case.bess.e_mwh
     g = {"name": "M3", "scenario_class": "year", "windows_h": [], "cols": pcurves.hourly(res.rows, hours),
-         "states": pcurves.hour_states(segs, hours, soc0), "modes": pcurves.modes(segs, None)}
+         "states": pcurves.hour_states(segs, hours, soc0), "modes": pcurves.modes(segs, None),
+         "reps": pcurves.mode_reps(segs, None)}
     return case, res, segs, g, hours
 
 
@@ -271,9 +276,14 @@ def test_43h_a_broken_table_fails_the_checks(tmp_path):
     cells[head.index("M3__P_GRID")] = "0.5"           # P6 (a P cell differs from the writer's)
     txt[k] = ",".join(cells)
     path.write_text("\r\n".join(txt) + "\r\n", encoding="utf-8")
+    reps = tmp_path / "p_curves_mode_reps.csv"
+    rr = reps.read_text(encoding="utf-8").splitlines()
+    rr[1] = rr[1].replace("BESS_DIS_MAX", "BESS_DIS_MAX;BESS_DIS_MAX", 1) if "BESS_DIS_MAX" in rr[1] else \
+        rr[1].replace(rr[1].split(",")[6], "NOT_A_KIND", 1)
+    reps.write_text("\r\n".join(rr[:1] + rr[1:]) + "\r\n", encoding="utf-8")
     chk = pcurves.run_checks([g], hours, path, lim)
     failed = {i["id"] for i in chk["items"] if not i["passed"]}
-    assert not chk["passed"] and {"P1", "P2", "P6"} <= failed
+    assert not chk["passed"] and {"P1", "P2", "P6", "P7"} <= failed
 
 
 def test_43i_failed_checks_give_exit_code_1(d, batch, monkeypatch, tmp_path):
@@ -296,3 +306,144 @@ def test_43i_failed_checks_give_exit_code_1(d, batch, monkeypatch, tmp_path):
     assert cli.main(["batch", str(tmp_path / "b.json"), "--out", str(tmp_path / "o2")]) == 1
     monkeypatch.setattr(pcurves, "run_checks", real)
     assert cli.main(["batch", str(tmp_path / "b.json"), "--out", str(tmp_path / "o3")]) == 0
+
+
+# ---------------------------------------------------------------- question 21: p_curves_mode_reps.csv
+KINDS = (("BESS_DIS_MAX", "P_BESS", 1), ("BESS_CH_MAX", "P_BESS", -1), ("IMPORT_MAX", "P_GRID", 1),
+         ("EXPORT_MAX", "P_GRID", -1))
+
+
+def _brute_reps(segs, windows, min_dt=None):
+    """{(state, flags): {kind: (t_start, dt, below)}} straight from the rule (no shared code with mode_reps)."""
+    spans = windows or [[-1e18, 1e18]]
+    pcs = {}
+    for s in segs:
+        for a, b in spans:
+            lo, hi = max(s["t0"], a), min(s["t0"] + s["dt"], b)
+            if hi - lo > 1e-12:
+                pcs.setdefault((s["state"], s["on"]), []).append((lo, hi - lo, dict(zip(ELEMENTS, s["p"]))))
+    out = {}
+    for key, lst in pcs.items():
+        res = {}
+        for name, el, d in KINDS:
+            act = [x for x in lst if d * x[2][el] > 1e-9]
+            if not act:
+                continue
+            ok = [x for x in act if min_dt is None or x[1] >= min_dt - 1e-9]
+            pool = ok or act
+            top = max(round(d * x[2][el], 9) for x in pool)
+            pool = [x for x in pool if round(d * x[2][el], 9) == top]
+            dtm = max(round(x[1], 9) for x in pool)
+            x = min((x for x in pool if round(x[1], 9) == dtm), key=lambda x: x[0])
+            res[name] = (round(x[0], 6), round(x[1], 6), int(not ok))
+        if not res:
+            x = min(lst, key=lambda x: (-round(x[1], 9), x[0]))
+            res["IDLE"] = (round(x[0], 6), round(x[1], 6), 0)
+        out[key] = res
+    return out
+
+
+def _reps_from_csv(rows, group):
+    out = {}
+    for r in rows:
+        if r["group"] != group:
+            continue
+        key = (r["state"], tuple(int(r[f"on_{x}"]) for x in ("PV", "WT", "BESS", "DG")))
+        for k in r["rep_kind"].split(";"):
+            assert k not in out.get(key, {})
+            out.setdefault(key, {})[k] = (round(float(r["t_start_h"]), 6), round(float(r["dt_h"]), 6),
+                                          int(r["below_min_dt"]))
+    return out
+
+
+@pytest.fixture(scope="module")
+def reps(d, batch):
+    with open(d / "out" / "p_curves_mode_reps.csv", newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def test_43j_mode_reps_equal_a_brute_force_and_leave_the_modes_file_alone(d, batch, reps):
+    res, _, modes, summary = batch
+    e = enumerate_combinations(SPEC, d)
+    # event group: full rerun, brute force inside the window
+    g = next(x for x in summary["p_curves"]["groups"] if x["name"] == "MAX_IMPORT_EVENT")
+    t = float(g["plan"].split("@")[1].split("h")[0])
+    ev = event_plan(t, EV["islanding"], EV["device"])
+    case = replace(e["case"], events=ev)
+    full = run(case, e["scenarios"][g["scenario"]]["profile"], resolve_template(TPL))
+    assert _reps_from_csv(reps, "MAX_IMPORT_EVENT") == _brute_reps(_seg_rows(full.rows, case, ev), g["windows_h"])
+    # year group
+    case0 = replace(e["case"], events=[])
+    base = run(case0, e["scenarios"]["P10_re"]["profile"], resolve_template(TPL))
+    assert _reps_from_csv(reps, "P10_re") == _brute_reps(_seg_rows(base.rows, case0, []), None)
+    # every mode has >= 1 representative row, every row a mode; the 7 P of a row sum to ~0; kinds in direction
+    mk = lambda r: (r["group"], r["state"], r["on_PV"], r["on_WT"], r["on_BESS"], r["on_DG"])   # noqa: E731
+    assert {mk(r) for r in reps} == {mk(m) for m in modes}
+    for r in reps:
+        assert abs(sum(float(r[x]) for x in ELEMENTS)) < 4e-6
+        assert r["below_min_dt"] == "0"
+    # the modes file keeps its own rule (rep_* = max P_BESS, then max |P_GRID|, then earliest; no duration)
+    segs = _seg_rows(base.rows, case0, [])
+    for m in (m for m in modes if m["group"] == "P10_re"):
+        key = (m["state"], tuple(int(m[f"on_{x}"]) for x in ("PV", "WT", "BESS", "DG")))
+        pc = [x for x in segs if (x["state"], x["on"]) == key]
+        x = min(pc, key=lambda x: (-round(x["p"][2], 9), -round(abs(x["p"][4]), 9), x["t0"]))
+        assert (float(m["rep_t_start_h"]), float(m["rep_dt_h"])) == (round(x["t0"], 6), round(x["dt"], 6))
+
+
+def test_43k_min_duration_gate(d, batch, tmp_path):
+    """rep_min_dt_h = 0.25: p_curves.csv and p_curves_modes.csv byte-identical to the run without the gate;
+    representatives at least 0.25 h unless flagged below_min_dt = 1."""
+    spec = {**SPEC, "p_curves": {"rep_min_dt_h": 0.25}}
+    res = run_batch(spec, d, 2)
+    write_batch(res, tmp_path)
+    for f in ("p_curves.csv", "p_curves_modes.csv"):
+        assert (tmp_path / f).read_bytes() == (d / "out" / f).read_bytes(), f
+    sm = json.loads((tmp_path / "batch_summary.json").read_text(encoding="utf-8"))["p_curves"]
+    assert sm["checks"]["passed"] and sm["rep_min_dt_h"] == 0.25
+    with open(tmp_path / "p_curves_mode_reps.csv", newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        assert float(r["dt_h"]) >= 0.25 - 1e-9 or r["below_min_dt"] == "1"
+    e = enumerate_combinations(SPEC, d)
+    case0 = replace(e["case"], events=[])
+    base = run(case0, e["scenarios"]["P90_re"]["profile"], resolve_template(TPL))
+    assert _reps_from_csv(rows, "P90_re") == _brute_reps(_seg_rows(base.rows, case0, []), None, 0.25)
+    for bad in (0, -1, True, "1h"):
+        with pytest.raises(BatchError, match="rep_min_dt_h"):
+            pcurves.config({"p_curves": {"rep_min_dt_h": bad}}, [TPL])
+
+
+def test_43l_mode_reps_fallback_merge_and_idle():
+    """Hand-made segments: one mode discharging only in short pieces (fallback, flagged), one piece that is both
+    the charge and the import maximum (one row, two kinds), one mode with all-zero exchange (IDLE)."""
+    on = (1, 1, 1, 0)
+    z = (0.0,) * 7
+    p = lambda b, g: (0.0, 0.0, b, 0.0, g, -(b + g), 0.0)   # noqa: E731  sums to 0
+    segs = [{"t0": 0.0, "dt": 0.1, "state": "G", "on": on, "p": p(1.0, 0.5), "soc": 0.5},
+            {"t0": 0.1, "dt": 0.9, "state": "G", "on": on, "p": p(-2.0, 3.0), "soc": 0.6},
+            {"t0": 1.0, "dt": 1.0, "state": "G", "on": on, "p": p(-1.0, 2.0), "soc": 0.7},
+            {"t0": 2.0, "dt": 0.5, "state": "D", "on": (0, 0, 0, 0), "p": z, "soc": 0.1},
+            {"t0": 2.5, "dt": 1.5, "state": "D", "on": (0, 0, 0, 0), "p": z, "soc": 0.1}]
+    rows = pcurves.mode_reps(segs, None, 0.5)
+    got = [(r["state"], r["rep_kind"], r["t_start_h"], r["dt_h"], r["below_min_dt"]) for r in rows]
+    assert got == [("G", "BESS_DIS_MAX", 0.0, 0.1, 1),            # only discharge piece is 0.1 h: fallback
+                   ("G", "BESS_CH_MAX;IMPORT_MAX", 0.1, 0.9, 0),  # same piece, two kinds, one row
+                   ("D", "IDLE", 2.5, 1.5, 0)]                    # nothing exchanged: longest piece
+    # without a gate, a window clips the pieces: [0.5, 1.5) -> charge / import max now the clipped 0.5 h piece
+    rows = pcurves.mode_reps(segs, [[0.5, 1.5]])
+    assert [(r["rep_kind"], r["t_start_h"], r["dt_h"]) for r in rows] == [("BESS_CH_MAX;IMPORT_MAX", 0.5, 0.5)]
+
+
+def test_43m_tie_break_longer_then_earliest():
+    """E (question 21): equal extremes -> the longer piece, then the earliest; |P_GRID| plays no part."""
+    on = (1, 1, 1, 0)
+    p = lambda b, g: (0.0, 0.0, b, 0.0, g, -(b + g), 0.0)   # noqa: E731
+    segs = [{"t0": 0.0, "dt": 0.01, "state": "G", "on": on, "p": p(2.0, 3.0), "soc": 0.5},   # short, |P_GRID| big
+            {"t0": 1.0, "dt": 0.8, "state": "G", "on": on, "p": p(2.0, 0.1), "soc": 0.5},
+            {"t0": 2.0, "dt": 0.8, "state": "G", "on": on, "p": p(2.0, 0.2), "soc": 0.5}]
+    rows = pcurves.mode_reps(segs, None)
+    dis = next(r for r in rows if "BESS_DIS_MAX" in r["rep_kind"])
+    assert (dis["t_start_h"], dis["dt_h"]) == (1.0, 0.8)
+    imp = next(r for r in rows if "IMPORT_MAX" in r["rep_kind"])
+    assert imp["t_start_h"] == 0.0          # the import maximum is the short piece itself: not filtered without D

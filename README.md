@@ -80,7 +80,8 @@ v0.22：p_curves 产物是**第 2 步（典型运行断面提取）的唯一输�
 
 - `p_curves.csv` 每组 7 个 P 列之后加 7 列：`STATE`（小时内占时最长的第 1 层状态 G / I / D / B）、`MIXED`（小时内状态或投运标志有变化为 1）、`ON_PV`、`ON_WT`、`ON_BESS`、`ON_DG`（与交付包 `on__X` 同口径）、`SOC`（小时末全站 SOC）。
 - 新文件 `p_curves_modes.csv`：按引擎原始分段，每组每种（第 1 层状态, 4 个投运标志）组合一行——累计时长 `duration_h`、段数、代表时段（P_BESS 最大）的 7 个 P 与 SOC；window 组只计窗口内。
-- `batch_summary.json` 的 `p_curves`：各组加 `scenario_class`、`base_group`、`windows_h`、`probability`；另加元件额定值表 `registry`、`modes_file`、自检 `checks`（P1–P6）。任一自检不通过，`batch` 退出码为 1。
+- 新文件 `p_curves_mode_reps.csv`：每种方式的代表时段，按放电最大、充电最大、下网最大、上网最大各取一段（长表，同一段代表多项时合并为一行），并列先比时长；可选 `"p_curves": {"rep_min_dt_h": 0.25}` 排除短于门槛的段（无合格段时退回并标 `below_min_dt = 1`）。
+- `batch_summary.json` 的 `p_curves`：各组加 `scenario_class`、`base_group`、`windows_h`、`probability`（事件组固定为 null）；另加元件额定值表 `registry`、`modes_file`、`reps_file`、自检 `checks`（P1–P8）。任一自检不通过，`batch` 退出码为 1。
 
 从 v0.19 升级或新建项目，先读 [docs/upgrade-v0.20.md](docs/upgrade-v0.20.md)（输入要求与处理清单）。case.json 须填铭牌额定值 `rated`（v0.20，必填；`pv_mw` 为交流侧额定，负荷为设计最大负荷，0 = 未安装）：交付包 elements.json 的额定功率取自这里；曲线最大值超过额定值即警告（`rated_check`，容差与交付包自检 C04 相同，10⁻⁶ MW；这时交付包 C04 不通过）。
 

@@ -217,6 +217,8 @@ def _run_pair(args) -> dict:
             if pc_info["class"] == "window" else []
         pc_base_st = {"states": pcurves.hour_states(pc_segs, pc_hours, pc_soc0),
                       "modes": pcurves.modes(pc_segs, pc_win if pc_info["class"] == "window" else None),
+                      "reps": pcurves.mode_reps(pc_segs, pc_win if pc_info["class"] == "window" else None,
+                                                pc["rep_min_dt_h"]),
                       "windows_h": pc_win}
     if exp:
         combos[0]["package_id"] = exp.base_id
@@ -298,7 +300,9 @@ def _run_pair(args) -> dict:
             p_curves["events"][grp] = {"key": key, "plan": label, "window_h": [w.t0, w.t_conv], **extra,
                                        "cols": pcurves.hourly(rows, pc_hours, pc["curtail_split"]),
                                        "_st": {"states": pcurves.hour_states(segs, pc_hours, pc_soc0),
-                                               "modes": pcurves.modes(segs, win), "windows_h": win}}
+                                               "modes": pcurves.modes(segs, win),
+                                               "reps": pcurves.mode_reps(segs, win, pc["rep_min_dt_h"]),
+                                               "windows_h": win}}
     return {"combos": combos, "env": env, "sections": secs, "p_curves": p_curves,
             "timing": {"base_s": t_base, "window_s": win_time, "window_runs": win_runs,
                        "package_s": exp.seconds if exp else 0.0, "packages": exp.written if exp else []}}
@@ -484,11 +488,12 @@ def _collect_p_curves(parts: list[dict], pc: dict, scen_order: list[str]) -> dic
             groups.append({"name": grp, "scenario": s, "template": pc["template"], "plan": w["plan"],
                            "window_h": w["window_h"], "rule": rules[grp],
                            **{k: v for k, v in w.items() if k not in ("key", "plan", "window_h", "cols", "_st")},
-                           "scenario_class": "window", "base_group": s, "probability": info[s]["probability"],
+                           # question 22a (v0.22): an event plan is checked one by one, never weighted -> null
+                           "scenario_class": "window", "base_group": s, "probability": None,
                            "cols": w["cols"], **w["_st"]})
     hours = len(groups[0]["cols"])
     return {"groups": groups, "hours": hours, "template": pc["template"], "curtail_split": pc["curtail_split"],
-            "registry": pc["registry"]}
+            "registry": pc["registry"], "rep_min_dt_h": pc["rep_min_dt_h"]}
 
 
 # ------------------------------------------------------------------ enumeration
@@ -690,7 +695,9 @@ def write_batch(res: BatchResult, out_dir: str | Path) -> Path:
             "sign": "+ delivers into the system, - absorbs; P_BESS discharge +, P_GRID import +, loads -",
             "elements": list(pcurves.ELEMENTS), "state_columns": list(pcurves.STATE_COLS),
             "registry": pcv["registry"],
-            "groups": [{k: v for k, v in g.items() if k not in ("cols", "states", "modes")} for g in pcv["groups"]],
+            "rep_min_dt_h": pcv["rep_min_dt_h"],
+            "groups": [{k: v for k, v in g.items() if k not in ("cols", "states", "modes", "reps")}
+                       for g in pcv["groups"]],
             "checks": checks}
     (out / "batch_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return out
