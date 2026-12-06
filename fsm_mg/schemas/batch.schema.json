@@ -341,6 +341,54 @@
    },
    "additionalProperties": false,
    "description": "存在即导出到 <out>/package/<scenario_id>；不写则不导出"
+  },
+  "p_curves": {
+   "type": "object",
+   "title": "8760 h 有功功率表（§9.5，v0.20）",
+   "properties": {
+    "template": {
+     "type": "string",
+     "default": "reserve_first__load_following",
+     "title": "采用的运行策略（分配模板 id）",
+     "description": "必须在 templates 之中；表里各场景都用这一个模板"
+    },
+    "worst_event": {
+     "type": "boolean",
+     "default": true,
+     "title": "加一组最恶劣事件列 WORST_EVENT",
+     "description": "该模板下全部事件组合中按 EENS、切负荷、最低 SOC 取最恶劣的一个"
+    },
+    "curtail_split": {
+     "default": "pro_rata",
+     "title": "弃电分摊到 PV / WT",
+     "oneOf": [
+      {
+       "const": "pro_rata",
+       "title": "按可用出力比例"
+      },
+      {
+       "type": "array",
+       "items": {
+        "enum": [
+         "PV",
+         "WIND"
+        ]
+       },
+       "minItems": 2,
+       "maxItems": 2,
+       "uniqueItems": true,
+       "title": "固定次序（先弃第一个）"
+      }
+     ]
+    }
+   },
+   "patternProperties": {
+    "^_": {
+     "description": "注释键（comment），以 _ 开头，程序忽略"
+    }
+   },
+   "additionalProperties": false,
+   "description": "存在即输出 <out>/p_curves.csv：每小时一行，每个场景一组 7 列有功功率，发出为正、吸收为负；不写则输出与 v0.19 相同"
   }
  },
  "patternProperties": {

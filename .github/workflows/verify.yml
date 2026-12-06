@@ -28,6 +28,7 @@ jobs:
       - run: python -m fsm_mg run examples/m6_contract/case.json --out out/m6_contract
       - run: python examples/m5_batch/make_weather.py --years 4
       - run: python -m fsm_mg batch examples/m5_batch/batch_ci.json --out out/m5_ci
+      - run: python -m fsm_mg batch examples/m5_batch/batch_p_curves.json --out out/p_curves --workers 2
       - run: python -m fsm_mg package examples/m7_package/package.json --out out/m7_package
       - run: python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_package --workers 2
       - run: python -m fsm_mg check examples/m7_package/out/WEEK__reserve_first__load_following__isl114

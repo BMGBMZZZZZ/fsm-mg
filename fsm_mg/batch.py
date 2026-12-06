@@ -182,7 +182,7 @@ def _plan_label(events: list[dict]) -> str:
 
 
 def _run_pair(args) -> dict:
-    case, scen_name, profile, tpl, ev_spec, min_window_h, pk = (*args, None)[:7]
+    case, scen_name, profile, tpl, ev_spec, min_window_h, pk, pc = (*args, None, None)[:8]
     dt = case.horizon.step_h
     n_steps = int(round(case.horizon.hours / dt))
     if len(profile) < n_steps:
@@ -202,6 +202,8 @@ def _run_pair(args) -> dict:
     combos = [{"scenario": scen_name, "template": tpl.id, "plan": "base", **base_m, "min_soc": base_min_soc,
                **EVENT_SOC_NONE}]
     exp = _PairExport(pk, cb, scen_name, tpl, profile, base) if pk else None
+    pc = pc if pc and pc["template"] == tpl.id else None     # v0.20 p_curves: only the chosen template
+    pc_worst: list = []                                      # [key, label, events, window]
     if exp:
         combos[0]["package_id"] = exp.base_id
     mode = ev_spec.get("mode", "none")
@@ -229,6 +231,10 @@ def _run_pair(args) -> dict:
             c["package_id"] = exp.combo(events, w, export, label)
         elif exp and label.startswith("sweep:"):
             exp.offer(c, events, w, label)
+        if pc and pc["worst_event"]:
+            key = SWEEP_KEY(c, events[0]["t_h"])
+            if not pc_worst or key < pc_worst[0]:
+                pc_worst[:] = [key, label, events, w]
         return c
 
     isl, dev = ev_spec.get("islanding"), ev_spec.get("device")
@@ -260,7 +266,17 @@ def _run_pair(args) -> dict:
         raise BatchError(f"unknown events.mode {mode!r}")
     if exp:
         exp.flush_sweep()
-    return {"combos": combos, "env": env, "sections": secs,
+    p_curves = None
+    if pc:
+        from . import pcurves
+        hours = int(round(n_steps * dt))
+        p_curves = {"scenario": scen_name, "template": tpl.id,
+                    "base": pcurves.hourly(base_rows, hours, pc["curtail_split"]), "worst": None}
+        if pc_worst:
+            key, label, events, w = pc_worst
+            p_curves["worst"] = {"key": key, "plan": label, "window_h": [w.t0, w.t_conv],
+                                 "cols": pcurves.hourly(splice(base_rows, w), hours, pc["curtail_split"])}
+    return {"combos": combos, "env": env, "sections": secs, "p_curves": p_curves,
             "timing": {"base_s": t_base, "window_s": win_time, "window_runs": win_runs,
                        "package_s": exp.seconds if exp else 0.0, "packages": exp.written if exp else []}}
 
@@ -393,6 +409,23 @@ def _check_one(d: str) -> dict:
     return {"dir": d, "passed": chk["passed"], "failed": [i["id"] for i in chk["items"] if not i["passed"]]}
 
 
+def _collect_p_curves(parts: list[dict], pc: dict, scen_order: list[str]) -> dict:
+    """One base group per scenario (batch order) + the worst event plan over all scenarios (§9.5)."""
+    from .pcurves import WORST_GROUP
+    got = {p["p_curves"]["scenario"]: p["p_curves"] for p in parts if p.get("p_curves")}
+    groups = [{"name": s, "scenario": s, "template": pc["template"], "plan": "base", "cols": got[s]["base"]}
+              for s in scen_order]
+    cand = [(got[s]["worst"]["key"], i, s) for i, s in enumerate(scen_order) if got[s]["worst"]]
+    if cand:
+        _, _, s = min(cand)
+        w = got[s]["worst"]
+        groups.append({"name": WORST_GROUP, "scenario": s, "template": pc["template"], "plan": w["plan"],
+                       "window_h": w["window_h"], "rule": "max EENS, then max shed_non, then min SOC, then earliest",
+                       "cols": w["cols"]})
+    hours = len(groups[0]["cols"])
+    return {"groups": groups, "hours": hours, "template": pc["template"], "curtail_split": pc["curtail_split"]}
+
+
 # ------------------------------------------------------------------ enumeration
 def count_combinations(n_scen: int, n_tpl: int, ev_spec: dict, horizon_h: float, step_h: float = 1.0) -> int:
     """Upper bound of runs. step_h: the case step, the default fine_step_h of the sweep (as in _run_pair)."""
@@ -455,6 +488,7 @@ class BatchResult:
     sections: dict = field(default_factory=dict)
     scenarios_meta: dict = field(default_factory=dict)
     timing: dict = field(default_factory=dict)
+    p_curves: dict | None = None      # v0.20: {"groups": [...], "hours": n, "template", "curtail_split"}
 
     def distributions(self) -> dict:
         out = {}
@@ -484,7 +518,11 @@ def run_batch(spec: dict, base_dir: Path | str = ".", workers: int = 1,
     if package_dir is not None:
         Path(package_dir).mkdir(parents=True, exist_ok=True)
         pk = package_plan(spec, Path(base_dir), e, Path(package_dir))
-    jobs = [(case, s, sc["profile"], t, e["events"], min_w, pk)
+    from . import pcurves
+    pc = pcurves.config(spec, [t.id for t in e["templates"]])
+    if pc and abs(case.horizon.hours - round(case.horizon.hours)) > 1e-9:
+        raise BatchError(f"p_curves needs a whole number of hours, horizon is {case.horizon.hours:g} h")
+    jobs = [(case, s, sc["profile"], t, e["events"], min_w, pk, pc)
             for s, sc in e["scenarios"].items() for t in e["templates"]]
     if workers > 1:
         with ProcessPoolExecutor(max_workers=workers) as ex:
@@ -502,6 +540,8 @@ def run_batch(spec: dict, base_dir: Path | str = ".", workers: int = 1,
             cur = res.sections.get(tag)
             if cur is None or sec["score"] > cur["score"] + 1e-9:
                 res.sections[tag] = sec
+    if pc:
+        res.p_curves = _collect_p_curves(parts, pc, list(e["scenarios"]))
     res.timing = {"total_s": time.perf_counter() - t_all, "pairs": len(jobs), "combinations": len(res.combos),
                   "upper_bound": e["n_upper"], "workers": workers,
                   "base_runs_s": sum(p["timing"]["base_s"] for p in parts),
@@ -542,9 +582,17 @@ def write_batch(res: BatchResult, out_dir: str | Path) -> Path:
         w.writerows(env)
     (out / "sections.json").write_text(json.dumps(section_list(res.sections), ensure_ascii=False, indent=2),
                                        encoding="utf-8")
-    (out / "batch_summary.json").write_text(json.dumps(
-        {"timing": res.timing, "distributions": res.distributions(), "scenarios": res.scenarios_meta},
-        ensure_ascii=False, indent=2), encoding="utf-8")
+    summary = {"timing": res.timing, "distributions": res.distributions(), "scenarios": res.scenarios_meta}
+    if res.p_curves is not None:     # v0.20, §9.5: only when the batch spec has a p_curves block
+        from . import pcurves
+        pcv = res.p_curves
+        chk = pcurves.write(pcv["groups"], pcv["hours"], out / "p_curves.csv")
+        summary["p_curves"] = {
+            **chk, "template": pcv["template"], "curtail_split": pcv["curtail_split"],
+            "sign": "+ delivers into the system, - absorbs; P_BESS discharge +, P_GRID import +, loads -",
+            "elements": list(pcurves.ELEMENTS),
+            "groups": [{k: v for k, v in g.items() if k != "cols"} for g in pcv["groups"]]}
+    (out / "batch_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return out
 
 
