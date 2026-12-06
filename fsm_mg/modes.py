@@ -31,6 +31,28 @@ TRANSITIONS: dict[str, tuple[Mode, Mode, str]] = {
     "M11": (Mode.I, Mode.D, "SOC crosses SOC_bs with no unit able to take over (optional)"),
 }
 
+# Labels for the read-only state-machine view (v0.21, M8; fsmexport.py). Text only, no logic: the short
+# Chinese summaries follow the table in docs/step1-design.md §4.
+STATE_LABELS: dict[Mode, tuple[str, str]] = {
+    Mode.G: ("并网", "grid-connected"),
+    Mode.I: ("孤网", "islanded"),
+    Mode.D: ("失电", "dead"),
+    Mode.B: ("黑启动", "black start"),
+}
+TRANSITION_LABELS_ZH: dict[str, str] = {
+    "M01": "非计划离网，储能或在线柴发可接管",
+    "M02": "计划离网，SOC ≥ SOC_isl",
+    "M03": "非计划离网，无可接管电源",
+    "M04": "电网恢复并满足 T_enter（计划离网到时直接合环）",
+    "M05": "切除非重要负荷后重要负荷仍缺供",
+    "M06": "电网恢复并满足 T_enter",
+    "M07": "黑启动启用、SOC > blackstart.soc_min、电网未恢复",
+    "M08": "黑启动固定时长 T_bs 结束",
+    "M09": "黑启动中功率或电量不足",
+    "M10": "黑启动期间电网恢复（可关闭）",
+    "M11": "SOC 降到预留门槛且无柴发可立即运行（可关闭）",
+}
+
 
 class TransitionError(RuntimeError):
     pass

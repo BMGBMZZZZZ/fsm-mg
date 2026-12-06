@@ -6,7 +6,7 @@ Generators: deterministic worst case and sweep starts (M5, §8); Monte Carlo not
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 MODE_EVENTS = {"unplanned_islanding", "planned_islanding"}
 # Time tolerance (h) shared by the engine and the package mapping: instants closer than this are the same
@@ -16,7 +16,16 @@ DEVICE_EVENTS = {"gen_unit_failure", "bess_derate", "re_drop", "grid_derate"}
 
 
 class EventError(ValueError):
-    pass
+    """`details` (v0.21, M8): [{message, pointers}] with /events/<i> of the events involved (index in the
+    case's events list); str(exc) is unchanged."""
+
+    def __init__(self, message: str = "", details: list[dict] | None = None):
+        super().__init__(message)
+        self.details = details if details is not None else [{"message": message, "pointers": []}]
+
+
+def _err(msg: str, *idx) -> EventError:
+    return EventError(msg, [{"message": msg, "pointers": [f"/events/{i}" for i in idx if i is not None]}])
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,8 @@ class Event:
     grid_available_during: bool = True   # planned_islanding: grid healthy during the window
                                          # (True: deferral possible, return at t_end without T_enter;
                                          #  False: planned upstream outage, forced at t_h, return t_end + T_enter)
+    _src: int | None = field(default=None, compare=False, repr=False)   # index in the raw events list (M8 error
+                                                                         # pointers); not part of the event
 
     @property
     def t_end(self) -> float:
@@ -51,21 +62,21 @@ def parse_events(raw: list[dict]) -> list[Event]:
     for i, r in enumerate(raw):
         kind = r.get("kind")
         if kind not in MODE_EVENTS | DEVICE_EVENTS:
-            raise EventError(f"event[{i}]: unknown kind {kind!r}")
+            raise _err(f"event[{i}]: unknown kind {kind!r}", i)
         if r.get("dur_h", 0) <= 0:
-            raise EventError(f"event[{i}]: dur_h must be > 0")
+            raise _err(f"event[{i}]: dur_h must be > 0", i)
         try:
-            ev = Event(**{k: v for k, v in r.items() if not k.startswith("_")})
+            ev = Event(**{k: v for k, v in r.items() if not k.startswith("_")}, _src=i)
         except TypeError as exc:
-            raise EventError(f"event[{i}]: {exc}") from None
+            raise _err(f"event[{i}]: {exc}", i) from None
         if kind == "bess_derate" and not (0 < ev.fraction < 1):
-            raise EventError(f"event[{i}]: bess_derate.fraction must be in (0, 1)")
+            raise _err(f"event[{i}]: bess_derate.fraction must be in (0, 1)", i)
         if kind == "planned_islanding" and "grid_available_during" not in r:
-            raise EventError(f"event[{i}]: planned_islanding requires 'grid_available_during' "
-                             "(true: grid healthy, deferrable, return at t_end; "
-                             "false: planned upstream outage, forced at t_h, return at t_end + T_enter)")
+            raise _err(f"event[{i}]: planned_islanding requires 'grid_available_during' "
+                       "(true: grid healthy, deferrable, return at t_end; "
+                       "false: planned upstream outage, forced at t_h, return at t_end + T_enter)", i)
         if kind == "planned_islanding" and ev.prep_h < 0:
-            raise EventError(f"event[{i}]: prep_h must be >= 0")
+            raise _err(f"event[{i}]: prep_h must be >= 0", i)
         out.append(ev)
     return sorted(out, key=lambda e: e.t_h)
 
@@ -74,22 +85,25 @@ def check_stacking(events: list[Event], max_device_events: int = 1) -> None:
     modes = [e for e in events if e.kind in MODE_EVENTS]
     for a, b in zip(modes, modes[1:]):
         if b.t_h < a.t_end:
-            raise EventError("mode events (islanding) may not overlap")
+            raise _err("mode events (islanding) may not overlap", a._src, b._src)
     for a in modes:
         if a.kind == "planned_islanding":
             for b in modes:
                 if b is not a and b.t_end > a.t_h - a.prep_h and b.t_h < a.t_h:
-                    raise EventError("a mode event may not fall inside a planned-islanding prep window")
+                    raise _err("a mode event may not fall inside a planned-islanding prep window", a._src, b._src)
     devs = [e for e in events if e.kind in DEVICE_EVENTS]
     points = sorted({e.t_h for e in devs})
     for t in points:
-        n = sum(1 for e in devs if e.active(t))
+        act = [e for e in devs if e.active(t)]
+        n = len(act)
         if n > max_device_events:
-            raise EventError(f"{n} device events active at t={t} h > max_device_events={max_device_events}")
+            raise _err(f"{n} device events active at t={t} h > max_device_events={max_device_events}",
+                       *(e._src for e in act))
     derates = [e for e in devs if e.kind == "bess_derate"]
     for t in sorted({e.t_h for e in derates}):
-        if sum(e.fraction for e in derates if e.active(t)) >= 1:
-            raise EventError(f"concurrent bess_derate fractions sum to >= 1 at t={t} h")
+        act = [e for e in derates if e.active(t)]
+        if sum(e.fraction for e in act) >= 1:
+            raise _err(f"concurrent bess_derate fractions sum to >= 1 at t={t} h", *(e._src for e in act))
 
 
 def event_plan(t_h: float, islanding: dict, device: dict | None = None) -> list[dict]:

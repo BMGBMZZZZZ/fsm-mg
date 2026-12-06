@@ -286,6 +286,13 @@ def validate(instance, name_or_schema) -> None:
         raise SchemaError(errs)
 
 
+def guess_kind(raw) -> str:
+    """case / template / batch from the content (the rule of `schema validate` without --kind)."""
+    if not isinstance(raw, dict):
+        return "case"
+    return "batch" if "case" in raw and "bess" not in raw else "template" if "chain" in raw else "case"
+
+
 def migrate(instance: dict, name: str = "case") -> tuple[dict, list[str]]:
     """Rewrite retired keys to their replacements. Returns (new instance, notes). An explicit
     new key already present wins over the migrated value."""

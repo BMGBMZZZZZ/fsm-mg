@@ -504,6 +504,13 @@ def enumerate_combinations(spec: dict, base_dir: Path | str = ".") -> dict:
     if dup:
         raise BatchError(f"template ids must be unique (labels and package directories use them): {dup}; "
                          "give every inline template its own 'id'")
+    from .config import ConfigError
+    from .validation import cycle_charging_check
+    for t in tpls:                  # the check engine.run makes per run, before any run (v0.21 question 20)
+        try:
+            cycle_charging_check(case, t)
+        except ConfigError as exc:
+            raise ConfigError(str(exc), [{"message": str(exc), "pointers": ["/templates", "/case"]}]) from None
     n = count_combinations(len(scen), len(tpls), ev_spec, case.horizon.hours, case.horizon.step_h)
     cap = spec.get("max_combinations", 2000)
     if n > cap:

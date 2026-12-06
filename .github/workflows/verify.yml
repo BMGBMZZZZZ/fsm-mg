@@ -43,3 +43,5 @@ jobs:
           node-version: '22'
       - run: npm install --prefix tools/contract
       - run: node tools/contract/ajv_check.mjs
+      # M8 panel script: syntax only (pytest checks the backend; the page is not run in CI)
+      - run: node --check fsm_mg/ui/static/app.js

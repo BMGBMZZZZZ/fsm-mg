@@ -31,6 +31,7 @@ from .config import Case, ConfigError
 from .events import T_TOL, Event, check_stacking, parse_events
 from .modes import Mode, ModeMachine
 from .templates import Template, resolve_template, with_reserve
+from .validation import cycle_charging_check, horizon_steps, profiles_short_message
 
 EPS = 1e-9
 T_MIN = T_TOL         # h; shorter cuts are ignored (0.36 ms); also the tolerance of every time comparison
@@ -105,15 +106,12 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
     events = parse_events(case.events)
     check_stacking(events, case.max_device_events)
     dt = case.horizon.step_h
-    n_steps = int(round(case.horizon.hours / dt))
-    if len(profiles) < n_steps:
-        raise ConfigError(f"profiles have {len(profiles)} rows, horizon needs {n_steps} "
-                          f"({case.horizon.hours:g} h at step {dt:g} h)")
+    n_steps = horizon_steps(case)
+    if len(profiles) < n_steps:     # a warning in validation (profiles_check), an error here
+        raise ConfigError(profiles_short_message(len(profiles), case), [{
+            "message": profiles_short_message(len(profiles), case), "pointers": ["/profiles", "/horizon/hours"]}])
+    cycle_charging_check(case, tpl)  # also layer 2 of schema validate / the panel (validation.py)
     tpl_policy = _policy(case, tpl)
-    if tpl_policy == "cycle_charging" and case.gen.n_duty + case.gen.n_standby > 0 \
-            and "bess.charge" not in tpl.actions("I", "surplus"):
-        raise ConfigError(f"template {tpl.id!r}: cycle_charging needs bess.charge in I.surplus "
-                          "(otherwise the committed gen output is curtailed against RE)")
     horizon = n_steps * dt
     bc, gc = case.bess, case.gen
 

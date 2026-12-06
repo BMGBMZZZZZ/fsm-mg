@@ -11,7 +11,12 @@ from typing import Any
 
 
 class ConfigError(ValueError):
-    """Raised when a case file is invalid."""
+    """Raised when a case file is invalid. `details` (v0.21, M8): [{message, pointers}] with the JSON pointers of
+    the fields each violation involves, for the panel; str(exc) is unchanged ("; "-joined messages)."""
+
+    def __init__(self, message: str = "", details: list[dict] | None = None):
+        super().__init__(message)
+        self.details = details if details is not None else [{"message": message, "pointers": []}]
 
 
 @dataclass
@@ -162,7 +167,7 @@ def _build(cls, data: dict | None, section: str):
     try:
         return cls(**data)
     except TypeError as exc:
-        raise ConfigError(f"[{section}] {exc}") from None
+        raise ConfigError(f"[{section}] {exc}", [{"message": f"[{section}] {exc}", "pointers": [f"/{section}"]}]) from None
 
 
 def load_case(path: str | Path) -> Case:
@@ -175,10 +180,12 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".", check_schema: bool = T
     """Build and validate a case. Layer 1: JSON Schema (fsm_mg/schemas/case.schema.json, the
     front-end contract, per-field); layer 2: validate_case (cross-field). docs §10.3."""
     if check_schema:
-        from .schema import errors
-        errs = errors(raw, "case")
-        if errs:
-            raise ConfigError("schema: " + "; ".join(errs))
+        from .schema import error_details
+        det = error_details(raw, "case")
+        if det:
+            errs = [f"{e['pointer']}: {e['message']}" for e in det]
+            raise ConfigError("schema: " + "; ".join(errs),
+                              [{"message": m, "pointers": [e["pointer"]]} for m, e in zip(errs, det)])
     if "bess" not in raw or "grid" not in raw:
         raise ConfigError("case needs 'bess' and 'grid' sections")
     if "rated" not in raw:
@@ -186,7 +193,10 @@ def case_from_dict(raw: dict, base_dir: Path | str = ".", check_schema: bool = T
                           "load_imp_mw, load_non_mw = design maximum demand), v0.20")
     template = raw.get("template", "storage_first__load_following")
     if isinstance(template, str) and template.endswith(".json"):
-        template = load_template_file(Path(base_dir) / template)
+        try:
+            template = load_template_file(Path(base_dir) / template)
+        except ConfigError as exc:   # the error is in another file: point at the reference
+            raise ConfigError(str(exc), [{"message": str(exc), "pointers": ["/template"]}]) from None
     case = Case(
         horizon=_build(Horizon, raw.get("horizon"), "horizon"),
         bess=_build(Bess, raw["bess"], "bess"),
@@ -222,56 +232,68 @@ def load_template_file(path: str | Path) -> dict:
 def validate_case(case: Case) -> None:
     b, h, l = case.bess, case.horizon, case.loads
     errs: list[str] = []
+    details: list[dict] = []
+
+    def add(msg: str, *pointers: str) -> None:     # message text unchanged since v0.20; pointers for the panel
+        errs.append(msg)
+        details.append({"message": msg, "pointers": list(pointers)})
+
     if h.step_h not in (1.0, 0.25):
-        errs.append("horizon.step_h must be 1 or 0.25")
+        add("horizon.step_h must be 1 or 0.25", "/horizon/step_h")
     if case.rated is not None:
         bad = [a for _, a, _ in RATED_COLS
                if not isinstance(getattr(case.rated, a), (int, float)) or not getattr(case.rated, a) >= 0]
         if bad:
-            errs.append(f"rated: {bad} must be >= 0")
+            add(f"rated: {bad} must be >= 0", *(f"/rated/{a}" for a in bad))
     if not (0 <= b.soc_min < b.soc_max <= 1):
-        errs.append("bess: need 0 <= soc_min < soc_max <= 1")
+        add("bess: need 0 <= soc_min < soc_max <= 1", "/bess/soc_min", "/bess/soc_max")
     if not (b.soc_min <= b.soc0 <= b.soc_max):
-        errs.append("bess.soc0 outside [soc_min, soc_max]")
+        add("bess.soc0 outside [soc_min, soc_max]", "/bess/soc0", "/bess/soc_min", "/bess/soc_max")
     if not (b.soc_min <= b.soc_isl <= b.soc_max):
-        errs.append("bess.soc_isl outside [soc_min, soc_max]")
+        add("bess.soc_isl outside [soc_min, soc_max]", "/bess/soc_isl", "/bess/soc_min", "/bess/soc_max")
     if b.p_mw < 0 or b.e_mwh <= 0:
-        errs.append("bess: p_mw >= 0 and e_mwh > 0 required")
+        add("bess: p_mw >= 0 and e_mwh > 0 required", "/bess/p_mw", "/bess/e_mwh")
     if b.gf_headroom_mw < 0 or (b.p_mw > 0 and b.gf_headroom_mw >= b.p_mw):
-        errs.append("bess: need 0 <= gf_headroom_mw < p_mw (grid-forming headroom)")
+        add("bess: need 0 <= gf_headroom_mw < p_mw (grid-forming headroom)", "/bess/gf_headroom_mw", "/bess/p_mw")
     if not (0 < b.eta_ch <= 1 and 0 < b.eta_dis <= 1):
-        errs.append("bess: efficiencies must be in (0, 1]")
+        add("bess: efficiencies must be in (0, 1]", "/bess/eta_ch", "/bess/eta_dis")
     if case.gen.n_duty < 0 or case.gen.n_standby < 0:
-        errs.append("gen: unit counts must be >= 0")
+        add("gen: unit counts must be >= 0", "/gen/n_duty", "/gen/n_standby")
     if case.gen.policy_I not in ("load_following", "cycle_charging"):
-        errs.append("gen.policy_I must be load_following or cycle_charging")
+        add("gen.policy_I must be load_following or cycle_charging", "/gen/policy_I")
     g = case.gen
     if not (0 <= g.p_min_pu <= 1):
-        errs.append("gen.p_min_pu must be in [0, 1]")
+        add("gen.p_min_pu must be in [0, 1]", "/gen/p_min_pu")
     if g.min_run_h < 0 or g.t_start_h < 0:
-        errs.append("gen: min_run_h and t_start_h must be >= 0")
+        add("gen: min_run_h and t_start_h must be >= 0", "/gen/min_run_h", "/gen/t_start_h")
     if g.n_duty + g.n_standby > 0:
         if g.p_unit_mw <= 0:
-            errs.append("gen: p_unit_mw > 0 required when units are installed")
+            add("gen: p_unit_mw > 0 required when units are installed", "/gen/p_unit_mw", "/gen/n_duty", "/gen/n_standby")
         if not (b.soc_min <= g.start_soc < g.stop_soc <= b.soc_max):
-            errs.append("gen: need soc_min <= start_soc < stop_soc <= soc_max")
+            add("gen: need soc_min <= start_soc < stop_soc <= soc_max",
+                "/gen/start_soc", "/gen/stop_soc", "/bess/soc_min", "/bess/soc_max")
         if not (g.start_soc < g.soc_set <= b.soc_max):
-            errs.append("gen: need start_soc < soc_set <= soc_max")
+            add("gen: need start_soc < soc_set <= soc_max", "/gen/start_soc", "/gen/soc_set", "/bess/soc_max")
     bs = case.blackstart
     if bs.enabled:
         if not (b.soc_min <= b.soc_bs < b.soc_isl):
-            errs.append("blackstart enabled: need soc_min <= soc_bs < soc_isl")
+            add("blackstart enabled: need soc_min <= soc_bs < soc_isl",
+                "/bess/soc_bs", "/bess/soc_min", "/bess/soc_isl", "/blackstart/enabled")
         if bs.soc_min is not None and not (b.soc_min <= bs.soc_min < b.soc_bs):
-            errs.append("blackstart.soc_min must be in [bess.soc_min, bess.soc_bs)")
+            add("blackstart.soc_min must be in [bess.soc_min, bess.soc_bs)",
+                "/blackstart/soc_min", "/bess/soc_min", "/bess/soc_bs")
         if bs.duration_h <= 0 or bs.stages < 1 or bs.max_attempts < 1 or bs.retry_interval_h < 0:
-            errs.append("blackstart: need duration_h > 0, stages >= 1, max_attempts >= 1, retry_interval_h >= 0")
+            add("blackstart: need duration_h > 0, stages >= 1, max_attempts >= 1, retry_interval_h >= 0",
+                "/blackstart/duration_h", "/blackstart/stages", "/blackstart/max_attempts",
+                "/blackstart/retry_interval_h")
         if bs.hold_h is not None and bs.hold_h < 0:
-            errs.append("blackstart.hold_h must be >= 0")
+            add("blackstart.hold_h must be >= 0", "/blackstart/hold_h")
         if bs.k16_mode not in ("lookahead", "simple", "off"):
-            errs.append("blackstart.k16_mode must be lookahead, simple or off")
+            add("blackstart.k16_mode must be lookahead, simple or off", "/blackstart/k16_mode")
     if case.max_device_events < 0:
-        errs.append("max_device_events must be >= 0")
+        add("max_device_events must be >= 0", "/max_device_events")
     if l.soc_restore - l.soc_shed < l.dsoc_min:
-        errs.append("loads: soc_restore - soc_shed must be >= dsoc_min (hysteresis)")
+        add("loads: soc_restore - soc_shed must be >= dsoc_min (hysteresis)",
+            "/loads/soc_restore", "/loads/soc_shed", "/loads/dsoc_min")
     if errs:
-        raise ConfigError("; ".join(errs))
+        raise ConfigError("; ".join(errs), details)

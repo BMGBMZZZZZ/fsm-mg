@@ -7,6 +7,8 @@
   python -m fsm_mg schema validate <file.json> [--kind case|template|batch]
   python -m fsm_mg schema dump --out <dir>
   python -m fsm_mg schema migrate <file.json> --out <new.json> [--kind ...]
+  python -m fsm_mg fsm [--out fsm.json] [--case case.json]
+  python -m fsm_mg ui [--dir DIR] [--port PORT] [--no-browser]
 """
 from __future__ import annotations
 
@@ -57,6 +59,13 @@ def main(argv=None) -> int:
     sc.add_argument("file", nargs="?")
     sc.add_argument("--kind", choices=["case", "template", "batch"])
     sc.add_argument("--out")
+    fm = sub.add_parser("fsm", help="read-only export of the L2 state machine (G/I/D/B, M01-M11) as JSON")
+    fm.add_argument("--out", help="write to this file (default: stdout)")
+    fm.add_argument("--case", help="mark the rules this case disables (disabled_rules)")
+    ui = sub.add_parser("ui", help="local parameter panel (browser) for case.json / template.json")
+    ui.add_argument("--dir", default=".", help="project directory; files are read and written only inside it")
+    ui.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (0 = any free port)")
+    ui.add_argument("--no-browser", action="store_true", help="do not open the browser")
     a = p.parse_args(argv)
 
     if a.cmd == "templates":
@@ -65,6 +74,25 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "schema":
         return _schema_cmd(a)
+    if a.cmd == "ui":
+        from .ui.server import serve
+        return serve(a.dir, a.port, not a.no_browser)
+    if a.cmd == "fsm":
+        from pathlib import Path
+
+        from .fsmexport import export
+        rules = None
+        if a.case:
+            raw = json.loads(Path(a.case).read_text(encoding="utf-8-sig"))
+            rules = raw.get("disabled_rules", []) if isinstance(raw, dict) else []
+        text = json.dumps(export(rules), ensure_ascii=False, indent=1) + "\n"
+        if a.out:
+            with open(a.out, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            print(json.dumps({"out": a.out}))
+        else:
+            sys.stdout.write(text)
+        return 0
     if a.cmd == "package":
         from .package import run_spec
         rep = run_spec(a.spec, a.out)
@@ -144,8 +172,8 @@ def _schema_cmd(a) -> int:
         return 2
     path = Path(a.file)
     raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    kind = a.kind or ("batch" if "case" in raw and "bess" not in raw else
-                      "template" if "chain" in raw else "case")
+    from .schema import guess_kind
+    kind = a.kind or guess_kind(raw)
     if a.action == "migrate":
         from .schema import migrate
         if not a.out:
@@ -158,25 +186,18 @@ def _schema_cmd(a) -> int:
         return 0
     errs = errors(raw, kind)
     layer2 = None
-    if not errs:   # layer 2: the cross-field rules the engine enforces
+    if not errs:   # layer 2: the cross-field rules the engine enforces (same entry as the panel, validation.py)
+        from .validation import cross_field_check
         try:
-            if kind == "case":
-                from .config import case_from_dict
-                from .events import check_stacking, parse_events
-                from .templates import resolve_template
-                c = case_from_dict(raw, path.parent)
-                resolve_template(c.template)
-                check_stacking(parse_events(c.events), c.max_device_events)
-            elif kind == "template":
-                from .config import load_template_file
-                from .templates import resolve_template
-                resolve_template(load_template_file(path))
-            else:
-                from .batch import enumerate_combinations
-                enumerate_combinations(raw, path.parent)
+            cross_field_check(kind, raw, path.parent)
         except (ValueError, OSError) as exc:
             layer2 = str(exc)
     ok = not errs and layer2 is None
-    print(json.dumps({"file": str(path), "kind": kind, "valid": ok, "schema_errors": errs,
-                      "cross_field_error": layer2}, ensure_ascii=False, indent=1))
+    out = {"file": str(path), "kind": kind, "valid": ok, "schema_errors": errs, "cross_field_error": layer2}
+    if kind == "case" and not errs:   # warning only: never changes valid / the exit code (v0.21 question 20)
+        from .validation import profiles_check
+        out["profiles_check"] = pc = profiles_check(raw, path.parent)
+        if pc["status"] in ("short", "read_error"):
+            print(f"warning: {pc['message']} (run will refuse this case)", file=sys.stderr)
+    print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0 if ok else 1

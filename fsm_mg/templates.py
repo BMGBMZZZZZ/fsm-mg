@@ -16,7 +16,12 @@ GRID_ACTIONS = {"grid.import", "grid.export", CHARGE_FROM_GRID}
 
 
 class TemplateError(ValueError):
-    pass
+    """`details` (v0.21, M8): [{message, pointers}], pointers relative to the template object
+    (prefix /template inside a case); str(exc) is unchanged."""
+
+    def __init__(self, message: str = "", details: list[dict] | None = None):
+        super().__init__(message)
+        self.details = details if details is not None else [{"message": message, "pointers": []}]
 
 
 @dataclass(frozen=True)
@@ -62,37 +67,44 @@ PRESETS: dict[str, Template] = _presets()
 
 def validate_template(t: Template) -> None:
     errs = []
+    details = []
+
+    def add(msg: str, *pointers: str) -> None:
+        errs.append(msg)
+        details.append({"message": msg, "pointers": list(pointers)})
+
     for mode, dirs in t.chain.items():
         if mode not in ("G", "I"):
-            errs.append(f"mode {mode!r}: only G and I have allocatable resources")
+            add(f"mode {mode!r}: only G and I have allocatable resources", f"/chain/{mode}")
             continue
         for direction, acts in dirs.items():
+            ptr = f"/chain/{mode}/{direction}"
             allowed = DEFICIT_ACTIONS if direction == "deficit" else SURPLUS_ACTIONS if direction == "surplus" else None
             if allowed is None:
-                errs.append(f"{mode}.{direction}: direction must be deficit or surplus")
+                add(f"{mode}.{direction}: direction must be deficit or surplus", ptr)
                 continue
             if len(set(acts)) != len(acts):
-                errs.append(f"{mode}.{direction}: duplicate action")
-            for a in acts:
+                add(f"{mode}.{direction}: duplicate action", ptr)
+            for i, a in enumerate(acts):
                 if a not in allowed:
-                    errs.append(f"{mode}.{direction}: illegal action {a!r}")
+                    add(f"{mode}.{direction}: illegal action {a!r}", f"{ptr}/{i}")
                 if mode == "I" and a in GRID_ACTIONS:
-                    errs.append(f"I.{direction}: grid action {a!r} not allowed in island mode")
+                    add(f"I.{direction}: grid action {a!r} not allowed in island mode", f"{ptr}/{i}")
             if CHARGE_FROM_GRID in acts and acts[-1] != CHARGE_FROM_GRID:
-                errs.append(f"{mode}.{direction}: {CHARGE_FROM_GRID} is a post action and must be last")
+                add(f"{mode}.{direction}: {CHARGE_FROM_GRID} is a post action and must be last", ptr)
             if mode == "I" and direction == "deficit" and "gen" in acts and "bess.discharge" in acts \
                     and acts.index("gen") < acts.index("bess.discharge"):
-                errs.append("I.deficit: grid-forming BESS is the slack and may not be ranked after gen")
+                add("I.deficit: grid-forming BESS is the slack and may not be ranked after gen", ptr)
     for key, gate in t.gate.items():
         action = key.split("@")[0]
         if action not in DEFICIT_ACTIONS | SURPLUS_ACTIONS:
-            errs.append(f"gate {key!r}: unknown action")
+            add(f"gate {key!r}: unknown action", "/gate/" + key.replace("~", "~0").replace("/", "~1"))
         if not isinstance(gate, dict):
-            errs.append(f"gate {key!r}: must be a dict")
+            add(f"gate {key!r}: must be a dict", "/gate/" + key.replace("~", "~0").replace("/", "~1"))
     if t.gen_policy_I not in (None, "load_following", "cycle_charging"):
-        errs.append("gen_policy_I must be load_following or cycle_charging")
+        add("gen_policy_I must be load_following or cycle_charging", "/gen_policy_I")
     if errs:
-        raise TemplateError("; ".join(errs))
+        raise TemplateError("; ".join(errs), details)
 
 
 def resolve_template(spec) -> Template:
