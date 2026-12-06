@@ -203,7 +203,12 @@ def _run_pair(args) -> dict:
                **EVENT_SOC_NONE}]
     exp = _PairExport(pk, cb, scen_name, tpl, profile, base) if pk else None
     pc = pc if pc and pc["template"] == tpl.id else None     # v0.20 p_curves: only the chosen template
-    pc_worst: list = []                                      # [key, label, events, window]
+    pc_best: dict[str, list] = {}                            # group -> [key, label, events, window, extra]
+    if pc:
+        from . import pcurves
+        pc_hours = int(round(n_steps * dt))
+        pc_base = pcurves.hourly(base_rows, pc_hours, pc["curtail_split"])
+        pc_peak = pcurves.ImportPeak(base_rows, pc_base, pc["curtail_split"]) if pc["max_import_event"] else None
     if exp:
         combos[0]["package_id"] = exp.base_id
     mode = ev_spec.get("mode", "none")
@@ -231,10 +236,17 @@ def _run_pair(args) -> dict:
             c["package_id"] = exp.combo(events, w, export, label)
         elif exp and label.startswith("sweep:"):
             exp.offer(c, events, w, label)
-        if pc and pc["worst_event"]:
-            key = SWEEP_KEY(c, events[0]["t_h"])
-            if not pc_worst or key < pc_worst[0]:
-                pc_worst[:] = [key, label, events, w]
+        if pc:
+            cand = []
+            if pc["worst_event"]:
+                cand.append((pcurves.WORST_GROUP, SWEEP_KEY(c, events[0]["t_h"]), {}))
+            if pc_peak:
+                pk_mw = pc_peak.peak(w.rows, w.t0, w.t_conv)
+                cand.append((pcurves.IMPORT_GROUP, (-round(pk_mw, 9), -c["grid_import_mwh"], -c["eens_mwh"],
+                                                    events[0]["t_h"]), {"p_grid_peak_mw": pk_mw}))
+            for grp, key, extra in cand:
+                if grp not in pc_best or key < pc_best[grp][0]:
+                    pc_best[grp] = [key, label, events, w, extra]
         return c
 
     isl, dev = ev_spec.get("islanding"), ev_spec.get("device")
@@ -268,14 +280,10 @@ def _run_pair(args) -> dict:
         exp.flush_sweep()
     p_curves = None
     if pc:
-        from . import pcurves
-        hours = int(round(n_steps * dt))
-        p_curves = {"scenario": scen_name, "template": tpl.id,
-                    "base": pcurves.hourly(base_rows, hours, pc["curtail_split"]), "worst": None}
-        if pc_worst:
-            key, label, events, w = pc_worst
-            p_curves["worst"] = {"key": key, "plan": label, "window_h": [w.t0, w.t_conv],
-                                 "cols": pcurves.hourly(splice(base_rows, w), hours, pc["curtail_split"])}
+        p_curves = {"scenario": scen_name, "template": tpl.id, "base": pc_base, "events": {}}
+        for grp, (key, label, events, w, extra) in pc_best.items():
+            p_curves["events"][grp] = {"key": key, "plan": label, "window_h": [w.t0, w.t_conv], **extra,
+                                       "cols": pcurves.hourly(splice(base_rows, w), pc_hours, pc["curtail_split"])}
     return {"combos": combos, "env": env, "sections": secs, "p_curves": p_curves,
             "timing": {"base_s": t_base, "window_s": win_time, "window_runs": win_runs,
                        "package_s": exp.seconds if exp else 0.0, "packages": exp.written if exp else []}}
@@ -410,18 +418,23 @@ def _check_one(d: str) -> dict:
 
 
 def _collect_p_curves(parts: list[dict], pc: dict, scen_order: list[str]) -> dict:
-    """One base group per scenario (batch order) + the worst event plan over all scenarios (§9.5)."""
-    from .pcurves import WORST_GROUP
+    """One base group per scenario (batch order) + per event group the best plan over all scenarios (§9.5)."""
+    from .pcurves import IMPORT_GROUP, WORST_GROUP
+    rules = {WORST_GROUP: "max EENS, then max shed_non, then min SOC, then earliest",
+             IMPORT_GROUP: "max hourly P_GRID (import) peak over the year, then max import energy, then max EENS, "
+                           "then earliest"}
     got = {p["p_curves"]["scenario"]: p["p_curves"] for p in parts if p.get("p_curves")}
     groups = [{"name": s, "scenario": s, "template": pc["template"], "plan": "base", "cols": got[s]["base"]}
               for s in scen_order]
-    cand = [(got[s]["worst"]["key"], i, s) for i, s in enumerate(scen_order) if got[s]["worst"]]
-    if cand:
-        _, _, s = min(cand)
-        w = got[s]["worst"]
-        groups.append({"name": WORST_GROUP, "scenario": s, "template": pc["template"], "plan": w["plan"],
-                       "window_h": w["window_h"], "rule": "max EENS, then max shed_non, then min SOC, then earliest",
-                       "cols": w["cols"]})
+    for grp in (WORST_GROUP, IMPORT_GROUP):
+        cand = [(got[s]["events"][grp]["key"], i, s) for i, s in enumerate(scen_order) if grp in got[s]["events"]]
+        if cand:
+            _, _, s = min(cand)
+            w = got[s]["events"][grp]
+            groups.append({"name": grp, "scenario": s, "template": pc["template"], "plan": w["plan"],
+                           "window_h": w["window_h"], "rule": rules[grp],
+                           **{k: v for k, v in w.items() if k not in ("key", "plan", "window_h", "cols")},
+                           "cols": w["cols"]})
     hours = len(groups[0]["cols"])
     return {"groups": groups, "hours": hours, "template": pc["template"], "curtail_split": pc["curtail_split"]}
 
@@ -459,7 +472,7 @@ def enumerate_combinations(spec: dict, base_dir: Path | str = ".") -> dict:
     if spec.get("weather"):
         data = read_weather(base_dir / spec["weather"])
         scen = build_scenarios(data, spec.get("scenarios", ["TMY"]), case.horizon.step_h,
-                               spec.get("stress"), spec.get("tmy_weights"))
+                               spec.get("stress"), spec.get("tmy_weights"), spec.get("pxx_pick", "nearest"))
     else:
         if not case.profiles:
             raise BatchError("batch needs 'weather' or case.profiles")

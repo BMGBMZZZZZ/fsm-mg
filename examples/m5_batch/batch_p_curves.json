@@ -1,5 +1,5 @@
 {
- "_note": "8760 h 有功功率表（v0.20，设计稿 §9.5）：TMY 典型年、P90 新能源小年、P10 新能源大年、风光同枯 3 天压力窗口各一组基准列，再加一组最恶劣事件列；模板用默认 reserve_first__load_following；事件为非计划离网 8 h + 1 台常用柴发故障，24 h 粗扫、最恶劣 3 处 1 h 细扫。",
+ "_note": "8760 h 有功功率表（v0.20，设计稿 §9.5）：TMY 典型年、P90 新能源小年、P10 新能源大年（pxx_pick = outward：大年取不低于 P10 值的最近实际年）、风光同枯 3 天压力窗口各一组基准列，再加最恶劣事件（EENS）与下网峰值最大事件各一组；模板用默认 reserve_first__load_following；事件为非计划离网 8 h + 1 台常用柴发故障，24 h 粗扫、最恶劣 3 处 1 h 细扫。",
  "case": "base_case.json",
  "weather": "weather.csv",
  "scenarios": ["TMY", "P90_re", "P10_re"],
@@ -11,6 +11,7 @@
   "device": {"kind": "gen_unit_failure", "units": 1, "offset_h": 2, "dur_h": 4},
   "sweep": {"coarse_step_h": 24, "fine_step_h": 1, "refine_top": 3}
  },
+ "pxx_pick": "outward",
  "max_combinations": 5000,
  "p_curves": {}
 }

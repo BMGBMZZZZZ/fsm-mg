@@ -17,6 +17,7 @@ Topology-free: aggregated per element type, no bus, no reactive power.
 """
 from __future__ import annotations
 
+import bisect
 import csv
 import math
 from pathlib import Path
@@ -26,6 +27,7 @@ from .package import _split_curtail, check_curtail_split
 ELEMENTS = ("P_PV", "P_WT", "P_BESS", "P_DG", "P_GRID", "P_LOAD_IMP", "P_LOAD_NON")
 DEFAULT_TEMPLATE = "reserve_first__load_following"
 WORST_GROUP = "WORST_EVENT"
+IMPORT_GROUP = "MAX_IMPORT_EVENT"
 
 
 def element_powers(r: dict, split="pro_rata") -> tuple[float, ...]:
@@ -34,21 +36,55 @@ def element_powers(r: dict, split="pro_rata") -> tuple[float, ...]:
             -(r["p_load_imp"] - r["p_unserved_imp"]), -(r["p_load_non"] - r["p_shed_non"]))
 
 
-def hourly(rows: list[dict], hours: int, split="pro_rata") -> list[list[float]]:
-    """Energy average per 1 h bin: hours x len(ELEMENTS)."""
-    acc = [[0.0] * len(ELEMENTS) for _ in range(hours)]
+def hourly(rows: list[dict], hours: int, split="pro_rata", h0: int = 0) -> list[list[float]]:
+    """Energy average per 1 h bin over hours [h0, hours): (hours - h0) x len(ELEMENTS).
+    Rows outside the range are ignored; the caller supplies every row overlapping it."""
+    acc = [[0.0] * len(ELEMENTS) for _ in range(hours - h0)]
     for r in rows:
         t0, t1 = r["t_h"], r["t_h"] + r["dt_h"]
+        if t1 <= h0 + 1e-9 or t0 >= hours - 1e-9:
+            continue
         p = element_powers(r, split)
-        h = int(math.floor(t0 + 1e-9))
+        h = max(h0, int(math.floor(t0 + 1e-9)))
         while h < hours and h < t1 - 1e-9:
             ov = min(t1, h + 1.0) - max(t0, float(h))
             if ov > 1e-12:
-                a = acc[h]
+                a = acc[h - h0]
                 for k, v in enumerate(p):
                     a[k] += v * ov
             h += 1
     return acc
+
+
+GRID = ELEMENTS.index("P_GRID")
+
+
+class ImportPeak:
+    """Hourly P_GRID peak of an event plan = max(peak inside the hours its window touches,
+    base peak outside them); prefix / suffix maxima of the base make it O(window)."""
+
+    def __init__(self, base_rows: list[dict], base_hourly: list[list[float]], split) -> None:
+        self.rows, self.starts = base_rows, [r["t_h"] for r in base_rows]
+        g = [r[GRID] for r in base_hourly]
+        n = len(g)
+        self.n, self.split = n, split
+        self.pre = [-math.inf] * (n + 1)          # pre[h] = max over hours < h
+        for h in range(n):
+            self.pre[h + 1] = max(self.pre[h], g[h])
+        self.suf = [-math.inf] * (n + 1)          # suf[h] = max over hours >= h
+        for h in range(n - 1, -1, -1):
+            self.suf[h] = max(self.suf[h + 1], g[h])
+
+    def peak(self, win_rows: list[dict], t0: float, t_conv: float) -> float:
+        """win_rows cover [t0, t_conv) exactly (run_window); base rows fill the rest of the hours touched."""
+        h0 = int(math.floor(t0 + 1e-9))
+        h1 = min(self.n, int(math.ceil(t_conv - 1e-9)))
+        st = self.starts
+        i = max(0, bisect.bisect_right(st, h0 + 1e-9) - 1)         # base row overlapping hour h0
+        edge = [r for r in self.rows[i:bisect.bisect_left(st, t0 - 1e-9)] if r["t_h"] + r["dt_h"] > h0 + 1e-9]
+        edge += self.rows[bisect.bisect_left(st, t_conv - 1e-9):bisect.bisect_left(st, h1 - 1e-9)]
+        inside = max((x[GRID] for x in hourly(edge + win_rows, h1, self.split, h0)), default=-math.inf)
+        return max(inside, self.pre[h0], self.suf[h1])
 
 
 def config(spec: dict, template_ids: list[str]) -> dict | None:
@@ -61,7 +97,8 @@ def config(spec: dict, template_ids: list[str]) -> dict | None:
         raise BatchError(f"p_curves.template {tpl!r} is not among the batch templates {template_ids}")
     split = pc.get("curtail_split", "pro_rata")
     check_curtail_split(split)
-    return {"template": tpl, "worst_event": pc.get("worst_event", True), "curtail_split": split}
+    return {"template": tpl, "worst_event": pc.get("worst_event", True),
+            "max_import_event": pc.get("max_import_event", True), "curtail_split": split}
 
 
 def _fmt(v: float) -> str:

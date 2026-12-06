@@ -27,7 +27,7 @@
 | v0.17 | — | 问题 16 关闭：M11 提交后在**同一时刻**按 D 态再判一次 M06 / M07（与 M05 → M07 一致），之后在 D 态内仍按段起点判；M07 的首次判定时刻不再随步长变化。`k16_mode = off` 的结果改变（例 26c、26d 重算，`off` 口径下例 11 的数据 1 h / 15 min 步长都在 1.38 h M07）；默认前瞻口径下现有示例与 CI 批算结果不变，`examples/m3_blackstart` 只是 `BLACKSTART_WAITING` 码提前到 M11 时刻记；新增例 26f（M08 与 M11 同刻，原 26d 的 `off` 部分）、例 34 |
 | v0.18 | — | 代码审查修正（不改设计口径，唯一的口径修正是第 1 条，已确认）：(1) 离网瞬间（M01 / M02 同刻）SOC 已在黑启动预留门槛及以下、且无柴发可接管时，同刻按 M11 受控停机处理并走 K16 准入，不再 M01 → M05 → M07（例 35a）；(2) 全部时刻比较统一用切分容差 T_TOL = 10⁻⁷ h，修正“动态时限与事件时刻相距 < 10⁻⁷ h 时守卫错过、推迟到下一步长”（例 35b）；(3) 细扫描不越出 `t_from` / `t_to`，组合上限按算例步长计；确定性计划离网的 `prep_h` 默认 4 h；模板 id 必须唯一；(4) 曲线 / 气象拒收 NaN、inf，曲线行数少于 horizon 时报错，气象分辨率须与 `step_h` 一致；(5) 交付包：自检对 NaN 判不合格，C01 按元件类别独立重算，事件超出年限或不落在区间起点时报错，`curtail_split` 与窗口边界先校验，`run --package` / `batch` 自检失败时退出码为 1，新增附加项 X5（并网点分方向限值），X4 加核唯一性与时刻范围；(6) 校验器 `enum` / `const` 中布尔不等于数（与 Ajv 一致）；(7) `cycle_charging` 须在 I.surplus 含 `bess.charge`，网购充电上限不高于充电门槛；窗口运行为 K16 前瞻留足 T_bs + hold_h；`code_version` 只取本仓库提交号 |
 | v0.19 | — | 交付包 events.csv 同一时刻的行顺序改为“设备事件 → 按引擎提交先后的模式转换”（原按 `event_id` 字母排序，同刻多次转换时状态链断开）；附加项 X3 加核时间顺序与转换首尾相接（例 36）；`ext__l2_codes` 的顺序含义写明、不改；无柴发批算对比与 `hold_h` 取舍写入第 15 节（维持 `hold_h` = T_bs）。电量与状态结果不变 |
-| v0.20 🆕 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变（例 37） |
+| v0.20 🆕 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年（默认 `nearest` 不变）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
 
 ## 0 结论
 
@@ -325,10 +325,12 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 场景名 | 方法 | 取值规则 | 依据 / 口径 |
 |---|---|---|---|
 | `Y<年份>` | 原样取某一实际年 | — | — |
-| `P<xx>_<wind\|solar\|re>` | 按年电量（WT、PV 或二者之和）排序，求 Pxx 值后取**最接近的实际年** | Pxx = 以 xx% 概率被超过的年电量 = 第 (1 − xx/100) 分位；分位数在顺序统计量之间线性插值（位置 q·(n−1)）；距离相同取电量较低的年（偏保守） | 行业惯例。取实际年而不是缩放曲线，保留同年的风光荷相关性 |
+| `P<xx>_<wind\|solar\|re>` | 按年电量（WT、PV 或二者之和）排序，求 Pxx 值后取**最接近的实际年** | Pxx = 以 xx% 概率被超过的年电量 = 第 (1 − xx/100) 分位；分位数在顺序统计量之间线性插值（位置 q·(n−1)）；距离相同取电量较低的年（偏保守）。🆕 v0.20 `pxx_pick = outward`：大年（xx < 50）只在电量 ≥ Pxx 值的年里取最近、距离相同取电量较高的年，小年（xx > 50）只在电量 ≤ Pxx 值的年里取最近，P50 不变 | 行业惯例。取实际年而不是缩放曲线，保留同年的风光荷相关性 |
 | `TMY` | 逐月挑代表月拼接：对每个日历月，比较各年该月的**日电量**经验分布与多年合并分布，取加权 FS 统计量最小的年，整月（全部列）拷贝 | FS = 在合并样本的各个不同取值点上 \|CDF_候选 − CDF_长期\| 的平均；权重默认 PV 0.5、WT 0.5（`tmy_weights` 可改）；并列取较早年份 | 简化的 Finkelstein–Schafer 法（Sandia / NREL TMY 的思路），**不是** NREL TMY3 的完整流程（无温度、湿度权重，无持续性筛选）——成熟方法的简化版 |
 | `<into>+low_re<d>d` | 在所有年份中找连续 d 天风光总电量最小的窗口，把该窗口（全部列，含同期负荷）嵌入 `into` 场景的**同一日历位置** | 窗口只在同一年内滑动，不跨年；并列取最早 | 风光同枯 |
 | `<into>+heat<d>d` | 同上，找连续 d 天负荷（P_imp + P_non）最大的窗口；可选 `growth` 对整年负荷乘系数 | 同上 | 极热周 / 负荷增长 |
+
+🆕 **Pxx 取年的失效模式（v0.20）**：年数少时 Pxx 值落在两个实际年之间，`nearest` 可能取到“不够大的大年”。例：`examples/m5_batch` 的 6 个合成年 RE 年电量 6976 / 7109 / 7518 / 7591 / 7882 / 9187 MWh，P10 值 = 7882 + 0.5 × (9187 − 7882) = 8534.5，两侧距离 652.5 与 652.6，`nearest` 取 7882（低于 TMY 的 7934，大年比典型年还小）；`outward` 取 9187。另一个原因是 TMY-FS 按逐月日电量分布选月，**不约束年电量**，本例 TMY 年电量约在 P78（成熟方法本身的性质，不改）。处理：(1) 用作反送、弃电、高电压校核的大年建议 `outward`；(2) Pxx 场景的 meta 记 `target_mwh`、`energy_mwh`、`n_years`、`tmy_energy_mwh`，年数 < 10 或大年低于 TMY、小年高于 TMY 时写 `warnings`（进 `batch_summary.json`）；(3) 根本办法是用 ≥ 10–20 年的气象记录；按年电量比例缩放曲线（P50 × E_P10 / E_P50）能精确命中 Pxx 值，但破坏同年风光荷相关性、风电缩放会越过额定，未采用。默认仍为 `nearest`，现有结果不变。
 
 批量规格 `batch.json`（例：`examples/m5_batch/batch.json`）：
 
@@ -542,11 +544,13 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 |---|---|---|
 | `template` | `reserve_first__load_following` | 采用的运行策略（分配模板），必须在 `templates` 之中；表里所有场景都用这一个模板 |
 | `worst_event` | true | 是否加一组最恶劣事件列 `WORST_EVENT` |
+| `max_import_event` | true | 是否加一组下网峰值最大事件列 `MAX_IMPORT_EVENT` |
 | `curtail_split` | `pro_rata` | 弃电分摊到 PV / WT 的方法，同 10.5 |
 
 **列组**：
 - 每个 batch 场景（`scenarios` 与 `stress` 生成的全部场景，按 batch 中的顺序）一组**基准**列（无事件）。例 `examples/m5_batch/batch_p_curves.json`：`TMY`（典型年）、`P90_re`（新能源小年）、`P10_re`（新能源大年）、`TMY+low_re3d`（风光同枯 3 天压力窗口）。
 - `WORST_EVENT`：所选模板下**全部场景、全部事件组合**中，按 EENS ↓、切非重要负荷 ↓、最低 SOC ↑、起点 ↑（与 9.3 相同）取最恶劣的一个，整年 8760 h（窗口外与该场景基准相同，精确窗口拼接）。来源场景、事件方案与窗口写在 `batch_summary.json`。`events.mode = none` 时无此组。
+- `MAX_IMPORT_EVENT`：同一范围内，按**全年逐小时 P_GRID（下网）峰值** ↓、全年下网电量 ↓、EENS ↓、起点 ↑ 取一个，整年 8760 h；峰值写在 `batch_summary.json` 的 `p_grid_peak_mw`。峰值按本表的小时平均值计（与表一致，不是段级瞬时值）；窗口外取基准的峰值（前缀 / 后缀最大值），所以峰值可能在窗口之外。用于主变、并网点载流量校核。示例中峰值出现在复网后储能回充、被 `grid.p_import_max_mw` 限住的小时，峰值相同的组合很多时由下网电量决定。
 - 每组 7 列，列名 `<组名>__<要素>`；第一列 `hour` = 0…8759。
 
 **要素与正负号**（单位 MW；正 = 向系统发出，负 = 从系统吸收，0 = 不发不吸）：
@@ -1076,12 +1080,14 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 
 **例 37 8760 h 有功功率表**（9.5，v0.20，`tests/test_p_curves.py`）🆕
 合成气象 3 年，`examples/m5_batch/base_case.json`；场景 TMY、P90_re、P10_re、TMY+low_re3d；模板 `reserve_first__load_following` 与 `grid_first__load_following`（表只取前者）；非计划离网 8 h + 1 台柴发故障，每 30 天扫一次。
-- 37a 表 8760 行、1 + 5 × 7 = 36 列，组依次为 4 个场景基准与 `WORST_EVENT`。
+- 37a 表 8760 行、1 + 6 × 7 = 43 列，组依次为 4 个场景基准、`WORST_EVENT`、`MAX_IMPORT_EVENT`。
 - 37b 每行每组 7 列之和 < 4 × 10⁻⁶ MW；P_PV、P_WT、P_DG ≥ 0，两类负荷 ≤ 0。
 - 37c 基准组与直接整年运行的逐小时平均逐格一致（< 10⁻⁶ MW）；P_GRID 全年和等于 Σ p_grid·Δt。
 - 37d `WORST_EVENT` 是该模板下 EENS 最大的组合，与带该事件整年重算的逐小时平均逐格一致；离网时段内 P_GRID = 0。
 - 37e 去掉 `p_curves` 块：不写 `p_curves.csv`，`combos.csv`、`envelope.csv`、`sections.json` 与有该块时逐字节相同。
-- 37f `template` 不在 `templates` 中报错；`events.mode = none` 时无 `WORST_EVENT` 组。
+- 37f `template` 不在 `templates` 中报错；`events.mode = none` 时无事件组；`worst_event = false` 时只有 `MAX_IMPORT_EVENT`。
+- 37g 该模板下每个事件组合整年重算求逐小时 P_GRID 峰值：`MAX_IMPORT_EVENT` 的峰值等于其中最大者，峰值并列时下网电量最大；表中该组 P_GRID 最大值等于此峰值。
+- 37h `pxx_pick`：6 年 RE 年电量同 7.1 的例子，`nearest` 取 7882、`outward` 取 9187；P90 两种方式都取 6976；P50 不受影响；非法取值报错；6 年时 meta 有 `warnings`，12 年且无 TMY 时没有。
 
 ## 13 标准依据
 

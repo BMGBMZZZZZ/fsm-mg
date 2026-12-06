@@ -228,6 +228,9 @@ def batch_schema() -> dict:
             "kind": {"enum": ["low_re", "heat"]}, "days": num("窗口长度", "d", exclusiveMinimum=0),
             "into": {"type": "string", "default": "TMY"}, "growth": num("负荷增长系数", "pu", exclusiveMinimum=0)},
             ["kind", "days"])},
+        "pxx_pick": {"enum": ["nearest", "outward"], "default": "nearest", "title": "Pxx 取年方式（v0.20）",
+                     "description": "nearest：取年电量最接近 Pxx 值的实际年；outward：大年（xx < 50）取不低于 Pxx 值的最近年、"
+                                    "小年（xx > 50）取不高于 Pxx 值的最近年，P50 仍取最近"},
         "tmy_weights": {"type": "object", "properties": {"pv_mw": {"type": "number", "minimum": 0},
                                                          "wt_mw": {"type": "number", "minimum": 0}},
                         "additionalProperties": False},

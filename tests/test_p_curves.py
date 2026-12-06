@@ -28,7 +28,7 @@ EV = {"mode": "sweep",
 SPEC = {"case": "base_case.json", "weather": "weather.csv", "scenarios": ["TMY", "P90_re", "P10_re"],
         "stress": [{"kind": "low_re", "days": 3, "into": "TMY"}],
         "templates": [TPL, "grid_first__load_following"], "events": EV, "p_curves": {}}
-GROUPS = ["TMY", "P90_re", "P10_re", "TMY+low_re3d", "WORST_EVENT"]
+GROUPS = ["TMY", "P90_re", "P10_re", "TMY+low_re3d", "WORST_EVENT", "MAX_IMPORT_EVENT"]
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +64,7 @@ def test_37a_shape_8760_rows_one_group_per_scenario_plus_worst(batch):
     assert len(rows) == 8760 and [int(r["hour"]) for r in rows[:3]] == [0, 1, 2]
     assert list(rows[0]) == ["hour"] + [f"{g}__{e}" for g in GROUPS for e in ELEMENTS]
     pc = summary["p_curves"]
-    assert pc["rows"] == 8760 and pc["columns"] == 1 + 5 * 7 and pc["template"] == TPL
+    assert pc["rows"] == 8760 and pc["columns"] == 1 + 6 * 7 and pc["template"] == TPL
     assert [g["name"] for g in pc["groups"]] == GROUPS
 
 
@@ -101,7 +101,7 @@ def test_37d_worst_event_is_the_max_eens_plan_and_equals_a_full_rerun(d, batch):
     ev = [c for c in res.combos if c["template"] == TPL and c["plan"] != "base"]
     t = lambda c: float(c["plan"].split("@")[1].split("h")[0])   # noqa: E731
     worst = min(ev, key=lambda c: (-c["eens_mwh"], -c["shed_non_mwh"], c["min_soc"], t(c)))
-    g = summary["p_curves"]["groups"][-1]
+    g = next(x for x in summary["p_curves"]["groups"] if x["name"] == "WORST_EVENT")
     assert (g["scenario"], g["plan"]) == (worst["scenario"], worst["plan"])
     e = enumerate_combinations(SPEC, d)
     case = replace(e["case"], events=event_plan(t(worst), EV["islanding"], EV["device"]))
@@ -129,4 +129,53 @@ def test_37f_template_must_be_in_the_batch(d):
     with pytest.raises(BatchError, match="p_curves.template"):
         run_batch({**SPEC, "templates": ["grid_first__load_following"]}, d)
     no_ev = run_batch({**SPEC, "templates": [TPL], "events": {"mode": "none"}, "p_curves": {"worst_event": True}}, d)
-    assert [g["name"] for g in no_ev.p_curves["groups"]] == GROUPS[:-1]
+    assert [g["name"] for g in no_ev.p_curves["groups"]] == GROUPS[:4]
+    only = run_batch({**SPEC, "templates": [TPL], "p_curves": {"worst_event": False}}, d)
+    assert [g["name"] for g in only.p_curves["groups"]] == GROUPS[:4] + ["MAX_IMPORT_EVENT"]
+
+
+def test_37g_max_import_event_has_the_highest_hourly_import_peak(d, batch):
+    """Brute force: every event plan of the template re-run over the whole year; its hourly P_GRID peak."""
+    res, rows, summary = batch
+    e = enumerate_combinations(SPEC, d)
+    t = lambda c: float(c["plan"].split("@")[1].split("h")[0])   # noqa: E731
+    peaks = {}
+    for c in res.combos:
+        if c["template"] != TPL or c["plan"] == "base":
+            continue
+        case = replace(e["case"], events=event_plan(t(c), EV["islanding"], EV["device"]))
+        full = run(case, e["scenarios"][c["scenario"]]["profile"], resolve_template(TPL))
+        peaks[(c["scenario"], c["plan"])] = (max(h[ELEMENTS.index("P_GRID")] for h in hourly(full.rows, 8760)), c)
+    g = summary["p_curves"]["groups"][-1]
+    assert g["name"] == "MAX_IMPORT_EVENT"
+    top = max(p for p, _ in peaks.values())
+    pk, c = peaks[(g["scenario"], g["plan"])]
+    assert g["p_grid_peak_mw"] == pytest.approx(top, abs=1e-9) and pk == pytest.approx(top, abs=1e-9)
+    # ties on the peak go to the larger import energy
+    tied = [c2 for p, c2 in peaks.values() if abs(p - top) < 1e-9]
+    assert c["grid_import_mwh"] == pytest.approx(max(x["grid_import_mwh"] for x in tied))
+    assert max(_col(rows, "MAX_IMPORT_EVENT", "P_GRID")) == pytest.approx(top, abs=1e-6)
+
+
+def _years(energies):
+    return {2000 + i: [{"pv_mw": e / 8760, "wt_mw": 0.0, "load_imp_mw": 1.0, "load_non_mw": 0.0}] * 8760
+            for i, e in enumerate(energies)}
+
+
+def test_37h_pxx_outward_pick_and_warnings():
+    from fsm_mg.scenarios import build_scenarios, select_pxx
+    # the 6 synthetic years of examples/m5_batch (RE energy, MWh): P10 value 8534.5 sits halfway between 7882 and 9187
+    data = _years([7591, 7109, 9187, 7882, 6976, 7518])
+    assert select_pxx(data, "re", 10) == 2003                       # nearest: 7882 (652.5 vs 652.5 -> lower)
+    assert select_pxx(data, "re", 10, pick="outward") == 2002       # outward: the closest year >= 8534.5
+    assert select_pxx(data, "re", 90) == select_pxx(data, "re", 90, pick="outward") == 2004   # 6976 <= 7042.5
+    assert select_pxx(data, "re", 50, pick="outward") == select_pxx(data, "re", 50)
+    with pytest.raises(ValueError, match="pxx_pick"):
+        select_pxx(data, "re", 10, pick="up")
+    sc = build_scenarios(data, ["P10_re", "P90_re"], pxx_pick="outward")
+    m = sc["P10_re"]["meta"]
+    assert (m["year"], m["pick"], m["n_years"]) == (2002, "outward", 6) and m["energy_mwh"] >= m["target_mwh"]
+    assert any("only 6 weather years" in w for w in m["warnings"])
+    # 12 years, no TMY: no warning
+    many = build_scenarios(_years([7000 + 100 * i for i in range(12)]), ["P10_re"], pxx_pick="outward")
+    assert "warnings" not in many["P10_re"]["meta"]

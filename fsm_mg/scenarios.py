@@ -56,15 +56,29 @@ def quantile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
 
 
-def select_pxx(data: dict[int, list[dict]], key: str, pxx: float, step_h: float = 1.0) -> int:
-    """Year whose annual energy of `key` (pv_mw / wt_mw / re) is closest to the Pxx value,
+PXX_PICKS = ("nearest", "outward")
+FEW_YEARS = 10     # below this the empirical P10 / P90 rest on one or two years (§7.1, v0.20)
+
+
+def select_pxx(data: dict[int, list[dict]], key: str, pxx: float, step_h: float = 1.0,
+               pick: str = "nearest") -> int:
+    """Year for the Pxx value of the annual energy of `key` (pv_mw / wt_mw / re),
     Pxx = energy exceeded with probability xx% (P90 = low year, P10 = high year).
-    Ties go to the lower-energy year (conservative)."""
+    pick = nearest: the year closest to the Pxx value, ties to the lower-energy year (v0.19 and before).
+    pick = outward (v0.20): the closest year on the far side of the Pxx value from the median, i.e. for
+    xx < 50 (high year) the closest year with energy >= Pxx, for xx > 50 (low year) the closest year with
+    energy <= Pxx; P50 stays nearest. A high year is then never below its Pxx value, a low year never above."""
     if not 0 < pxx < 100:
         raise ScenarioError("pxx must be in (0, 100)")
+    if pick not in PXX_PICKS:
+        raise ScenarioError(f"pxx_pick must be one of {PXX_PICKS}, got {pick!r}")
     energy = {y: annual_energy(rows, key, step_h) for y, rows in data.items()}
     target = quantile(sorted(energy.values()), 1 - pxx / 100)
-    return min(energy, key=lambda y: (abs(energy[y] - target), energy[y], y))
+    pool = energy
+    if pick == "outward" and pxx != 50:
+        side = {y: e for y, e in energy.items() if (e >= target - 1e-9 if pxx < 50 else e <= target + 1e-9)}
+        pool = side or energy        # cannot be empty (the extreme year is always on the far side)
+    return min(pool, key=lambda y: (abs(energy[y] - target), energy[y] if pxx >= 50 else -energy[y], y))
 
 
 def _month_slices(n_rows: int) -> list[slice]:
@@ -158,7 +172,8 @@ def load_growth(rows: list[dict], factor: float) -> list[dict]:
 
 
 def build_scenarios(data: dict[int, list[dict]], names: list[str], step_h: float = 1.0,
-                    stress: list[dict] | None = None, tmy_weights: dict | None = None) -> dict[str, dict]:
+                    stress: list[dict] | None = None, tmy_weights: dict | None = None,
+                    pxx_pick: str = "nearest") -> dict[str, dict]:
     """Named weather scenarios -> {name: {"profile": rows, "meta": {...}}}.
     names: TMY, P50_<k>, P10_<k>, P90_<k>, Y<year>, with k in wind | solar | re.
     stress: [{"kind": "low_re" | "heat", "days": d, "into": "TMY", "growth": f?}] -> extra
@@ -189,8 +204,12 @@ def build_scenarios(data: dict[int, list[dict]], names: list[str], step_h: float
                 key = keymap[k]
             except (ValueError, KeyError):
                 raise ScenarioError(f"unknown scenario {name!r}") from None
-            y = select_pxx(data, key, pxx, step_h)
-            out[name] = {"profile": [dict(r) for r in data[y]], "meta": {"year": y, "key": key, "pxx": pxx}}
+            y = select_pxx(data, key, pxx, step_h, pxx_pick)
+            energy = sorted(annual_energy(r, key, step_h) for r in data.values())
+            out[name] = {"profile": [dict(r) for r in data[y]], "meta": {
+                "year": y, "key": key, "pxx": pxx, "pick": pxx_pick, "n_years": len(data),
+                "target_mwh": quantile(energy, 1 - pxx / 100), "energy_mwh": annual_energy(data[y], key, step_h)}}
+    _pxx_warnings(out, step_h)
     for st in stress or []:
         into = st.get("into", "TMY")
         if into not in out:
@@ -208,6 +227,27 @@ def build_scenarios(data: dict[int, list[dict]], names: list[str], step_h: float
                                                                     "length_h": length * step_h,
                                                                     "into": into, "kind": kind}}
     return out
+
+
+def _pxx_warnings(out: dict[str, dict], step_h: float) -> None:
+    """v0.20: flag Pxx years that are not ordered as their names say (meta 'warnings')."""
+    tmy_rows = out.get("TMY", {}).get("profile")
+    for name, sc in out.items():
+        m = sc["meta"]
+        if "pxx" not in m:
+            continue
+        w = []
+        if m["n_years"] < FEW_YEARS:
+            w.append(f"only {m['n_years']} weather years (< {FEW_YEARS}): the P{m['pxx']:g} value rests on one or "
+                     "two years; use a longer record")
+        if tmy_rows is not None and m["pxx"] != 50:
+            e_tmy = annual_energy(tmy_rows, m["key"], step_h)
+            m["tmy_energy_mwh"] = e_tmy
+            if (m["pxx"] < 50 and m["energy_mwh"] < e_tmy) or (m["pxx"] > 50 and m["energy_mwh"] > e_tmy):
+                w.append(f"{name} {m['key']} energy {m['energy_mwh']:.0f} MWh is on the wrong side of TMY "
+                         f"{e_tmy:.0f} MWh (pick = {m['pick']})")
+        if w:
+            m["warnings"] = w
 
 
 def select_weather_year(data, key, pxx, step_h=1.0):   # v0.1 name kept

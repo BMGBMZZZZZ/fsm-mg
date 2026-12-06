@@ -77,6 +77,15 @@
     ]
    }
   },
+  "pxx_pick": {
+   "enum": [
+    "nearest",
+    "outward"
+   ],
+   "default": "nearest",
+   "title": "Pxx 取年方式（v0.20）",
+   "description": "nearest：取年电量最接近 Pxx 值的实际年；outward：大年（xx < 50）取不低于 Pxx 值的最近年、小年（xx > 50）取不高于 Pxx 值的最近年，P50 仍取最近"
+  },
   "tmy_weights": {
    "type": "object",
    "properties": {
