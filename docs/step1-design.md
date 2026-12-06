@@ -1,6 +1,6 @@
 # Step 1 双层状态机 · 8760h 电力电量平衡 — 设计中间稿
 
-> 版本 v0.22（2026-12-06）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.21 相同。
+> 版本 v0.23（2026-12-06）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.22 相同。
 > 思路来源：白板《Step 1 双层状态机 · 8760h 电力电量平衡 思路框架》（定稿）。
 > 示例数据全部为合成数据，只用于打通流程，不能用于工程结论。
 
@@ -29,7 +29,8 @@
 | v0.19 | — | 交付包 events.csv 同一时刻的行顺序改为“设备事件 → 按引擎提交先后的模式转换”（原按 `event_id` 字母排序，同刻多次转换时状态链断开）；附加项 X3 加核时间顺序与转换首尾相接（例 36）；`ext__l2_codes` 的顺序含义写明、不改；无柴发批算对比与 `hold_h` 取舍写入第 15 节（维持 `hold_h` = T_bs）。电量与状态结果不变 |
 | v0.20 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年。**契约版本升为 2**：`pxx_pick` 默认由 `nearest` 改为 `outward`（已确认）；声明 `schema_version = 1` 且未写该键的 batch 文件仍按 `nearest`，`schema migrate` 把它显式写入并把版本改为 2；不写 `schema_version` 的文件按契约 2。含 P10 场景的批算结果因此改变（示例气象下 P10_wind、P10_solar、P10_re 都改取 2003 年），P90 / P50 / TMY 与压力场景不变，旧结果写 `"pxx_pick": "nearest"` 可复现。**铭牌额定值必填**（问题 12 关闭，已确认）：case.json 新增必填节 `rated`（`pv_mw` 交流侧、`wt_mw`、`load_imp_mw`、`load_non_mw` = 设计最大负荷），是交付包 elements.json 中 PV / WIND / 负荷 `rated_MW` 的唯一来源（不再取曲线最大值，`ext__rated_source = nameplate`），引擎不使用，电量与功率结果不变；曲线最大值超过额定值即警告（容差 10⁻⁶ MW，与交付包自检 C04 一致，已确认方案 A；`rated_check`，进 `summary.json`、`batch_summary.json`、`package` 报告与 stderr）；batch `package.rated_mw` 与导出规格 `rated_mw` 停用（`schema migrate` 删除并提示）；M7a 样例包重新生成（只有 elements.json 与 manifest 的输入哈希变化，WIND 2.4991 → 2.5）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
 | v0.21 | M8 | **前端参数配置工具第一版**（10.6）：`python -m fsm_mg ui [--dir] [--port]`，本地网页 + Python 标准库后端（`fsm_mg/ui/`），只绑定 127.0.0.1，读写限制在项目目录内（防路径穿越、本地 CSRF / DNS 重绑定）。编辑 case.json 全部参数节（含必填 `rated`、`events`、`disabled_rules`）与运行策略（预设 / template.json 引用 / 内联，分配链拖拽排序、门槛表单）；状态机 G/I/D/B 与 M01–M11 只读展示，新命令 `fsm` 导出只读 JSON（格式 `fsm-mg.fsm` v1）。表单完全由 Schema 生成（后端先展开为“表单模型”）；校验全部调用引擎现有函数，与 `schema validate` 同一入口（新模块 `validation.py`）；正式文件必须通过校验，否则只能另存草稿 `*.draft.json` 再转正；保存时未改动的值保持文件原样（`2.0` 不变成 `2`），无改动不写盘。跨字段错误带字段位置：`ConfigError` / `TemplateError` / `EventError` 增加 `details`（`[{message, pointers}]`），**异常文字逐字不变**；事件错误指向文件中的事件序号。Schema 的四条分配链加注解 `x-ordered`（校验器忽略，**契约版本仍为 2**）。`run` / `results` 接口预留，返回 501（M9）。**问题 20 关闭**（已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` 并入第 2 层，作为**错误**（`schema validate`、面板、batch 枚举同时生效，文字与引擎原报错相同）；曲线行数不少于 horizon 只作**提醒**（`profiles_check`，不改变 `valid` 与退出码，不阻止保存），`run` 仍拒绝。**问题 10、13 关闭，问题 14 移交**（已确认，只改文档、不改代码与默认值）：`probability` 不按 Pxx 自动赋权；states.json 第 2 层不合并；弃电分摊的次序在第 2 步“典型运行断面抽取”时按项目接线与调度 / 合同规则确定，Step 1 维持 `pro_rata` 默认与 `curtail_split` 参数。计算结果、交付包格式不变；例 39–42 |
-| v0.22 🆕 | — | **p_curves 扩展为第 2 步（典型运行断面提取）的唯一输入**（9.5，已确认需求见第 2 步仓库 `docs/step1-request.md`）：`p_curves.csv` 每组在 7 个 P 列之后加 7 列 `STATE`（小时内占时最长的第 1 层状态）、`MIXED`（小时内第 1 层状态或投运标志有变化）、`ON_PV / ON_WT / ON_BESS / ON_DG`（与交付包 `on__X` 同口径，共用 `package.on_flags`）、`SOC`（小时末全站 SOC）；新文件 `p_curves_modes.csv`（按引擎原始分段，每组每种“第 1 层状态 + 4 个投运标志”一行：累计时长、段数、代表时段的 7 个 P 与 SOC）；`batch_summary.json` 的 `p_curves` 加 `registry`（元件额定值）、`modes_file`、`state_columns`、`checks`（P1–P8），各组加 `scenario_class`、`base_group`、`windows_h`、`probability`；自检任一不通过批算退出码为 1。问题 21、22 关闭（已确认）：新增 `p_curves_mode_reps.csv`（每种方式放电 / 充电 / 下网 / 上网最大各一段，并列先比时长，可选门槛 `p_curves.rep_min_dt_h`，batch 新增可选键、默认不改变任何输出，**契约版本仍为 2**），`p_curves_modes.csv` 不变；事件组 `probability` 固定为 null；柴发在线台数与第 2 层码移交第 2 步。**原 7 列逐字节不变**（示例 `batch_p_curves.json`：投影后 sha256 与 v0.21 的 `p_curves.csv` 相同），`combos.csv`、`envelope.csv`、`sections.json`、交付包 balance-output.v1 不变；batch 输入契约不变（版本仍为 2）。例 43 |
+| v0.22 | — | **p_curves 扩展为第 2 步（典型运行断面提取）的唯一输入**（9.5，已确认需求见第 2 步仓库 `docs/step1-request.md`）：`p_curves.csv` 每组在 7 个 P 列之后加 7 列 `STATE`（小时内占时最长的第 1 层状态）、`MIXED`（小时内第 1 层状态或投运标志有变化）、`ON_PV / ON_WT / ON_BESS / ON_DG`（与交付包 `on__X` 同口径，共用 `package.on_flags`）、`SOC`（小时末全站 SOC）；新文件 `p_curves_modes.csv`（按引擎原始分段，每组每种“第 1 层状态 + 4 个投运标志”一行：累计时长、段数、代表时段的 7 个 P 与 SOC）；`batch_summary.json` 的 `p_curves` 加 `registry`（元件额定值）、`modes_file`、`state_columns`、`checks`（P1–P8），各组加 `scenario_class`、`base_group`、`windows_h`、`probability`；自检任一不通过批算退出码为 1。问题 21、22 关闭（已确认）：新增 `p_curves_mode_reps.csv`（每种方式放电 / 充电 / 下网 / 上网最大各一段，并列先比时长，可选门槛 `p_curves.rep_min_dt_h`，batch 新增可选键、默认不改变任何输出，**契约版本仍为 2**），`p_curves_modes.csv` 不变；事件组 `probability` 固定为 null；柴发在线台数与第 2 层码移交第 2 步。**原 7 列逐字节不变**（示例 `batch_p_curves.json`：投影后 sha256 与 v0.21 的 `p_curves.csv` 相同），`combos.csv`、`envelope.csv`、`sections.json`、交付包 balance-output.v1 不变；batch 输入契约不变（版本仍为 2）。例 43 |
+| v0.23 🆕 | — | **柴发按缺额紧急启动的那一段改按已投运分配**（5.1、5.4、第 6 节）：I 态柴发停机、储能功率补不上缺额而按需启动（`GEN_START_DEFICIT`，启动延时 0）时，同一时刻按“柴发已投运”的边界重新分配本段：先按出力策略定柴发设定值（含最小负载 `p_min_pu`），储能作平衡节点；v0.22 及以前本段仍按模板链“储能先放、柴发补缺额（无最小负载，只记 `GEN_BELOW_MIN`）”分配，下一段才改按策略，结果随步长变化（示例 P90_re@4217 h 事件 EENS 在 Δt = 1 h / 0.25 h 下为 1.0442 / 0.4779 MWh，v0.23 两者都是 0.2957 MWh）。新增原则“**步长不改变调度语义**”（5.1）。影响：示例 `batch_p_curves.json` 1 943 个窗口组合中 85 个指标变化（EENS 只降不升，49 个下降，最多 0.748 MWh），全年基准不变；最恶劣事件 `WORST_EVENT` 由 P90_re@4217 h 换为 TMY@4167 h（原两者 EENS 只差 10⁻⁴ MWh），`MAX_IMPORT_EVENT` 不变；全部 18 处 I 态低于最小负载的段消失。**所有产物的格式不变**（列、键、码表、契约版本 2、交付包 balance-output.v1），只有数值与行数（如运行方式条数）变化。一周样例包 `examples/m7_package/out` 的 window 包重新生成（例 31 (c) 重推），year 包内容不变。例 44 |
 
 ## 0 结论
 
@@ -140,7 +141,7 @@ flowchart LR
 **黑启动成功后的预留门槛**（v0.9 确认）：同一次停电中 M08 之后，孤网放电下限和 M11 门槛从 SOC_bs 降为 `blackstart.soc_min`（默认 = SOC_min），直到电网恢复（M04 / M06 / M10）为止。预留在黑启动中已经用过，不再为第二次尝试保留；M11 再次触发后，因 SOC ≤ `blackstart.soc_min`，M07 记 `BLACKSTART_RESERVE_INSUFFICIENT`，不再尝试。条件 ③ 因此只要求 B 结束时 SOC 高于 `blackstart.soc_min`，否则 M08 后会在同一时刻再次 M11（`blackstart.soc_min` > SOC_min 时才可能出现，例 26f）。
 
 **柴发在线时的预留门槛**（v0.13，第 16 节问题 15 确认）：孤网中柴发已投运（`gen_state = ON`）且至少有 1 台未故障时，储能放电下限和 M11 门槛也降为 `blackstart.soc_min`。理由：黑启动预留只在“没有其他构网电源、孤网会全黑”时才有用；柴发在线时孤网不会全黑，守着 SOC_bs 只是让重要负荷多缺供。
-- 生效时刻：段起点柴发已 ON；或本段按需紧急启动（`GEN_START_DEFICIT`，启动延时 0）时，在同一时刻重算门槛并重新分配本段，不等下一个步长。
+- 生效时刻：段起点柴发已 ON；或本段按需紧急启动（`GEN_START_DEFICIT`，启动延时 0）时，在同一时刻重算门槛并重新分配本段，不等下一个步长。✏️ v0.23 起重新分配时柴发按**已投运**处理（先按出力策略定设定值，见 5.2 第 2 步、5.4）；v0.22 及以前只换门槛，本段仍按模板链分配。
 - 失效：柴发停机（`GEN_STOP_SOC`、离开 I）或全部故障时，门槛回到 SOC_bs（若本次停电未黑启动成功）。此时 SOC 若已低于 SOC_bs 且无柴发可运行，即 M11；预留已在柴发在线时用掉，M07 多半记 `BLACKSTART_RESERVE_INSUFFICIENT`（例 28b、28c）。
 - 不影响：G 态仍守 SOC_bs（问题 3）；可行域 B 与 9.4 本来就只用物理窗口 [SOC_min, SOC_max]。
 
@@ -195,6 +196,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 ### 5.1 步长与事件切分
 - 默认 Δt = 1 h，可选 15 min。曲线在一个步长内视为常数。
+- 🆕 **步长不改变调度语义**（v0.23，已确认）：Δt 只决定曲线分辨率和切分网格，不得改变 L1 / L2 规则本身。同一物理状态（模式、柴发是否投运、门槛）在任何时刻都按同一规则分配；L2 动作在某一时刻改变了边界（如柴发投运、门槛降低），从该时刻起按新边界重新分配本段，而不是沿用旧边界直到下一个步长边界。检验方法：同一曲线（小时内不变）在 Δt = 1 h 与 0.25 h 下各算一次，状态轨迹、各段功率与电量指标应一致（例 44）。v0.23 按此原则修正了柴发按缺额紧急启动的一段；其他规则发现违反时按同一原则处理，并在第 15 节登记。
 - 事件不受步长约束：把事件开始、结束、再并网延时到期等时刻插入时间轴，将当前步切成若干段，逐段积分电量。
 - **动态切分点**（L2 在运行中生成）：柴发启动完成 t_on + t_start、最小运行时间到期 t_on + T_run,min、非重要负荷最短停电时间到期、再并网时刻、计划离网预充窗口起点 t_h − prep_h；B 态各级边界 t_B + k·T_bs/N、新能源并入 t_B + T_enter、黑启动重试时刻 t_M09 + retry_interval。
 - **时刻容差**（v0.18）：相距不到 T_TOL = 10⁻⁷ h（0.36 ms）的切分点合并为同一时刻；所有时限比较（再并网、M08、重试间隔、柴发就绪 / 最小运行、负荷恢复、新能源并入、预充窗口、事件生效）都用同一容差，交付包映射事件时刻也用它（`events.T_TOL`、`Event.on`）。v0.17 合并切分点用 10⁻⁷ h、守卫比较用 10⁻⁹ h，动态时限与某个事件时刻相距 10⁻⁹–10⁻⁷ h 时守卫在该切点不触发、时限又被丢弃，推迟到下一个步长边界（例 35b）。
@@ -204,7 +206,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 ### 5.2 单段分配算法
 1. 计算净负荷 P_net = P_imp + P_non·s − P_RE，其中 s 为非重要负荷是否在投（1/0）。
-2. 若 I 态且柴发已投运（`gen_on`），先按出力策略确定柴发设定值 P_gen⁰（见 5.4），残差 r = P_net − P_gen⁰ 交给模板链；否则 r = P_net。
+2. 若 I 态且柴发已投运（`gen_on`），先按出力策略确定柴发设定值 P_gen⁰（见 5.4），残差 r = P_net − P_gen⁰ 交给模板链；否则 r = P_net。✏️ 本段因缺额按需紧急启动（`GEN_START_DEFICIT`，启动延时 0）时，柴发自段起点即视为已投运，本段按本步重新分配（v0.23）。
 3. 若 r > 0（缺额），按模板 `chain[mode].deficit` 依次分配，每项受其门槛（gate）和容量上限约束；`gen` 动作只用剩余台数的余量。
 4. 若 r < 0（盈余），按 `chain[mode].surplus` 依次分配，然后弃电（以新能源出力为上限）；若仍有剩余（只可能来自最小负载运行的柴发），柴发降到最小负载以下并记 `GEN_MIN_LOAD_FORCED`。
 5. 兜底（固定、不可配置）：缺额仍未补齐时，整块切除非重要负荷；切多出的部分记为**过切量**，并按分配顺序**倒序**回退已分配的电源出力（含第 2 步的 P_gen⁰），保证 ΣP = 0；切除后仍不足的部分记为重要负荷缺供。
@@ -224,13 +226,13 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 ### 5.4 柴发（N 台同型）
 - 可用台数 = N_duty − 故障台数 + min(故障台数, N_standby)（备用只在常用故障时补位，N-1）。
 - G 态是否允许柴发补缺由 `allow_in_G` 决定；禁用时直接进入兜底。G 态柴发只作按需补缺、不受启停守卫管理；启动延时 > 0 时 G 态不调用柴发。
-- 单台最小负载率 `p_min_pu`（柴发默认 0.3）。出力低于 n·p_min_pu·P_unit 时记 `GEN_BELOW_MIN`。
+- 单台最小负载率 `p_min_pu`（柴发默认 0.3）。出力低于 n·p_min_pu·P_unit 时记 `GEN_BELOW_MIN`。✏️ v0.23 起 I 态只在盈余无人吸收、柴发被迫降到最小负载以下（`GEN_MIN_LOAD_FORCED`）时出现；G 态补缺（`allow_in_G = true`）不受最小负载约束，只记码（第 15 节）。
 - **L2 启停守卫（I 态）**——全站一个状态 OFF / STARTING / ON：
 
 | 守卫 | 条件 | 动作 | 原因码 |
 |---|---|---|---|
 | 按 SOC 启机 | OFF，可用台数 > 0，SOC ≤ SOC_start（含入孤网时已低于） | t_start = 0 立即 ON；否则 STARTING，t + t_start 时 ON | `GEN_START_SOC`、`GEN_READY` |
-| 按缺额启机 | OFF，储能补不上缺额：t_start = 0 时本段按需调用并置 ON；t_start > 0 时出现切负荷 / 缺供即 STARTING | 同上 | `GEN_START_DEFICIT` |
+| 按缺额启机 | OFF，储能补不上缺额：t_start = 0 时本段按需调用并置 ON，✏️ 同一时刻按出力策略重新分配本段（v0.23，开机台数 n 按净负荷定，可一次开多台）；t_start > 0 时出现切负荷 / 缺供即 STARTING | 同上 | `GEN_START_DEFICIT` |
 | 最小运行时间 | ON 后 T_run,min 内不停机 | 到期时刻插入切分点 | — |
 | 按 SOC 停机 | ON，已满 T_run,min，SOC ≥ SOC_stop（load_following）或 ≥ soc_set（cycle_charging） | OFF | `GEN_STOP_SOC` |
 | 模式退出 | 离开 I（M04、M05、M11） | OFF（假设可软停 / 并网后卸载） | `GEN_STOP_MODE` |
@@ -293,8 +295,8 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | G | `storage_first` 储能优先 | 储能放 → 下网 → 柴发（可选） | 储能充 → 上网 → 弃电 |
 | G | `grid_first` 电网优先 | 下网 → 储能放 → 柴发（可选） | 上网 → 储能充 → 弃电 |
 | G | `reserve_first` 孤网备用优先 | 储能放（仅 SOC ≥ SOC_isl）→ 下网 → 柴发（可选）→ 下网回充到 SOC_isl | 储能充 → 上网 → 下网回充到 SOC_isl → 弃电 |
-| I | `load_following` 负荷跟随 | 储能放 → 柴发补缺额；柴发投运后按 5.4 跟随净负荷 | 储能充 → 弃电 |
-| I | `cycle_charging` 循环充电 | 储能放 → 柴发；柴发投运后已开机组尽量满发，给储能充到 soc_set | 储能充 → 弃电 |
+| I | `load_following` 负荷跟随 | 柴发未投运：储能放 → 柴发（储能补不上即按缺额启机）；✏️ 柴发投运后（含启机的那一刻，v0.23）按 5.4 跟随净负荷 | 储能充 → 弃电 |
+| I | `cycle_charging` 循环充电 | 储能放 → 柴发；✏️ 柴发投运后（含启机的那一刻，v0.23）已开机组尽量满发，给储能充到 soc_set | 储能充 → 弃电 |
 
 **物理约束**：在 I 态，构网储能在物理上是平衡节点。模板只能决定柴发怎么出力，不能把储能排到柴发后面。
 **枚举约束**：不枚举动作的全排列（n 个动作有 n! 种）。枚举范围是预设模板、面板中新建的模板，以及少数门槛档位。
@@ -536,7 +538,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 - 总和比较只能用共有组合；全集的总和受细扫起点变化影响，不可直接比。
 - 余下的 1 590 个缺供组合中，168 个 margin < 0（SOC 本来就不够），其余 margin ≥ 0 仍缺供，原因是“必要不充分”：非重要负荷先用掉一部分电量（缺额兜底才切）、柴发故障期间的功率缺口。
 
-### 9.5 8760 h 有功功率表 `p_curves.csv`（v0.20；✏️ v0.22 扩展）
+### 9.5 8760 h 有功功率表 `p_curves.csv`（v0.20；v0.22 扩展）
 
 **目的**：把各类场景的关键结果收进**一张** 8760 h 表，作为后续潮流计算的前置条件与中间结果。与拓扑解耦：按元件类别汇总，不含母线归属、无功和平衡节点。**不属于交付包**，balance-output.v1 不变。
 
@@ -548,7 +550,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `worst_event` | true | 是否加一组最恶劣事件列 `WORST_EVENT` |
 | `max_import_event` | true | 是否加一组下网峰值最大事件列 `MAX_IMPORT_EVENT` |
 | `curtail_split` | `pro_rata` | 弃电分摊到 PV / WT 的方法，同 10.5 |
-| `rep_min_dt_h` 🆕 | null | 运行方式代表时段的最短时长（h，> 0；v0.22，问题 21 方案 D），只作用于 `p_curves_mode_reps.csv`，见 9.5.1；null = 不设门槛 |
+| `rep_min_dt_h` | null | 运行方式代表时段的最短时长（h，> 0；v0.22，问题 21 方案 D），只作用于 `p_curves_mode_reps.csv`，见 9.5.1；null = 不设门槛 |
 
 **列组**：
 - 每个 batch 场景（`scenarios` 与 `stress` 生成的全部场景，按 batch 中的顺序）一组**基准**列（无事件）。例 `examples/m5_batch/batch_p_curves.json`：`TMY`（典型年）、`P90_re`（新能源小年）、`P10_re`（新能源大年）、`TMY+low_re3d`（风光同枯 3 天压力窗口）。
@@ -576,7 +578,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 - 同类元件分布在多个母线时，由潮流侧按额定容量等规则拆分；本表不做。
 - horizon 须为整小时。
 
-#### 9.5.1 第 2 步输入扩展（v0.22）🆕
+#### 9.5.1 第 2 步输入扩展（v0.22）
 
 **定位**：第 2 步（典型运行断面提取）只读本步的 `p_curves.csv` 与 `batch_summary.json` 的 `p_curves` 块，不再读逐场景交付包；模板、场景、最恶劣事件的选择在本步完成。第 2 步按“第 1 层状态 + 各电源投运标志”分层，每层取极值断面并聚类（权重 = 小时数），并保证每种运行方式至少一张断面。本扩展只**新增**列与文件，原 7 列逐字节不变（自检 P6）。
 
@@ -701,8 +703,8 @@ window 组的窗口：压力窗口场景取 [窗口起点, 恢复段结束)（�
 | `sections.json` | （`batch` 输出）断面列表：`tag, score, combo, t_h, dt_h, mode, p_*, n_gen_on, soc_total_end, flags, events` |
 | `combos.csv` | （`batch` 输出）每个组合一行：`scenario, template, plan`、9.2 所列指标、`min_soc`；v0.12 增加 `soc_req, soc_start, soc_margin, event_status`（基准组合为空） |
 | `p_curves.csv` | （`batch` 输出，有 `p_curves` 块时，v0.20）每小时一行，每个场景一组 7 列有功功率 + ✏️ 7 列状态（v0.22），见 9.5、9.5.1 |
-| `p_curves_modes.csv` 🆕 | （同上，v0.22）运行方式清单：每组每种（第 1 层状态, 4 个投运标志）一行，见 9.5.1 |
-| `p_curves_mode_reps.csv` 🆕 | （同上，v0.22）运行方式代表时段：每种方式按放电 / 充电 / 下网 / 上网最大各一段，长表，见 9.5.1 |
+| `p_curves_modes.csv` | （同上，v0.22）运行方式清单：每组每种（第 1 层状态, 4 个投运标志）一行，见 9.5.1 |
+| `p_curves_mode_reps.csv` | （同上，v0.22）运行方式代表时段：每种方式按放电 / 充电 / 下网 / 上网最大各一段，长表，见 9.5.1 |
 | `batch_summary.json` | （`batch` 输出）`timing`（总耗时、组合数、上界、窗口运行次数等）、`distributions`（v0.12 增加 `soc_margin`、`event_status`）、`scenarios`（各场景取用的年份、TMY 各月来源年、压力窗口位置）；`p_curves`（v0.20，见 9.5；✏️ v0.22 增加 `registry`、`modes_file`、`checks` 与各组的类别、窗口、概率，见 9.5.1） |
 
 ### 10.3 前端面板契约（JSON Schema）
@@ -970,7 +972,7 @@ fsm_mg/
   feasibility.py  # 可行域 B：功率框、SOC 可达带前向 / 反向递推、越界核对
   scenarios.py    # 气象年选择（Pxx、TMY-FS）、压力窗口查找与嵌入、负荷增长
   batch.py        # 组合枚举、组合上限、精确窗口拼接、包络、分布、多进程；按 9.3 批量导出交付包（v0.16）
-  pcurves.py      # 8760 h 有功功率表（v0.20）；✏️ 状态 / 投运标志 / SOC 列、运行方式清单、额定值表、自检（v0.22）
+  pcurves.py      # 8760 h 有功功率表（v0.20）；状态 / 投运标志 / SOC 列、运行方式清单、额定值表、自检（v0.22）
   sections.py     # 断面标签（批算辅助输出）
   package.py      # balance-output.v1 写出：元件登记、状态码、列映射、事件与 PRE / POST 快照、窗口级与基准比对（v0.14 已实现）
   checks.py       # 交付包 10 项自检 + 附加项；可单独对已有目录运行（v0.14 已实现）
@@ -992,7 +994,7 @@ tests/fixtures/
 
 ## 12 验算案例
 
-例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 与例 28 由 `tests/test_k16.py`、例 29 由 `tests/test_event_soc.py`、例 30 由 `tests/test_m6.py`、例 31 由 `tests/test_m7.py`、例 32 由 `tests/test_gf_headroom.py`、例 33 由 `tests/test_m7b.py`、例 34 由 `tests/test_k16.py`、例 35 由 `tests/test_v018_review.py`、例 36 由 `tests/test_v019_event_order.py`、例 37 由 `tests/test_p_curves.py`、🆕 例 43 由 `tests/test_p_curves_states.py`、例 38 由 `tests/test_m7.py`、例 39–42 由 `tests/test_m8_api.py` 与 `tests/test_m8_server.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上，v0.12 起还要求没有 M03 / M05 / M09），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
+例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 与例 28 由 `tests/test_k16.py`、例 29 由 `tests/test_event_soc.py`、例 30 由 `tests/test_m6.py`、例 31 由 `tests/test_m7.py`、例 32 由 `tests/test_gf_headroom.py`、例 33 由 `tests/test_m7b.py`、例 34 由 `tests/test_k16.py`、例 35 由 `tests/test_v018_review.py`、例 36 由 `tests/test_v019_event_order.py`、例 37 由 `tests/test_p_curves.py`、例 43 由 `tests/test_p_curves_states.py`、🆕 例 44 由 `tests/test_v023_emergency_start.py`、例 38 由 `tests/test_m7.py`、例 39–42 由 `tests/test_m8_api.py` 与 `tests/test_m8_server.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上，v0.12 起还要求没有 M03 / M05 / M09），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
 
 **例 1 并网盈余，储能优先（储能充电被能量截断）**
 P_imp = 1.5，P_non = 0.5，P_RE = 3.0 → P_net = −1.0 MW。储能 P_rated = 0.8 MW，E = 4 MWh，SOC = 0.90，SOC_max = 0.95，η_ch = 0.95；上网限值 0.5 MW。
@@ -1233,7 +1235,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 数据：`examples/m7_package`（合成一周，Δt = 1 h）。储能 2 MW / 8 MWh，SOC₀ = 0.6，η = 0.95，SOC 窗口 [0.1, 0.95]，SOC_isl = 0.5；柴发 2 × 1 MW 常用、无备用，p_min = 0.3；下网 / 上网限值 5 / 2 MW；模板 `reserve_first__load_following`；第 114 h 起非计划离网 12 h，第 116 h 起 1 台柴发故障 6 h。
 - (a) 两个包 C01–C10、X1–X4 全部通过；两个包的 elements.json、states.json 逐字节相同（`rated_MW` 取全组曲线最大值）。
 - (b) 恢复段：基准在第 6 天 130 h 充到 SOC_max，138 h 放回 SOC_isl；压力周离开窗口（132 h）时 SOC = 0.5，从 132 h 起充电，两条曲线到 134 h 才重合 → `recovery_end_min` = 8 040。窗口起点（84 h）之前的行与基准完全相同。
-- (c) 手算（window 包，116 h）：1 台柴发故障，柴发 1.0 MW，储能从 SOC = 0.125329 以 1.7084 MW 放电到 SOC_min，τ = (0.125329 − 0.1) × 8 × 0.95 / 1.7084 = 0.112679 h，下一区间从 6 966.7607 min 开始；该区间 `binding` 含 `SOC_MIN;DG_P_LIMIT`。之后仅 1 台柴发（1 MW）带岛：非重要负荷 0.8 MW 整块切除，重要负荷缺供 2.1335 − 1.0 − 0.2251（风电）= 0.9084 MW，`binding` = `SOC_MIN;DG_P_LIMIT;SHED;UNSERVED`，参考源仍为 ESS（PCS 在线、P = 0）。
+- ✏️ (c) 手算（window 包，v0.23 重推）：114 h 离网，SOC = 0.5 > SOC_start，P_net = 2.3741 + 0.8 − 0.1988 = 2.9753 MW 超过储能 2.0 MW → 按缺额启机，同一时刻按 load_following 分配：n = min(2, ⌈2.9753⌉) = 2，柴发 2.0 MW、储能 0.9753 MW（v0.22 为储能 2.0 + 1 台柴发 0.9753）；115 h 柴发 2.0、储能 0.8475；SOC(116 h) = 0.5 − (0.9753 + 0.8475) / (0.95 × 8) = 0.260158。116 h 1 台柴发故障，柴发 1.0 MW，储能以 1.7084 MW 放电到 SOC_min，τ = (0.260158 − 0.1) × 8 × 0.95 / 1.7084 = 0.712480 h，下一区间从 7 002.7488 min 开始；该区间 `binding` 含 `SOC_MIN;DG_P_LIMIT`。之后仅 1 台柴发（1 MW）带岛：非重要负荷 0.8 MW 整块切除，重要负荷缺供 2.1335 − 1.0 − 0.2251（风电）= 0.9084 MW，`binding` = `SOC_MIN;DG_P_LIMIT;SHED;UNSERVED`，参考源仍为 ESS（PCS 在线、P = 0）。
 - (d) events.csv：`EV01` UNPLANNED_ISLANDING @ 6 840 min（G → I，M01 并入）、`EV02` DG_UNIT_FAIL @ 6 960（I → I_DG_N1）、`TR_M04_7565` RECONNECT @ 7 565（= 126 h + T_enter 300 s，I → G）；snapshots 每个事件 PRE / POST 各一行，两侧 SOC 相同。
 - (e) 篡改即检出：窗口级包恢复段之后某行改 P__GRID 与非重要负荷各 +0.01 MW（保持残差为 0）→ 只有 C09 不通过；年级包某个 `on__DG = 0` 的区间写 P__DG = 0.5、某孤网区间清空参考源、首行写 `EV99` → C01、C04、C07、C08 不通过。
 - (g) 弃电按可用出力比例分摊（year 包，600 min，G 态）：盈余 = 4.3301 + 2.4919 − 2.3741 − 0.8 = 3.6479 MW；储能已满（P = 0），上网限值 2.0 MW → 弃电 1.6479 MW；PV 分摊 1.6479 × 4.3301 / 6.8220 = 1.045965 MW，WIND 0.601935 MW；`binding` = `PCC_EXPORT_LIMIT;SOC_MAX;CURTAIL`。
@@ -1318,7 +1320,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - 42c 带 BOM、CRLF 的文件能读；不改动直接保存时不写盘；改动后写出无 BOM、LF、中文正常。
 - 42d 文件分类：batch 只读，交付包导出规格不当作 batch。42e、42f 输出格式与未改动值的保持；`pyproject.toml` 的打包清单含 `fsm_mg.ui` 与 `static/*`。
 
-**例 43 第 2 步输入扩展**（9.5.1，v0.22，`tests/test_p_curves_states.py`）🆕
+**例 43 第 2 步输入扩展**（9.5.1，v0.22，`tests/test_p_curves_states.py`）
 batch 同例 37（模板只取 `reserve_first__load_following`，`package.probability` 填 P90_re = 0.1、`export_top = 0`）；D / B 覆盖用 `examples/m3_blackstart`（48 h，离网 20 h，M11 停机进 D，黑启动 B，复网）。
 - 43a 每组 14 列（7 P + 7 状态），共 1 + 6 × 14 = 85 列；`checks` P1–P8 全部通过；`reps_file`、`rep_min_dt_h = null` 写入 summary。
 - 43b hour + 7 P 列的投影与冻结的 v0.21 写出函数逐字节相同，`p_columns_sha256` 一致。
@@ -1334,11 +1336,18 @@ batch 同例 37（模板只取 `reserve_first__load_following`，`package.probab
 - 43l 手造分段：放电只出现在 0.1 h 段、门槛 0.5 h → 退回并标 1；充电最大与下网最大同一段 → 一行 `BESS_CH_MAX;IMPORT_MAX`；D 方式无交换 → `IDLE` 取最长段；窗口 [0.5, 1.5) 截取后代表段为截取的 0.5 h 段片。
 - 43m 并列：放电同为 2.0 MW 的 0.01 h（\|P_GRID\| 大）、0.8 h、0.8 h 三段 → 取 1.0 h 起的 0.8 h 段（较长，再取最早）；下网最大本身是 0.01 h 段时仍选它（不设门槛不排除）。
 
-手算核对（示例 `examples/m5_batch/batch_p_curves.json`，气象 `make_weather.py` 默认 6 年；`WORST_EVENT` = P90_re，非计划离网 4217 h 起 8 h + 1 台柴发 4219 h 起故障 4 h，`window_h` = [4217, 4227)）：
-- **含离网的小时 4225**：引擎段 [4225, 4225.083333) I 态、柴发 ON（P_DG 1.5649 MW，再并网延时 5 min）；[4225.083333, 4226) G 态、柴发 OFF、储能 −2.0 MW 回充、下网 3.8649 MW、段末 SOC 0.317708。G 占 0.916667 h > I 占 0.083333 h → STATE = G；状态 I→G 且柴发 1→0 → MIXED = 1；取 G 下的组合 → ON = (PV 1, WT 1, BESS 1, DG 0)；小时末 = 段末 → SOC = 0.317708。表中一致。顺带：P_GRID = 3.8649 × 0.916667 = 3.542825，P_DG = 1.5649 × 0.083333 = 0.130408（即上面“MIXED = 1 时 P 与 ON_* 不自洽”的实例）。纯孤网小时 4218：一段 I、柴发 ON → STATE = I，MIXED = 0，ON = (1, 1, 1, 1)，SOC = 0.114289，P_GRID = 0。
-- **运行方式 duration_h**：`WORST_EVENT` 的 (I, 1, 1, 1, 1) 从 4217 到 4225.083333 = 8.083333 h，共 11 段（4217、4218、4219 两段（4219.111913 SOC 到 soc_min 切段）、4220 两段、4221–4224 四段、4225 首段）；(G, 1, 1, 1, 0) = 4225.083333→4227 = 1.916667 h，3 段；合计 10 h = 窗口长度。`MAX_IMPORT_EVENT`（[3947, 3958)）：(I, 柴发 0) 3947→3951.384287 = 4.384287 h（5 段），(I, 柴发 1) 3951.384287→3955.083333 = 3.699046 h（6 段），(G) 3955.083333→3958 = 2.916667 h（4 段），合计 11 h。表中一致。
-- **代表时段表**（问题 21）：`WORST_EVENT` 的 G 方式（复网后 [4225.083333, 4227)，3 段）中，充电最大 −2.0 MW 与下网最大 3.8649 MW 同时出现在 [4225.083333, 4226)（0.916667 h）与 [4226, 4226.767544)（0.767544 h）两段，按 E 两项都取较长的前一段，故一行 `BESS_CH_MAX;IMPORT_MAX`（4226.767544 起 SOC 回到 0.5，P_BESS = 0、下网 1.8649 MW）；该方式从不放电、从不上网，无另两项。原 `p_curves_modes.csv` 中同一方式的 `rep_*` 按 P_BESS 最大选到 [4226.767544, 4227) 的空闲段（P_BESS = 0、下网 1.8649 MW），即问题 21 所指的缺陷。`MAX_IMPORT_EVENT` 的 G 方式：下网 4.0 MW（并网点限值）出现在 [3955.083333, 3956)（0.916667 h）与 [3956, 3957)（1.0 h）两段，按 E 取较长的 3956 h 段。
+✏️ 手算核对（v0.23 重推；示例 `examples/m5_batch/batch_p_curves.json`，气象 `make_weather.py` 默认 6 年；`WORST_EVENT` = TMY，非计划离网 4167 h 起 8 h + 1 台柴发 4169 h 起故障 4 h，`window_h` = [4167, 4177)。v0.22 的 `WORST_EVENT` 为 P90_re@4217 h，v0.23 修正紧急启机段后其 EENS 由 1.044156 降为 0.295729 MWh，排到 TMY@4167 h（1.044048 MWh）之后）：
+- **含离网的小时 4175**：引擎段 [4175, 4175.083333) I 态、柴发 ON（2 台，P_DG 1.5526 MW，再并网延时 5 min）；[4175.083333, 4176) G 态、柴发 OFF、储能 −2.0 MW 回充、下网 3.8526 MW、段末 SOC 0.317708。G 占 0.916667 h > I 占 0.083333 h → STATE = G；状态 I→G 且柴发 1→0 → MIXED = 1；取 G 下的组合 → ON = (PV 1, WT 1, BESS 1, DG 0)；小时末 = 段末 → SOC = 0.317708。表中一致。顺带：P_GRID = 3.8526 × 0.916667 = 3.53155，P_DG = 1.5526 × 0.083333 = 0.129383（即上面“MIXED = 1 时 P 与 ON_* 不自洽”的实例）。纯孤网小时 4170：一段 I、柴发 ON → STATE = I，MIXED = 0，ON = (1, 1, 1, 1)，SOC = 0.12775，P_GRID = 0。该事件柴发由 SOC 降到 SOC_start（4168.464451 h，`GEN_START_SOC`）启动，不是按缺额启机。
+- **运行方式 duration_h**：`WORST_EVENT` 的 (I, 柴发 0) 4167→4168.464451 = 1.464451 h（2 段：4167、4168 首段至 SOC_start 穿越切段）；(I, 1, 1, 1, 1) 4168.464451→4175.083333 = 6.618882 h，共 11 段（4168 后段、4169 两段（最小运行时间到期切段）、4170、4171 两段（4171.208296 SOC 到 soc_min 切段）、4172 两段、4173、4174、4175 首段）；(G, 1, 1, 1, 0) = 4175.083333→4177 = 1.916667 h，3 段；合计 10 h = 窗口长度。`MAX_IMPORT_EVENT`（[3947, 3958)，v0.23 不变）：(I, 柴发 0) 3947→3951.384287 = 4.384287 h（5 段），(I, 柴发 1) 3951.384287→3955.083333 = 3.699046 h（6 段），(G) 3955.083333→3958 = 2.916667 h（4 段），合计 11 h。表中一致。
+- **代表时段表**（问题 21）：`WORST_EVENT` 的 G 方式（复网后 [4175.083333, 4177)，3 段）中，充电最大 −2.0 MW 出现在 [4175.083333, 4176)（0.916667 h）与 [4176, 4176.767544)（0.767544 h）两段，按 E 取较长的前一段 → `BESS_CH_MAX` @ 4175.083333；下网最大 3.8696 MW 只在 [4176, 4176.767544) → `IMPORT_MAX` @ 4176（v0.22 示例中两项落在同一段、合并为一行 `BESS_CH_MAX;IMPORT_MAX`，合并规则见例 43l）；该方式从不放电、从不上网，无另两项。原 `p_curves_modes.csv` 中同一方式的 `rep_*` 按 P_BESS 最大选到 [4176.767544, 4177) 的空闲段（P_BESS = 0、下网 1.8696 MW），即问题 21 所指的缺陷。`MAX_IMPORT_EVENT` 的 G 方式：下网 4.0 MW（并网点限值）出现在 [3955.083333, 3956)（0.916667 h）与 [3956, 3957)（1.0 h）两段，按 E 取较长的 3956 h 段。
 
+
+**例 44 按缺额紧急启机与步长无关**（5.1、5.4，v0.23，`tests/test_v023_emergency_start.py`）🆕
+数据：储能 2.0 MW / 8 MWh，SOC₀ = 0.5，η = 0.95；柴发 2 × 0.8 MW 常用、无备用，p_min = 0.3，SOC_start = 0.3，`allow_in_G = false`；模板 `reserve_first__load_following`；0 h 起非计划离网（覆盖全程 3 h）；P_imp = 2.1 MW 恒定，无新能源、无非重要负荷；黑启动启用 / 不启用各算一次。
+- (a) 0 h：SOC = 0.5 > SOC_start，柴发停机；储能 2.0 MW 补不上 2.1 MW → 按缺额启机（`GEN_START_DEFICIT`），同一时刻按 load_following 分配：n = min(2, ⌈2.1 / 0.8⌉) = 2，P_gen = clip(2.1, 2 × 0.24, 1.6) = 1.6 MW，储能 0.5 MW；全程不变，无 `GEN_BELOW_MIN`、无缺供。
+- (b) SOC(3 h) = 0.5 − 3 × 0.5 / (0.95 × 8) = 0.302632（未穿越 SOC_start），柴发电量 4.8 MWh；Δt = 1 h 与 0.25 h 逐段功率与电量相同。
+- (c) 对照 v0.22：启机段仍按模板链分配，储能 2.0 MW + 1 台柴发 0.1 MW（12.5 %，`GEN_BELOW_MIN`），持续一个整步长（1 h 或 0.25 h），下一段才改为柴发 1.6 + 储能 0.5，SOC(3 h) 在 Δt = 1 h / 0.25 h 下为 0.105263 / 0.253289；本例在 v0.22 代码上 4 项全部不通过。
+- (d) 示例批算（`batch_p_curves.json`，6 年合成气象）：v0.22 下 18 个窗口组合各有 1 段（1 h）I 态低于最小负载，全部在离网瞬间按缺额启机；v0.23 为 0。P90_re@4217 h 事件直接调用引擎、绕过 Schema 的步长枚举试算：v0.22 的 EENS 在 Δt = 1 h、0.5 h、0.25 h、5 min 下为 1.0442、0.6618、0.4779、0.3565 MWh，随 Δt → 0 收敛到 v0.23 的 0.2957 MWh（各步长相同）。
 ## 13 标准依据
 
 | 标准 | 用途 | 说明 |
@@ -1418,6 +1427,8 @@ batch 同例 37（模板只取 `reserve_first__load_following`，`package.probab
 - 1 h 步长内曲线视为常数；分钟级的桥接过程只体现为事件切分后的分段电量，不代表动态过程。
 - 柴发启动延时已加入（`t_start_h`，默认 0 = 即时可用）；启动延时 > 0 时，G 态不调用柴发，I 态只能等启动完成，期间缺额走兜底（可能触发 M05）。
 - 柴发按全站一个启停状态处理，台数按需变化不受最小运行时间约束（只约束“全站停机”）；离开 I 态时柴发即停，不计并网后卸载过程。
+- 🆕 启动延时为 0 时按缺额启机即按出力策略带载（v0.23）：非计划离网瞬间柴发可能一次带到 n·P_unit（例 44 为 1.6 MW），即假设柴发能瞬时启动并承受该突加负载；实际的启动时间（通常 10 s 级）、突加负载能力分级与期间储能的瞬时补位属于 Step 5–8 的暂态校核。需要在电量层面体现启动时间时设 `t_start_h` > 0。
+- 🆕 G 态柴发补缺（`allow_in_G = true`）不受最小负载约束、也不受启停守卫管理，可能出现低于 `p_min_pu` 的出力（记 `GEN_BELOW_MIN`，交付包 `binding` 含 `DG_MIN_LOAD`）。
 - 计划离网不建模 PCC 交换功率预调（GB/T 33589 第 10.3.2 条的 5% 要求）和调度许可。
 - 黑启动只核能量与功率，不核步序、冲击电流、变压器励磁涌流和频率暂降；这些属于 Step 5–8 的暂态校核。B 内阶梯离散只保证各级电量与线性斜坡一致，级内功率与斜坡有偏差（最大 0.5/N·P_imp）。
 - 前瞻准入用曲线本身作完美预测（实际工程是带误差的功率预测），设备边界（降额、新能源骤降、柴发故障）取判定时刻的值、预演期间不变；在 M11 提交时刻和其后各段起点（至少每个步长）判定，不在步长内部搜索最早可行时刻：首次判定与步长无关（v0.17），但等待期间的通过时刻仍可能随步长变化（例 34：1 h 步长 3.0 h、15 min 步长 2.5 h）。`simple` 口径只比较当前步的 P_RE 与 P_imp，不含 legacy 的“最小充电功率”项。
@@ -1472,5 +1483,6 @@ batch 同例 37（模板只取 `reserve_first__load_following`，`package.probab
 | B 态 | 只由储能建压，柴发 M08 后参与 | 一致 | 不变 |
 
 20. **运行时才做的两项检查是否并入第 2 层**（v0.21 关闭，已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` → 并入第 2 层，作为错误（只取决于配置本身，结论确定）；曲线行数不少于 horizon → 只作提醒（依赖外部文件，曲线常在 case 之后生成或替换，保存时拦截会妨碍“先配参数、后补曲线”）。两项在 `run` 时仍检查。不改计算结果；`cycle_charging` 与 I.surplus 矛盾的文件 `schema validate` 由通过变为不通过（示例与 6 个预设均不触发）。例 39f、39g。
-21. 🆕 **p_curves 运行方式代表时段的选取**（v0.22 关闭，已确认）：方案 C + E，D 为可选参数。另出 `p_curves_mode_reps.csv`：每种方式按放电最大、充电最大、下网最大、上网最大各取一段（只取生效的指标，无一生效时 `IDLE`），并列先比时长；可选门槛 `p_curves.rep_min_dt_h`（默认 null）。原 `p_curves_modes.csv` 与 `p_curves.csv` 逐字节不变（9.5.1，例 43j–43m）。
-22. 🆕 **事件组的 `probability` 与柴发在线台数**（v0.22 关闭，已确认）：(a) 事件组 `probability` 固定为 null（逐一校核，不参与概率加权；交付包不改，口径差异已在 9.5.1 注明）；(b) 柴发在线台数与第 2 层状态码本步不加，移交第 2 步（断面抽取）处理。
+21. **p_curves 运行方式代表时段的选取**（v0.22 关闭，已确认）：方案 C + E，D 为可选参数。另出 `p_curves_mode_reps.csv`：每种方式按放电最大、充电最大、下网最大、上网最大各取一段（只取生效的指标，无一生效时 `IDLE`），并列先比时长；可选门槛 `p_curves.rep_min_dt_h`（默认 null）。原 `p_curves_modes.csv` 与 `p_curves.csv` 逐字节不变（9.5.1，例 43j–43m）。
+22. **事件组的 `probability` 与柴发在线台数**（v0.22 关闭，已确认）：(a) 事件组 `probability` 固定为 null（逐一校核，不参与概率加权；交付包不改，口径差异已在 9.5.1 注明）；(b) 柴发在线台数与第 2 层状态码本步不加，移交第 2 步（断面抽取）处理。
+23. 🆕 **柴发按缺额紧急启机那一段的分配次序**（v0.23 关闭，已确认方案 A）：第 2 步读 v0.22 p_curves 时发现 `WORST_EVENT` 孤网起始小时柴发负载率仅 2.8 %（储能满放 2.0 MW、1 台柴发补 0.0224 MW）。原因是该段沿用柴发未投运的边界、按模板链分配，下一段才改按出力策略，结果随步长变化。备选：A 启机同一时刻按已投运重新分配本段（与 Δt → 0 的极限一致，消除步长依赖）；B 只给链中的柴发动作加最低负载下限（新增约束，步长依赖仍在）；0 引擎不改、由第 2 步按 `ON_DG = 1 ∧ MIXED = 0 ∧ P_DG < p_min·P_unit` 过滤。确认 A，并把“步长不改变调度语义”写入 5.1（例 44）。
