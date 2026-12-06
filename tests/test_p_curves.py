@@ -170,6 +170,19 @@ def test_37h_pxx_outward_pick_and_warnings():
     assert select_pxx(data, "re", 10, pick="outward") == 2002       # outward: the closest year >= 8534.5
     assert select_pxx(data, "re", 90) == select_pxx(data, "re", 90, pick="outward") == 2004   # 6976 <= 7042.5
     assert select_pxx(data, "re", 50, pick="outward") == select_pxx(data, "re", 50)
+    # the default (nearest) keeps the v0.19 choice on the real example weather, exact ties included
+    spec_mod = importlib.util.spec_from_file_location("mw6", ROOT / "examples" / "m5_batch" / "make_weather.py")
+    mw = importlib.util.module_from_spec(spec_mod)
+    spec_mod.loader.exec_module(mw)
+    real: dict = {}
+    for r in mw.make(6):
+        real.setdefault(int(r[0]), []).append(dict(zip(("pv_mw", "wt_mw", "load_imp_mw", "load_non_mw"),
+                                                       map(float, r[1:]))))
+    got = {(k, p): select_pxx(real, k, p) for k in ("re", "pv_mw", "wt_mw") for p in (10, 90)}
+    assert got == {("re", 10): 2004, ("re", 90): 2005, ("pv_mw", 10): 2002, ("pv_mw", 90): 2004,
+                   ("wt_mw", 10): 2004, ("wt_mw", 90): 2002}
+    out = {(k, p): select_pxx(real, k, p, pick="outward") for k in ("re", "pv_mw", "wt_mw") for p in (10, 90)}
+    assert out == {**got, ("re", 10): 2003, ("pv_mw", 10): 2003, ("wt_mw", 10): 2003}
     with pytest.raises(ValueError, match="pxx_pick"):
         select_pxx(data, "re", 10, pick="up")
     sc = build_scenarios(data, ["P10_re", "P90_re"], pxx_pick="outward")

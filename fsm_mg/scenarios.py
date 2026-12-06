@@ -74,11 +74,11 @@ def select_pxx(data: dict[int, list[dict]], key: str, pxx: float, step_h: float 
         raise ScenarioError(f"pxx_pick must be one of {PXX_PICKS}, got {pick!r}")
     energy = {y: annual_energy(rows, key, step_h) for y, rows in data.items()}
     target = quantile(sorted(energy.values()), 1 - pxx / 100)
-    pool = energy
-    if pick == "outward" and pxx != 50:
-        side = {y: e for y, e in energy.items() if (e >= target - 1e-9 if pxx < 50 else e <= target + 1e-9)}
-        pool = side or energy        # cannot be empty (the extreme year is always on the far side)
-    return min(pool, key=lambda y: (abs(energy[y] - target), energy[y] if pxx >= 50 else -energy[y], y))
+    if pick == "nearest" or pxx == 50:      # v0.19 rule, unchanged: ties to the lower-energy year
+        return min(energy, key=lambda y: (abs(energy[y] - target), energy[y], y))
+    side = {y: e for y, e in energy.items() if (e >= target - 1e-9 if pxx < 50 else e <= target + 1e-9)}
+    pool = side or energy            # cannot be empty (the extreme year is always on the far side)
+    return min(pool, key=lambda y: (abs(energy[y] - target), energy[y] if pxx > 50 else -energy[y], y))
 
 
 def _month_slices(n_rows: int) -> list[slice]:
