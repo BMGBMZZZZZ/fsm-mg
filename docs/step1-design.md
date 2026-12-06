@@ -631,7 +631,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 版本 | 程序版本 | 变化 | 旧文件如何保持原结果 |
 |---|---|---|---|
 | 1 | v0.8–v0.19 | 初版 | — |
-| 2 | v0.20 | batch `pxx_pick` 默认 `nearest` → `outward`（7.1）；新增可选块 `p_curves`（9.5）；case 新增**必填**节 `rated`（铭牌额定值，10.1）；batch `package.rated_mw` 停用 | 声明 `schema_version = 1` 的文件自动按 `nearest`；或运行 `schema migrate --kind batch` 显式写入 `"pxx_pick": "nearest"` 并升为 2；未声明版本的文件按 2（例 37i）。`rated` 无法自动迁移：旧 case 文件须按铭牌补填（`schema migrate` 不代填），未补填时 Schema 报 missing required |
+| 2 | v0.20 | batch `pxx_pick` 默认 `nearest` → `outward`（7.1）；新增可选块 `p_curves`（9.5）；case 新增**必填**节 `rated`（铭牌额定值，10.1）；batch `package.rated_mw` 停用 | 声明 `schema_version = 1` 的文件自动按 `nearest`；或运行 `schema migrate --kind batch` 显式写入 `"pxx_pick": "nearest"` 并升为 2；未声明版本的文件按 2（例 37i）。`rated` 无法自动迁移：旧 case 文件须按铭牌补填（`schema migrate` 不代填），未补填时 Schema 报 missing required。升级处理清单与输入要求见 `docs/upgrade-v0.20.md` |
 
 **两层校验**：
 

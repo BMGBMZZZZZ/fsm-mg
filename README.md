@@ -76,7 +76,7 @@ python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_p
 python -m fsm_mg batch examples/m5_batch/batch_p_curves.json --out out/p_curves --workers 4
 ```
 
-case.json 须填铭牌额定值 `rated`（v0.20，必填；`pv_mw` 为交流侧额定，负荷为设计最大负荷，0 = 未安装）：交付包 elements.json 的额定功率取自这里；曲线最大值超过额定值即警告（`rated_check`，容差与交付包自检 C04 相同，10⁻⁶ MW；这时交付包 C04 不通过）。
+从 v0.19 升级或新建项目，先读 [docs/upgrade-v0.20.md](docs/upgrade-v0.20.md)（输入要求与处理清单）。case.json 须填铭牌额定值 `rated`（v0.20，必填；`pv_mw` 为交流侧额定，负荷为设计最大负荷，0 = 未安装）：交付包 elements.json 的额定功率取自这里；曲线最大值超过额定值即警告（`rated_check`，容差与交付包自检 C04 相同，10⁻⁶ MW；这时交付包 C04 不通过）。
 
 ## 状态（v0.20）
 
