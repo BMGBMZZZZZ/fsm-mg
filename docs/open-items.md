@@ -1,23 +1,22 @@
 # Step 1 待办问题清单
 
-> 截至设计稿 v0.21（2026-12-06），分支 `main`（v0.21 开发分支 `claude/intelligent-galileo-kbtz80`）。
+> 截至设计稿 v0.22（2026-12-06），分支 `main`（v0.22 开发分支 `claude/compassionate-sagan-6xlhrq`）。
 > 编号与 `docs/step1-design.md` 第 16 节一致。本文件只列**未关闭**的事项，已确认的问题见文末索引。
 > 来源：问题 10–14（v0.21 全部答复）与 M7 来自交付契约 balance-output.v1（设计稿 v0.11）；问题 16 来自 v0.13 验算；问题 20 与 M9 来自 M8（v0.21）。
 > 标注只针对本次更新：🆕 = 新增，✏️ = 修改，✅ = 本次关闭。
 
-## 本次更新（v0.20 → v0.21）
+## 本次更新（v0.21 → v0.22）
 
-- ✅ **M8 完成**：前端参数配置工具第一版（设计稿 10.6，例 39–42）。`python -m fsm_mg ui [--dir] [--port]`；编辑 case / template（含运行策略），状态机只读；正式文件必须通过校验，否则另存草稿再转正。计算结果、交付包格式、契约版本（2）不变。
-- ✅ **问题 20 关闭**（已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` 并入第 2 层校验，作为错误；曲线行数不少于 horizon 只作提醒（`profiles_check`，不阻止保存、不改 `schema validate` 退出码）；`run` 时两项仍检查。例 39f、39g。
-- 🆕 待实现（⏸ 已登记、暂不推进）：M9 运行与结果查看、batch.json 编辑、状态机结构编辑、在面板中新建 case。
-- ✅ **问题 10 关闭**：`probability` 不按 Pxx 自动赋权（Pxx 是分位点，不是年份出现概率；场景作逐一校核的极端工况使用）。
-- ✅ **问题 13 关闭**：states.json 第 2 层不合并，第 2 步按状态码前缀自行归并。
-- ✅ **问题 14 移交**：弃电分摊次序放到第 2 步“典型运行断面抽取”时按项目确定；Step 1 维持 `pro_rata` 默认与 `curtail_split` 参数（见“二、待实现事项”）。
-- ✏️ 问题 12 已在 v0.20 关闭，从“待确认”表移到文末索引。
+- ✅ **p_curves 扩展为第 2 步唯一输入**（设计稿 9.5.1，例 43）：每组加 `STATE / MIXED / ON_PV / ON_WT / ON_BESS / ON_DG / SOC` 7 列；新文件 `p_curves_modes.csv`（运行方式清单）；`batch_summary.json` 的 `p_curves` 加 `registry`、`modes_file`、`checks`（P1–P6，不通过退出码 1）与各组 `scenario_class / base_group / windows_h / probability`。原 7 列逐字节不变，交付包不变。
+- 🆕 问题 21、22 待确认（见下表）。
+- ✏️ “第 2 步联调”改为以 p_curves 产物为输入。
 
-## 一、待你确认的问题（0 项）
+## 一、待你确认的问题（2 项）🆕
 
-目前没有待确认的问题。
+| 编号 | 问题 | 现状（v0.22 默认） | 影响 |
+|---|---|---|---|
+| 21 | `p_curves_modes.csv` 代表时段的选取规则 | 按需求：P_BESS 最大 → \|P_GRID\| 大 → 最早。只充不放的方式（复网回充的 G）选到 P_BESS = 0 的段，不是下网峰值段；也可能选到秒级切分段（示例 P10_re 的 `rep_dt_h` = 0.000368 h） | 第 2 步“每种方式至少一张断面”的那一张是否有代表性；可选：按方式给两个代表（放电最大、充电最大）或加最短时长门槛 |
+| 22 | 事件组 `probability` 与柴发台数 | 事件组沿用来源场景的概率（与交付包事件窗口包一致，P90_re 来源时为用户值或 null，TMY 来源时为 1.0）；`ON_DG` 只表示有无机组在线，不含在线台数与第 2 层设备事件码 | 第 2 步聚类以小时数为权重时，事件组若被当作“概率 1.0”的年场景会被高估；N-1 后的在线台数影响短路容量与保护整定校核 |
 
 ## 二、待实现事项
 
@@ -29,7 +28,7 @@
 | batch.json 编辑 ⏸ | 第一版只读查看与校验 | 表单模型需支持 batch 的 `templates`（`*` 或列表）、事件方案的 `oneOf`（含 null）、`package` / `p_curves` 块 | §10.6 |
 | 状态机结构编辑 ⏸ | 第一版只读（`fsm-mg.fsm` v1，`editable: false`） | 先把同一时刻的判定顺序、守卫从引擎分支中抽成数据，再开放；格式已预留 `guards`、`actions`、`priority`、`layout` | §4、§10.6 |
 | 面板中新建 case ⏸ | 目前只能“另存为”已有文件 | 新建时只写必填节（`bess`、`grid`、`rated`），其余留空 = 默认值 | §10.6 |
-| 第 2 步联调 | 一周样例包 `examples/m7_package/out/`；全量包可用 `examples/m5_batch/batch_package.json` 现场生成（不入库，体积见 §14） | 第 2 步能按 `state`、`on__X` 分层并找到事件断面 | 契约“交付顺序” |
+| 第 2 步联调 ✏️ | v0.22 起第 2 步只读 `p_curves.csv` + `p_curves_modes.csv` + `batch_summary.json` 的 `p_curves` 块（`examples/m5_batch/batch_p_curves.json` 现场生成）；交付包样例 `examples/m7_package/out/` 保留作对拍 | 第 2 步能按 STATE + ON_* 分层、每种方式至少一张断面；P1–P6 通过 | 第 2 步 `docs/step1-request.md`、`docs/contracts/p-curves-input.md` |
 | 弃电分摊次序（问题 14 移交） | 第 2 步“典型运行断面抽取”时确定 PV / WIND 弃电次序：PV 与 WT 是否接在不同母线 / 馈线、调度或绿电直供合同的消纳优先级 | Step 1 维持 `curtail_split = pro_rata`，需要时在导出规格 / batch `package` 中改为次序列表即可，无需改代码 | §10.5、§16 问题 14 |
 | 构网裕度的取值 | `gf_headroom_mw` 目前是固定值；是否随在线柴发台数自动取“最大单台额定值”，以及是否要配套能量裕度 | 等实际项目数据或第 5–8 步暂态校核的反馈再定；默认 0 不影响结果 | §5.3、§15 |
 | 时序蒙特卡洛 | 按 λ、MTTR 抽样，多年重复，输出 LOLE、EENS | 可选模块；接口已保留，调用报 NotImplementedError。当前批算分布是“扫描起点等权”，不是概率指标 | §8、§15 |
@@ -71,7 +70,7 @@
 | 10 | 压力场景的 `probability` | 维持用户填写、未填为 null；不按 Pxx 自动赋权 | v0.21 |
 | 13 | states.json 第 2 层的划分 | 不合并（20 个码），第 2 步按前缀归并 | v0.21 |
 | 14 | 新能源弃电的分摊 | Step 1 维持 `pro_rata` + `curtail_split`；次序移交第 2 步典型运行断面抽取 | v0.21 |
-| 20 ✅ | 运行时才做的两项检查是否并入第 2 层 | `cycle_charging` 与 I.surplus 矛盾 → 错误（第 2 层）；曲线行数不足 → 提醒（`profiles_check`）；`run` 时仍检查 | v0.21 |
+| 20 | 运行时才做的两项检查是否并入第 2 层 | `cycle_charging` 与 I.surplus 矛盾 → 错误（第 2 层）；曲线行数不足 → 提醒（`profiles_check`）；`run` 时仍检查 | v0.21 |
 | M7a | 交付包 balance-output.v1 样例 | 已实现，样例包自检全部通过 | v0.14 |
 | M7b | 批量导出交付包 | 已实现，全量实测见 §14 | v0.16 |
-| M8 ✅ | 前端参数配置工具第一版 | 已实现，例 39–42 | v0.21 |
+| M8 | 前端参数配置工具第一版 | 已实现，例 39–42 | v0.21 |

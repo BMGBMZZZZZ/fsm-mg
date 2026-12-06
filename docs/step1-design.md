@@ -1,6 +1,6 @@
 # Step 1 双层状态机 · 8760h 电力电量平衡 — 设计中间稿
 
-> 版本 v0.21（2026-12-06）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.20 相同。
+> 版本 v0.22（2026-12-06）。标注只针对本版：🆕 = 本版新增，✏️ = 本版修改；未标注的内容与 v0.21 相同。
 > 思路来源：白板《Step 1 双层状态机 · 8760h 电力电量平衡 思路框架》（定稿）。
 > 示例数据全部为合成数据，只用于打通流程，不能用于工程结论。
 
@@ -28,7 +28,8 @@
 | v0.18 | — | 代码审查修正（不改设计口径，唯一的口径修正是第 1 条，已确认）：(1) 离网瞬间（M01 / M02 同刻）SOC 已在黑启动预留门槛及以下、且无柴发可接管时，同刻按 M11 受控停机处理并走 K16 准入，不再 M01 → M05 → M07（例 35a）；(2) 全部时刻比较统一用切分容差 T_TOL = 10⁻⁷ h，修正“动态时限与事件时刻相距 < 10⁻⁷ h 时守卫错过、推迟到下一步长”（例 35b）；(3) 细扫描不越出 `t_from` / `t_to`，组合上限按算例步长计；确定性计划离网的 `prep_h` 默认 4 h；模板 id 必须唯一；(4) 曲线 / 气象拒收 NaN、inf，曲线行数少于 horizon 时报错，气象分辨率须与 `step_h` 一致；(5) 交付包：自检对 NaN 判不合格，C01 按元件类别独立重算，事件超出年限或不落在区间起点时报错，`curtail_split` 与窗口边界先校验，`run --package` / `batch` 自检失败时退出码为 1，新增附加项 X5（并网点分方向限值），X4 加核唯一性与时刻范围；(6) 校验器 `enum` / `const` 中布尔不等于数（与 Ajv 一致）；(7) `cycle_charging` 须在 I.surplus 含 `bess.charge`，网购充电上限不高于充电门槛；窗口运行为 K16 前瞻留足 T_bs + hold_h；`code_version` 只取本仓库提交号 |
 | v0.19 | — | 交付包 events.csv 同一时刻的行顺序改为“设备事件 → 按引擎提交先后的模式转换”（原按 `event_id` 字母排序，同刻多次转换时状态链断开）；附加项 X3 加核时间顺序与转换首尾相接（例 36）；`ext__l2_codes` 的顺序含义写明、不改；无柴发批算对比与 `hold_h` 取舍写入第 15 节（维持 `hold_h` = T_bs）。电量与状态结果不变 |
 | v0.20 | — | 新增 **8760 h 有功功率表** `p_curves.csv`（9.5）：`batch.json` 加 `p_curves` 块后，在批算输出目录多写一张表，每小时一行，每个场景一组 7 列（P_PV、P_WT、P_BESS、P_DG、P_GRID、P_LOAD_IMP、P_LOAD_NON），发出为正、吸收为负，与拓扑解耦，作为后续潮流计算的前置输入；各场景基准一组 + 最恶劣事件（EENS）一组 + 下网峰值最大事件一组；模板只取一个（默认 `reserve_first__load_following`）。不写这一块时全部输出与 v0.19 逐字节相同；交付包不变。另加 `pxx_pick`（7.1）：`outward` 时大年取不低于 Pxx 值的最近实际年、小年取不高于 Pxx 值的最近实际年。**契约版本升为 2**：`pxx_pick` 默认由 `nearest` 改为 `outward`（已确认）；声明 `schema_version = 1` 且未写该键的 batch 文件仍按 `nearest`，`schema migrate` 把它显式写入并把版本改为 2；不写 `schema_version` 的文件按契约 2。含 P10 场景的批算结果因此改变（示例气象下 P10_wind、P10_solar、P10_re 都改取 2003 年），P90 / P50 / TMY 与压力场景不变，旧结果写 `"pxx_pick": "nearest"` 可复现。**铭牌额定值必填**（问题 12 关闭，已确认）：case.json 新增必填节 `rated`（`pv_mw` 交流侧、`wt_mw`、`load_imp_mw`、`load_non_mw` = 设计最大负荷），是交付包 elements.json 中 PV / WIND / 负荷 `rated_MW` 的唯一来源（不再取曲线最大值，`ext__rated_source = nameplate`），引擎不使用，电量与功率结果不变；曲线最大值超过额定值即警告（容差 10⁻⁶ MW，与交付包自检 C04 一致，已确认方案 A；`rated_check`，进 `summary.json`、`batch_summary.json`、`package` 报告与 stderr）；batch `package.rated_mw` 与导出规格 `rated_mw` 停用（`schema migrate` 删除并提示）；M7a 样例包重新生成（只有 elements.json 与 manifest 的输入哈希变化，WIND 2.4991 → 2.5）；Pxx 场景的 meta 记目标值、所取年电量、年数，年数 < 10 或与 TMY 次序颠倒时给 `warnings`（例 37） |
-| v0.21 🆕 | M8 | **前端参数配置工具第一版**（10.6）：`python -m fsm_mg ui [--dir] [--port]`，本地网页 + Python 标准库后端（`fsm_mg/ui/`），只绑定 127.0.0.1，读写限制在项目目录内（防路径穿越、本地 CSRF / DNS 重绑定）。编辑 case.json 全部参数节（含必填 `rated`、`events`、`disabled_rules`）与运行策略（预设 / template.json 引用 / 内联，分配链拖拽排序、门槛表单）；状态机 G/I/D/B 与 M01–M11 只读展示，新命令 `fsm` 导出只读 JSON（格式 `fsm-mg.fsm` v1）。表单完全由 Schema 生成（后端先展开为“表单模型”）；校验全部调用引擎现有函数，与 `schema validate` 同一入口（新模块 `validation.py`）；正式文件必须通过校验，否则只能另存草稿 `*.draft.json` 再转正；保存时未改动的值保持文件原样（`2.0` 不变成 `2`），无改动不写盘。✏️ 跨字段错误带字段位置：`ConfigError` / `TemplateError` / `EventError` 增加 `details`（`[{message, pointers}]`），**异常文字逐字不变**；事件错误指向文件中的事件序号。✏️ Schema 的四条分配链加注解 `x-ordered`（校验器忽略，**契约版本仍为 2**）。`run` / `results` 接口预留，返回 501（M9）。✏️ **问题 20 关闭**（已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` 并入第 2 层，作为**错误**（`schema validate`、面板、batch 枚举同时生效，文字与引擎原报错相同）；曲线行数不少于 horizon 只作**提醒**（`profiles_check`，不改变 `valid` 与退出码，不阻止保存），`run` 仍拒绝。✏️ **问题 10、13 关闭，问题 14 移交**（已确认，只改文档、不改代码与默认值）：`probability` 不按 Pxx 自动赋权；states.json 第 2 层不合并；弃电分摊的次序在第 2 步“典型运行断面抽取”时按项目接线与调度 / 合同规则确定，Step 1 维持 `pro_rata` 默认与 `curtail_split` 参数。计算结果、交付包格式不变；例 39–42 |
+| v0.21 | M8 | **前端参数配置工具第一版**（10.6）：`python -m fsm_mg ui [--dir] [--port]`，本地网页 + Python 标准库后端（`fsm_mg/ui/`），只绑定 127.0.0.1，读写限制在项目目录内（防路径穿越、本地 CSRF / DNS 重绑定）。编辑 case.json 全部参数节（含必填 `rated`、`events`、`disabled_rules`）与运行策略（预设 / template.json 引用 / 内联，分配链拖拽排序、门槛表单）；状态机 G/I/D/B 与 M01–M11 只读展示，新命令 `fsm` 导出只读 JSON（格式 `fsm-mg.fsm` v1）。表单完全由 Schema 生成（后端先展开为“表单模型”）；校验全部调用引擎现有函数，与 `schema validate` 同一入口（新模块 `validation.py`）；正式文件必须通过校验，否则只能另存草稿 `*.draft.json` 再转正；保存时未改动的值保持文件原样（`2.0` 不变成 `2`），无改动不写盘。跨字段错误带字段位置：`ConfigError` / `TemplateError` / `EventError` 增加 `details`（`[{message, pointers}]`），**异常文字逐字不变**；事件错误指向文件中的事件序号。Schema 的四条分配链加注解 `x-ordered`（校验器忽略，**契约版本仍为 2**）。`run` / `results` 接口预留，返回 501（M9）。**问题 20 关闭**（已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` 并入第 2 层，作为**错误**（`schema validate`、面板、batch 枚举同时生效，文字与引擎原报错相同）；曲线行数不少于 horizon 只作**提醒**（`profiles_check`，不改变 `valid` 与退出码，不阻止保存），`run` 仍拒绝。**问题 10、13 关闭，问题 14 移交**（已确认，只改文档、不改代码与默认值）：`probability` 不按 Pxx 自动赋权；states.json 第 2 层不合并；弃电分摊的次序在第 2 步“典型运行断面抽取”时按项目接线与调度 / 合同规则确定，Step 1 维持 `pro_rata` 默认与 `curtail_split` 参数。计算结果、交付包格式不变；例 39–42 |
+| v0.22 🆕 | — | **p_curves 扩展为第 2 步（典型运行断面提取）的唯一输入**（9.5，已确认需求见第 2 步仓库 `docs/step1-request.md`）：`p_curves.csv` 每组在 7 个 P 列之后加 7 列 `STATE`（小时内占时最长的第 1 层状态）、`MIXED`（小时内第 1 层状态或投运标志有变化）、`ON_PV / ON_WT / ON_BESS / ON_DG`（与交付包 `on__X` 同口径，共用 `package.on_flags`）、`SOC`（小时末全站 SOC）；新文件 `p_curves_modes.csv`（按引擎原始分段，每组每种“第 1 层状态 + 4 个投运标志”一行：累计时长、段数、代表时段的 7 个 P 与 SOC）；`batch_summary.json` 的 `p_curves` 加 `registry`（元件额定值）、`modes_file`、`state_columns`、`checks`（P1–P6），各组加 `scenario_class`、`base_group`、`windows_h`、`probability`；自检任一不通过批算退出码为 1。**原 7 列逐字节不变**（示例 `batch_p_curves.json`：投影后 sha256 与 v0.21 的 `p_curves.csv` 相同），`combos.csv`、`envelope.csv`、`sections.json`、交付包 balance-output.v1 不变；batch 输入契约不变（版本仍为 2）。例 43 |
 
 ## 0 结论
 
@@ -360,7 +361,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 - **`recovery_end_min` 的判定**（v0.14 改为直接按需求的定义；v0.16 推广到多窗口：每个窗口只在“本窗口结束”到“下一窗口开始（或年末）”之间找，取“此后到该段末全部与基准相同”的最早区间起点；该段内始终没有回归时取下一窗口的起点，两个窗口首尾相接、不重叠。单窗口时即下述做法）：把窗口级场景与基准的 timeseries **从年末往前逐行比对**（区间起点相同、除 `interval_id` / `window_id` 外各列相差 ≤ 10⁻⁶），取“从此往后全部相同”的最早区间起点，再与 `end_min` 取大。全年都没有回归时取年末。v0.13 的写法（9.2 的状态回归判据：G 态、无事件、柴发 OFF、非重要负荷已恢复、SOC 同刻相差 < 10⁻⁹）只是“逐行相同”的必要条件，留给 M7b 的拼接导出作快速预判，最终仍以逐行比对为准，这样自检第 9 项不会因判据不同而误报。
 - 窗口外的事件时刻必须与基准场景完全相同（事件方案按绝对时刻给定），否则区间切分不同、行号错位，自检第 9 项会误报。
 - 负荷增长目前作用于整年负荷，因此归为 `year`；如果以后只对部分月份施加，就要改归 `window`。
-- `probability`：典型年填 1.0；其余场景取 batch.json 中用户填写的权重，未填时为 null。✏️ v0.21 确认（第 16 节问题 10）：**不按 Pxx 口径自动赋权**。Pxx 是年电量分布的分位点（P10 = 以 10% 概率被超过的年电量），不是“该年出现的概率”；P10 / P50 / P90 等年份与压力窗口也不是互斥、概率和为 1 的事件集合，加权平均没有统计意义。第 2 步应把这些场景作为逐一校核的极端工况或包络使用；需要 LOLE、EENS 期望等概率指标时走时序蒙特卡洛（第 15 节，待实现）。
+- `probability`：典型年填 1.0；其余场景取 batch.json 中用户填写的权重，未填时为 null。v0.21 确认（第 16 节问题 10）：**不按 Pxx 口径自动赋权**。Pxx 是年电量分布的分位点（P10 = 以 10% 概率被超过的年电量），不是“该年出现的概率”；P10 / P50 / P90 等年份与压力窗口也不是互斥、概率和为 1 的事件集合，加权平均没有统计意义。第 2 步应把这些场景作为逐一校核的极端工况或包络使用；需要 LOLE、EENS 期望等概率指标时走时序蒙特卡洛（第 15 节，待实现）。
 
 ## 8 事件库与注入
 
@@ -535,7 +536,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 - 总和比较只能用共有组合；全集的总和受细扫起点变化影响，不可直接比。
 - 余下的 1 590 个缺供组合中，168 个 margin < 0（SOC 本来就不够），其余 margin ≥ 0 仍缺供，原因是“必要不充分”：非重要负荷先用掉一部分电量（缺额兜底才切）、柴发故障期间的功率缺口。
 
-### 9.5 8760 h 有功功率表 `p_curves.csv`（v0.20）
+### 9.5 8760 h 有功功率表 `p_curves.csv`（v0.20；✏️ v0.22 扩展）
 
 **目的**：把各类场景的关键结果收进**一张** 8760 h 表，作为后续潮流计算的前置条件与中间结果。与拓扑解耦：按元件类别汇总，不含母线归属、无功和平衡节点。**不属于交付包**，balance-output.v1 不变。
 
@@ -573,6 +574,63 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 - 弃电、切负荷、缺供不是实际潮流，不入表（见 `timeseries.csv`、交付包）。
 - 同类元件分布在多个母线时，由潮流侧按额定容量等规则拆分；本表不做。
 - horizon 须为整小时。
+
+#### 9.5.1 第 2 步输入扩展（v0.22）🆕
+
+**定位**：第 2 步（典型运行断面提取）只读本步的 `p_curves.csv` 与 `batch_summary.json` 的 `p_curves` 块，不再读逐场景交付包；模板、场景、最恶劣事件的选择在本步完成。第 2 步按“第 1 层状态 + 各电源投运标志”分层，每层取极值断面并聚类（权重 = 小时数），并保证每种运行方式至少一张断面。本扩展只**新增**列与文件，原 7 列逐字节不变（自检 P6）。
+
+**新增 7 列**（每组，紧跟该组 7 个 P 列之后，列名 `<组名>__<列>`）。“段”指引擎原始分段（与 `timeseries.csv`、交付包 `timeseries.csv` 的一行对应）；段与小时的重叠时长作为占时。
+
+| 列 | 取值 | 规则 |
+|---|---|---|
+| `STATE` | G / I / D / B | 该小时内**累计占时最长**的第 1 层状态（第 2 层码如 `I_DG_N1` 取前缀）；占时相同（差 ≤ 10⁻⁹ h）取该小时内先出现的 |
+| `MIXED` | 0 / 1 | 该小时内出现的（第 1 层状态, ON_PV, ON_WT, ON_BESS, ON_DG）组合多于一种为 1；小时边界上的变化不算 |
+| `ON_PV`、`ON_WT`、`ON_BESS`、`ON_DG` | 0 / 1 | 取 `STATE` 下**累计占时最长的那一种投运组合**（并列取先出现的）。口径与交付包 `on__X` 相同（同一函数 `package.on_flags`）：D 态全 0；B 态并入前（T_enter 之前）新能源 0；`re_drop` 系数为 0 时新能源 0；储能 PCS 在役（非 D 且可用能量 > 0）为 1，不看调度功率；柴发 `gen_state = ON` 或出力 > 0 为 1。铭牌为 0（未安装）的 PV / WT 恒为 0（交付包不登记该列） |
+| `SOC` | soc_min…soc_max | 小时末全站 SOC（`soc_total_end`，0~1，6 位小数）；小时末落在段内时按段内线性插值（整小时步长时不会发生） |
+
+> 口径说明：需求原文“取与 STATE 同一个‘占时最长的时段’的值”，落实为“STATE 下累计占时最长的投运组合”，保证 ON_* 一定属于 STATE 本身（不会出现 STATE = D 而 ON_* 取自另一状态）。MIXED = 0 时两种说法等价。
+
+**运行方式清单 `p_curves_modes.csv`**：按段（不做小时平均），每组每种出现过的（第 1 层状态, ON_PV, ON_WT, ON_BESS, ON_DG）组合一行，按 G / I / D / B、再按标志 1 在前排序。
+
+| 列 | 含义 |
+|---|---|
+| `group, state, on_PV, on_WT, on_BESS, on_DG` | 组名与运行方式 |
+| `duration_h` | 累计时长（h）；window 组只计窗口内（段跨窗口边界时截取） |
+| `n_segments` | 引擎段数（窗口内的段片数），不是连续区间数 |
+| `rep_t_start_h, rep_dt_h` | 代表时段：该方式中 `P_BESS` 最大的段；并列（10⁻⁹ MW）取 \|P_GRID\| 大者，再并列取最早 |
+| `rep_P_PV … rep_P_LOAD_NON` | 代表时段的 7 个 P（段值，不是小时平均），符号同 `p_curves.csv` |
+| `rep_SOC` | 代表时段末 SOC |
+
+window 组的窗口：压力窗口场景取 [窗口起点, 恢复段结束)（恢复段结束按交付包同一规则 `package.recovery_ends`，与嵌入年同模板基准逐行比对；为此该对多跑一次嵌入年基准）；`WORST_EVENT`、`MAX_IMPORT_EVENT` 沿用 `window_h`（精确窗口拼接的 [t0, t_conv)）。
+
+**`batch_summary.json` 的 `p_curves` 新增键**：
+
+| 键 | 内容 |
+|---|---|
+| `groups[].scenario_class` | `year` / `window`（压力窗口场景与两个事件组为 `window`；带负荷增长的压力场景整年，为 `year`） |
+| `groups[].base_group` | window 组的基准组名（压力窗口 = 嵌入场景，如 `TMY`；事件组 = 来源场景）；year 组为 null |
+| `groups[].windows_h` | `[[h0, h1), …]`；year 组为 `[]` |
+| `groups[].probability` | 与交付包相同：TMY / case 为 1.0，其余为 `package.probability` 中用户填写值，未填为 null；**事件组沿用来源场景的值**（与交付包事件窗口包一致），不是事件发生概率 |
+| `registry` | 元件额定值：`PV`、`WT`、`LOAD_IMP`、`LOAD_NON`（铭牌 `rated_MW`）；`BESS`（`rated_MW`、`E_MWh`、`soc_min`、`soc_max`）；`DG`（`rated_MW` = 单台 × 台数（常用 + 备用）、`unit_MW`、`n_units`）；`GRID`（`import_max_MW`、`export_max_MW`，不允许上网时为 0） |
+| `modes_file` | `"p_curves_modes.csv"` |
+| `state_columns` | 新增 7 列的列名后缀 |
+| `checks` | 自检结果：`passed`、`items[]`（`id, desc, passed, n_fail, first`）、`p_columns_sha256`（hour + 全部 P 列投影的 sha256） |
+
+**自检**（读回写出的文件核对；任一不通过，`batch` 退出码 1，stderr 提示）：
+
+| 编号 | 内容 |
+|---|---|
+| P1 | 新增 7 列无空值；STATE ∈ {G, I, D, B}；MIXED、ON_* ∈ {0, 1}；SOC ∈ [soc_min, soc_max]（容差 10⁻⁹） |
+| P2 | STATE = D 且 MIXED = 0 的小时：ON_* 全 0，7 个 P 全为 0（\|P\| ≤ 10⁻⁶ MW） |
+| P3 | STATE ∈ {I, B} 且 MIXED = 0 的小时：P_GRID = 0（≤ 10⁻⁶ MW） |
+| P4 | `p_curves_modes.csv`：year 组 duration_h 之和 = horizon（8760 h），window 组 = 窗口小时数之和（10⁻⁶ h） |
+| P5 | `p_curves_modes.csv` 每行代表时段 7 个 P 之和 \|·\| ≤ 10⁻⁶ MW（写出前的值；CSV 每格 6 位小数，读回后 ≤ 4 × 10⁻⁶） |
+| P6 | 从 `p_curves.csv` 投影出 hour + 各组 7 个 P 列，与 v0.21 写法逐字节相同 |
+
+**使用注意**（第 2 步）：
+- MIXED = 1 的小时，7 个 P 是小时平均，可能与 STATE / ON_* 不自洽。例：复网小时 STATE = G、ON_DG = 0，但 P_DG > 0（前 5 min 孤网柴发仍在发）。该类小时宜作为过渡态单独处理，或取 `p_curves_modes.csv` 的代表时段。
+- 代表时段按“P_BESS 最大”取，只充不放的方式（如复网后回充的 G）选到的是 P_BESS = 0 的段，**不是**下网峰值段；代表时段也可能是极短的切分段（示例 P10_re 的 G 方式 `rep_dt_h` = 0.000368 h，SOC 到限切段）。
+- year 组是无事件运行，示例中只有一种方式（G，柴发停）；I / D / B 方式只出现在 window 组。只有 STATE 与投运标志，不含第 2 层设备事件（如 `I_DG_N1`）和在线台数；需要时看交付包 `state`、`ext__dg_units_on`。
 
 ## 10 输入输出契约
 
@@ -612,8 +670,9 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `envelope.csv` | （`batch` 输出）每个基准步长一行：`t_h, <要素>_min, <要素>_max`，要素见 9.2 |
 | `sections.json` | （`batch` 输出）断面列表：`tag, score, combo, t_h, dt_h, mode, p_*, n_gen_on, soc_total_end, flags, events` |
 | `combos.csv` | （`batch` 输出）每个组合一行：`scenario, template, plan`、9.2 所列指标、`min_soc`；v0.12 增加 `soc_req, soc_start, soc_margin, event_status`（基准组合为空） |
-| `p_curves.csv` | （`batch` 输出，有 `p_curves` 块时，v0.20）每小时一行，每个场景一组 7 列有功功率，见 9.5 |
-| `batch_summary.json` | （`batch` 输出）`timing`（总耗时、组合数、上界、窗口运行次数等）、`distributions`（v0.12 增加 `soc_margin`、`event_status`）、`scenarios`（各场景取用的年份、TMY 各月来源年、压力窗口位置） |
+| `p_curves.csv` | （`batch` 输出，有 `p_curves` 块时，v0.20）每小时一行，每个场景一组 7 列有功功率 + ✏️ 7 列状态（v0.22），见 9.5、9.5.1 |
+| `p_curves_modes.csv` 🆕 | （同上，v0.22）运行方式清单：每组每种（第 1 层状态, 4 个投运标志）一行，见 9.5.1 |
+| `batch_summary.json` | （`batch` 输出）`timing`（总耗时、组合数、上界、窗口运行次数等）、`distributions`（v0.12 增加 `soc_margin`、`event_status`）、`scenarios`（各场景取用的年份、TMY 各月来源年、压力窗口位置）；`p_curves`（v0.20，见 9.5；✏️ v0.22 增加 `registry`、`modes_file`、`checks` 与各组的类别、窗口、概率，见 9.5.1） |
 
 ### 10.3 前端面板契约（JSON Schema）
 
@@ -639,7 +698,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | 层 | 位置 | 管什么 | 例 |
 |---|---|---|---|
 | 1 Schema | `schema.errors()`；`case_from_dict`、`load_template_file`、`enumerate_combinations` 入口 | 单字段：类型、范围、枚举、必填、未知键、事件按 `kind` 的字段集 | step_h = 0.5、soc_min = 1.2、`p_kw` 拼错、M12、`fraction` = 1、I 态链含电网动作、对柴发设 SOC 门槛 |
-| 2 Python | `config.validate_case`、`templates.validate_template`、`events.check_stacking`、✏️ `validation.cycle_charging_check`（v0.21） | 跨字段：SOC 次序、启停机门槛次序、回差、黑启动 SOC 次序、`bess.charge_from_grid` 必须排最后、I 态柴发不得排在储能前、离网事件不重叠、设备事件叠加数、✏️ 有柴发且孤网策略为 `cycle_charging` 时 I.surplus 须含 `bess.charge` | soc_min > soc_max、start_soc ≥ stop_soc、两次离网重叠 |
+| 2 Python | `config.validate_case`、`templates.validate_template`、`events.check_stacking`、`validation.cycle_charging_check`（v0.21） | 跨字段：SOC 次序、启停机门槛次序、回差、黑启动 SOC 次序、`bess.charge_from_grid` 必须排最后、I 态柴发不得排在储能前、离网事件不重叠、设备事件叠加数、有柴发且孤网策略为 `cycle_charging` 时 I.surplus 须含 `bess.charge` | soc_min > soc_max、start_soc ≥ stop_soc、两次离网重叠 |
 
 另有一条规则两层都查：装了柴发（`n_duty + n_standby > 0`）时 `p_unit_mw > 0`。
 
@@ -652,12 +711,12 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `x-group` | 分组（general、bess、grid、rated、gen、loads、blackstart） |
 | `default` | 初始值；例 22 核对它与 Python 数据类默认值一致，防止前后端漂移 |
 | `x-cross-field` | 本节的跨字段规则（文字），面板提示用 |
-| `x-ordered` 🆕 | 数组元素的**次序有意义**（分配链：面板画成可拖拽排序的列表）；没有它的唯一枚举数组（如 `disabled_rules`）画成勾选框。v0.21 加入；只是注解，校验器与 Ajv（`strict: false`）忽略，契约版本不变 |
+| `x-ordered` | 数组元素的**次序有意义**（分配链：面板画成可拖拽排序的列表）；没有它的唯一枚举数组（如 `disabled_rules`）画成勾选框。v0.21 加入；只是注解，校验器与 Ajv（`strict: false`）忽略，契约版本不变 |
 
 **校验器**：`fsm_mg/schema.py`，纯 Python，无第三方依赖。只支持 Schema 用到的 2020-12 子集：本地 `$ref`、`type`、`enum`、`const`、`properties`、`required`、`additionalProperties`、`patternProperties`、`items`、`min/maxItems`、`uniqueItems`、`minimum`、`maximum`、`exclusiveMinimum/Maximum`、`minLength`、`pattern`、`allOf`、`anyOf`、`oneOf`、`not`、`if/then/else`。前端可直接用 Ajv 等标准校验器加载同一文件（一致性由 10.4 的夹具在 CI 中核对）。错误信息以 JSON Pointer 开头，例如 `/bess/soc_min: 1.2 > maximum 1`，便于定位表单字段；`schema.error_details()` 另给出字段中文名（`title`），供面板显示。
 
 **命令**：
-- `python -m fsm_mg schema validate <file.json> [--kind case|template|batch]`：先查 Schema，通过后再查跨字段规则；输出 `valid`、`schema_errors`、`cross_field_error`，不合格时退出码为 1。不给 `--kind` 时按内容自动判断。✏️ v0.21：case 另输出 `profiles_check`（曲线行数，只是提醒：行数不足时 stderr 打印 `warning: …`，`valid` 与退出码不变）。
+- `python -m fsm_mg schema validate <file.json> [--kind case|template|batch]`：先查 Schema，通过后再查跨字段规则；输出 `valid`、`schema_errors`、`cross_field_error`，不合格时退出码为 1。不给 `--kind` 时按内容自动判断。v0.21：case 另输出 `profiles_check`（曲线行数，只是提醒：行数不足时 stderr 打印 `warning: …`，`valid` 与退出码不变）。
 - `python -m fsm_mg schema dump --out <dir>`：导出三份 Schema 给前端。
 - `python -m fsm_mg schema migrate <file.json> --out <new.json>`：把停用键改写为新键，输出改动清单和改写后仍存在的 Schema 错误；必须指定 `--out`，不会隐式覆盖原文件。
 
@@ -697,7 +756,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 `rated_MVA` 本步没有来源，暂取 rated_MW（PF = 1 的占位值），在 manifest 中注明。
 
-**状态码**（`states.json`，所有场景共用；✏️ v0.21 确认不合并，第 16 节问题 13）：第 1 层为 G / I / D / B；第 2 层为“第 1 层 + 当前生效的设备事件”，例如 `G_N1`、`I_DG_N1`、`I_ESS_DR`、`G_RE_DROP`。`state` 列填最细一层。同一时刻至多一个设备事件（第 8 节叠加规则），所以第 2 层不会组合爆炸。✏️ 第 2 层不合并（区间少也保留）：第 2 步需要时按状态码前缀（第 1 层）自行归并，信息不丢；反过来合并后无法还原设备事件。
+**状态码**（`states.json`，所有场景共用；v0.21 确认不合并，第 16 节问题 13）：第 1 层为 G / I / D / B；第 2 层为“第 1 层 + 当前生效的设备事件”，例如 `G_N1`、`I_DG_N1`、`I_ESS_DR`、`G_RE_DROP`。`state` 列填最细一层。同一时刻至多一个设备事件（第 8 节叠加规则），所以第 2 层不会组合爆炸。第 2 层不合并（区间少也保留）：第 2 步需要时按状态码前缀（第 1 层）自行归并，信息不丢；反过来合并后无法还原设备事件。
 
 **timeseries.csv 列与内部量的对应**：
 
@@ -708,7 +767,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 | `event_id` | 区间起点恰为事件时刻时填该事件；区间处于设备事件生效期内时填该设备事件；否则留空 |
 | `window_id` | 区间落在 [start_min, recovery_end_min) 内时填窗口 ID |
 | `Pavail__PV__MW`、`Pavail__WIND__MW` | `p_pv`、`p_wt` 乘新能源骤降系数后的值；B 态并入前也按可用出力填，由弃电体现未并入 |
-| `Pcurt__PV__MW`、`Pcurt__WIND__MW` | 内部 `p_curt` 只有总量，**按两者可用出力比例分摊**（✏️ 问题 14 移交第 2 步典型运行断面抽取，Step 1 维持此默认） |
+| `Pcurt__PV__MW`、`Pcurt__WIND__MW` | 内部 `p_curt` 只有总量，**按两者可用出力比例分摊**（问题 14 移交第 2 步典型运行断面抽取，Step 1 维持此默认） |
 | `P__PV__MW`、`P__WIND__MW` | 可用 − 弃电 |
 | `on__PV`、`on__WIND` | G、I 态及 B 态并入后（T_enter 之后）为 1，夜间出力为 0 时仍为 1；**D 态、B 态并入前、`re_drop` 的 k = 0 时为 0**（v0.14，见下文“实现规则”第 1 条，待确认问题 17） |
 | `P__ESS__MW`、`on__ESS` | `p_bess`；PCS 在役（降额后功率上限 > 0）且**不在 D 态**即为 1，功率为 0 时仍为 1 |
@@ -758,7 +817,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 3. **快照**：PRE 复制事件时刻之前那个区间，POST 复制之后那个区间；两者的 `t_start_min` = `t_end_min` = 事件时刻，SOC 与储能电量都取事件时刻的值。`t = 0` 的事件没有前一区间，PRE 取首区间的分配、初始 SOC。
 4. **元件登记全组一致**：同一批导出的所有场景共用一份 elements.json。v0.20 起新能源与负荷的 `rated_MW` 取 case.json 的 `rated` 铭牌值，与导出范围、选年无关（v0.14–v0.19 取全组曲线最大值，换导出范围或 P10 选年时会变，见 §14 v0.20 重跑）。自检 C04 要求 |P| ≤ rated_MW（容差 10⁻⁶ MW）；输入检查用同一容差（方案 A，已确认；C04 不放宽，交付契约不变）：**没有警告时这四类的 C04 一定通过**；有警告时 C04 可能不通过——警告看的是可用出力 / 需求曲线，C04 看的是弃电、切负荷之后的实发 / 已供功率，超额定的时刻若恰好被弃掉或切掉，C04 仍可通过（例 38）。
 5. **状态码组合**：states.json 只登记“第 1 层 + 至多一个设备事件”（4 + 4 × 4 = 20 个码）。`max_device_events` > 1 且确有两个设备事件同时生效时，导出报错，不临时造码（否则“所有场景共用同一份状态码”无法保证）。
-6. **弃电分摊**：`curtail_split = "pro_rata"`（默认，按可用出力比例）或次序列表，如 `["PV", "WIND"]` = 先弃光后弃风（问题 14）。只影响交付包的分电源列，不影响调度结果（PV、WT 聚合为同一等效电源，总弃电量与储能 / 电网分配不变）。✏️ v0.21：次序由第 2 步“典型运行断面抽取”按项目确定——PV 与 WT 接在不同母线 / 馈线时，分电源出力影响潮流中的节点电压与线路负载率，次序应按实际调度规则或绿电直供等合同的消纳优先级取；Step 1 不在调度模板中增加弃电次序。
+6. **弃电分摊**：`curtail_split = "pro_rata"`（默认，按可用出力比例）或次序列表，如 `["PV", "WIND"]` = 先弃光后弃风（问题 14）。只影响交付包的分电源列，不影响调度结果（PV、WT 聚合为同一等效电源，总弃电量与储能 / 电网分配不变）。v0.21：次序由第 2 步“典型运行断面抽取”按项目确定——PV 与 WT 接在不同母线 / 馈线时，分电源出力影响潮流中的节点电压与线路负载率，次序应按实际调度规则或绿电直供等合同的消纳优先级取；Step 1 不在调度模板中增加弃电次序。
 7. **扩展字段**：timeseries / snapshots 的 `ext__` 列、events.csv 的 `ext__rule`、`ext__t_nominal_min`，manifest 的 `ext` 对象（η、E₀、模板、弃电分摊方式、可行域越界数、`rated_MVA` 的占位说明），elements.json 的 `ext__rated_source`。第 2 步若严格按列名白名单读取，需要忽略这些字段（待确认问题 18）。
 8. **`code_version`**：`git rev-parse HEAD`，工作区有未提交改动时加 `-dirty`；不在 git 仓库内时取包版本号。`input_hashes` 记导出规格、case.json 与该场景曲线文件的 SHA-256。
 
@@ -776,7 +835,7 @@ SOC_bs ≥ SOC_bs,min + 0.5 · P_imp · T_bs / (η_dis · E)
 
 **一周样例包**（交付顺序第 1 步，已完成）：`examples/m7_package/` 用一周合成数据（`make_week.py` 生成），`horizon_min` = 10 080；导出一个 `year` 包（典型周 + 第 114 h 起非计划离网 12 h，离网 2 h 后 2 台常用柴发中的 1 台故障 6 h）和一个 `window` 包（同一周在 84–132 h 嵌入 2 天风光同枯：PV × 0.15、WT × 0.10，负荷不变；同一模板、同一事件方案，以 year 包为基准）。两个包 C01–C10、X1–X4 全部通过；window 包的 `recovery_end_min` = 8 040（134 h，见例 31）。生成的包在 `examples/m7_package/out/`，供第 2 步直接联调。样例包里 `horizon_min` 不等于 525 600，这是唯一的例外。
 
-### 10.6 前端参数配置工具（M8，v0.21）🆕
+### 10.6 前端参数配置工具（M8，v0.21）
 
 **结论**：本地网页 + Python 标准库后端，不引入任何第三方依赖。规则只有一份：表单由 Schema 生成，校验全部调用引擎现有函数，前端不写业务规则。第一版编辑 case.json 与 template.json，batch.json 只读；不运行算例（M9）。
 
@@ -833,7 +892,7 @@ fsm_mg/ui/
 
 未填写的字段不写入文件（显示为灰色的默认值），与“写上默认值”不同：以后程序默认值改变时，写死的旧默认值会成为隐性分歧。Schema 中没有的键显示在“未识别的键”框里，保存时原样保留。
 
-**校验**（与 `schema validate` 完全相同）：第 1 层 `schema.error_details`；第 1 层通过后才跑第 2 层 `validation.cross_field_check`（`case_from_dict` → `resolve_template` → ✏️ `cycle_charging_check` → `check_stacking`；batch 为 `enumerate_combinations`，✏️ 对每个模板先做 `cycle_charging_check`）；case 另做两项**提醒**（不改变 `valid`、不阻止保存）：铭牌检查（`batch.rated_check`）与 ✏️ 曲线行数检查（`validation.profiles_check`：行数 ≥ horizon.hours / step_h；状态 `ok`、`short`、`no_profiles`（batch 基准 case 的曲线由气象数据生成，不核对）、`outside_dir`、`read_error`、`not_checked`）；曲线在项目目录之外时都不读取。跨字段错误的定位来自引擎自身：`validate_case`、`validate_template`、`parse_events` / `check_stacking` 把每条错误涉及的字段写进异常的 `details`；错误文字与 v0.20 逐字相同（例 39c）。
+**校验**（与 `schema validate` 完全相同）：第 1 层 `schema.error_details`；第 1 层通过后才跑第 2 层 `validation.cross_field_check`（`case_from_dict` → `resolve_template` → `cycle_charging_check` → `check_stacking`；batch 为 `enumerate_combinations`，对每个模板先做 `cycle_charging_check`）；case 另做两项**提醒**（不改变 `valid`、不阻止保存）：铭牌检查（`batch.rated_check`）与 曲线行数检查（`validation.profiles_check`：行数 ≥ horizon.hours / step_h；状态 `ok`、`short`、`no_profiles`（batch 基准 case 的曲线由气象数据生成，不核对）、`outside_dir`、`read_error`、`not_checked`）；曲线在项目目录之外时都不读取。跨字段错误的定位来自引擎自身：`validate_case`、`validate_template`、`parse_events` / `check_stacking` 把每条错误涉及的字段写进异常的 `details`；错误文字与 v0.20 逐字相同（例 39c）。
 
 **保存规则**：
 
@@ -863,7 +922,7 @@ fsm_mg/ui/
 | 6 | 本地 CSRF / DNS 重绑定 / 路径穿越 | 任意网页改写项目文件 | 见上文安全 ①–⑥ | 40a、服务端测试 |
 | 7 | Windows：系统编码、CRLF、BOM、8.3 短路径 | 中文乱码、整文件差异、路径误判 | 显式 UTF-8、LF、读兼容 BOM；项目目录先 `resolve` | 42c、40d |
 
-**限制**：batch.json 与交付包导出规格只读；不能新建 case（可“另存为”）；✏️ 曲线行数不足只提醒（问题 20 已确认），所以“可以保存”时若有该提醒，补齐曲线前仍不能运行；case 引用的 template.json 保存后被他人改动时，case 不会自动重新校验，`run` 仍会检查；同一文件中的多条事件叠加错误只报第一条（与引擎相同）。
+**限制**：batch.json 与交付包导出规格只读；不能新建 case（可“另存为”）；曲线行数不足只提醒（问题 20 已确认），所以“可以保存”时若有该提醒，补齐曲线前仍不能运行；case 引用的 template.json 保存后被他人改动时，case 不会自动重新校验，`run` 仍会检查；同一文件中的多条事件叠加错误只报第一条（与引擎相同）。
 
 ## 11 模块划分与仓库策略
 
@@ -880,14 +939,15 @@ fsm_mg/
   feasibility.py  # 可行域 B：功率框、SOC 可达带前向 / 反向递推、越界核对
   scenarios.py    # 气象年选择（Pxx、TMY-FS）、压力窗口查找与嵌入、负荷增长
   batch.py        # 组合枚举、组合上限、精确窗口拼接、包络、分布、多进程；按 9.3 批量导出交付包（v0.16）
+  pcurves.py      # 8760 h 有功功率表（v0.20）；✏️ 状态 / 投运标志 / SOC 列、运行方式清单、额定值表、自检（v0.22）
   sections.py     # 断面标签（批算辅助输出）
   package.py      # balance-output.v1 写出：元件登记、状态码、列映射、事件与 PRE / POST 快照、窗口级与基准比对（v0.14 已实现）
   checks.py       # 交付包 10 项自检 + 附加项；可单独对已有目录运行（v0.14 已实现）
   io.py           # 读 profiles、写输出
-  cli.py          # python -m fsm_mg run case.json --out dir；batch spec.json --out dir [--workers N]；schema validate / dump / migrate；package（导出交付包）/ check（对已有交付包自检）；🆕 fsm（状态机只读导出）/ ui（参数配置界面）
-  validation.py   # 🆕 第 2 层校验入口（schema validate 与面板共用）
-  fsmexport.py    # 🆕 状态机只读 JSON（fsm-mg.fsm v1）
-  ui/             # 🆕 M8 参数配置界面：api / formmodel / jsonio / server + static（10.6）
+  cli.py          # python -m fsm_mg run case.json --out dir；batch spec.json --out dir [--workers N]；schema validate / dump / migrate；package（导出交付包）/ check（对已有交付包自检）；fsm（状态机只读导出）/ ui（参数配置界面）
+  validation.py   # 第 2 层校验入口（schema validate 与面板共用）
+  fsmexport.py    # 状态机只读 JSON（fsm-mg.fsm v1）
+  ui/             # M8 参数配置界面：api / formmodel / jsonio / server + static（10.6）
 tools/contract/   # Ajv 交叉核对脚本（CI 的 contract 作业）
 tests/fixtures/
   contract.json   # 前后端校验一致性夹具
@@ -901,7 +961,7 @@ tests/fixtures/
 
 ## 12 验算案例
 
-例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 与例 28 由 `tests/test_k16.py`、例 29 由 `tests/test_event_soc.py`、例 30 由 `tests/test_m6.py`、例 31 由 `tests/test_m7.py`、例 32 由 `tests/test_gf_headroom.py`、例 33 由 `tests/test_m7b.py`、例 34 由 `tests/test_k16.py`、例 35 由 `tests/test_v018_review.py`、例 36 由 `tests/test_v019_event_order.py`、例 37 由 `tests/test_p_curves.py`、例 38 由 `tests/test_m7.py`、🆕 例 39–42 由 `tests/test_m8_api.py` 与 `tests/test_m8_server.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上，v0.12 起还要求没有 M03 / M05 / M09），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
+例 1–3 由 `tests/test_handcheck.py`、例 4–10 由 `tests/test_m2.py`、例 11–14 由 `tests/test_m3.py`、例 15–16 由 `tests/test_m4.py`、例 17–21 由 `tests/test_m5.py`、例 22–25 与例 27 由 `tests/test_m6.py`、例 26 与例 28 由 `tests/test_k16.py`、例 29 由 `tests/test_event_soc.py`、例 30 由 `tests/test_m6.py`、例 31 由 `tests/test_m7.py`、例 32 由 `tests/test_gf_headroom.py`、例 33 由 `tests/test_m7b.py`、例 34 由 `tests/test_k16.py`、例 35 由 `tests/test_v018_review.py`、例 36 由 `tests/test_v019_event_order.py`、例 37 由 `tests/test_p_curves.py`、🆕 例 43 由 `tests/test_p_curves_states.py`、例 38 由 `tests/test_m7.py`、例 39–42 由 `tests/test_m8_api.py` 与 `tests/test_m8_server.py` 逐项核对；`tests/test_examples.py` 核对 `examples/` 下每个算例 ΣP 闭合误差 < 10⁻⁶ MW、储能能量账残差 < 10⁻⁶ MWh、且 A 全部落在 B 内。`tests/test_m4.py` 另对 每个示例 × 6 个预设模板逐一核对：凡 A 本身没有违反强制义务（I 态无重要负荷缺供、B 态无供不上，v0.12 起还要求没有 M03 / M05 / M09），A 必须全部落在 B 内；有违反的必须被 B 检出。除特别说明，Δt = 1 h，η_ch = η_dis = 0.95，E = 4 MWh，SOC_min = 0.1，SOC_max = 0.95，SOC_isl = 0.5。取值均为合成，只为让每一步可手算。
 
 **例 1 并网盈余，储能优先（储能充电被能量截断）**
 P_imp = 1.5，P_non = 0.5，P_RE = 3.0 → P_net = −1.0 MW。储能 P_rated = 0.8 MW，E = 4 MWh，SOC = 0.90，SOC_max = 0.95，η_ch = 0.95；上网限值 0.5 MW。
@@ -1200,32 +1260,48 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 - case 缺 `rated`：Schema 报 missing required，跳过 Schema 时 Python 层也报错；batch `package.rated_mw` 报停用键并提示，`migrate` 删除；导出规格写 `rated_mw` 时 `package` 报错。
 - 端到端（`examples/day2`，PV 曲线最大 3.0 MW 且峰值未被弃）：`pv_mw = 2.5` 时警告且单个 case 包 C04 不通过；`pv_mw = 3.0 − 5×10⁻⁷`（容差内）不警告、C04 通过。
 
-**例 39 面板的校验 = 引擎的校验**（10.6，v0.21，`tests/test_m8_api.py`）🆕
+**例 39 面板的校验 = 引擎的校验**（10.6，v0.21，`tests/test_m8_api.py`）
 - 39a examples 下 7 个文件（6 个 case、1 个 template）全部可编辑，batch 与导出规格只读。
 - 39b `tests/fixtures/contract.json` 全部 51 个夹具与 examples 下 7 个文件：`/api/validate` 的 `valid` 与 `schema validate` 的退出码逐个一致；单字段不合格的夹具只报第 1 层（第 2 层未运行）。
 - 39c 跨字段错误的位置与文字：`soc_min` = 0.6、`soc_max` = 0.5、`soc_restore − soc_shed` = 0.05 < 0.1 → 异常文字仍为 `bess: need 0 <= soc_min < soc_max <= 1; bess.soc0 outside [soc_min, soc_max]; …`，与 `details` 各条消息用 `; ` 连接后逐字相同；第一条指向 `/bess/soc_min`、`/bess/soc_max`，回差一条指向 `/loads/soc_restore`、`/loads/soc_shed`、`/loads/dsoc_min`。事件：文件中第 1、2 个事件为相互重叠的离网（第 0 个为设备事件）→ 指向 `/events/1`、`/events/2`（不是引擎排序后的序号）；设备事件 3–5 h 与 3.5–5.5 h 同时生效 → `/events/0`、`/events/1`。内联模板 G 态链首放 `bess.charge_from_grid`、I 态柴发排在储能前 → `/template/chain/G/deficit`、`/template/chain/I/deficit`；`template.json` 文件缺失 → `/template`。
 - 39d 停用键 `k16_after_m11` 标为 `retired` 并提示迁移；迁移写到新文件，原文件字节不变，目标已存在或等于原文件时 409；batch 契约 1 迁移写入 `pxx_pick = nearest`；契约版本 3 只报一条；缺 `rated` 的文件迁移后仍报缺 `rated`。
 - 39e 铭牌检查：`examples/day2` 原值通过；`pv_mw` = 2.5 MW（曲线最大 3.0 MW）只报 PV 一条警告，仍可保存；曲线在项目目录外、未指定、文件缺失分别为 `profiles_outside_dir`、`no_profiles`、`read_error`。
-- 39f ✏️ 循环充电与孤网盈余链（问题 20，错误）：`examples/day2`（3 + 1 台柴发）改用内联模板（预设 `storage_first__load_following`，I.surplus 置空）、`gen.policy_I = cycle_charging` → 第 2 层报 `template 'no_island_charge': cycle_charging needs bess.charge in I.surplus (otherwise the committed gen output is curtailed against RE)`，与 `engine.run` 的报错逐字相同，指向 `/gen/policy_I`、`/template/chain/I/surplus`、`/gen/n_duty`；策略写在模板 `gen_policy_I` 时首个位置为 `/template/gen_policy_I`；模板为 template.json 引用时指向 `/template`；`schema validate` 退出码 1，正式文件保存 422；柴发台数为 0 时通过（无柴发出力可弃）。batch 引用该模板时 `enumerate_combinations` 在运行前拒绝，指向 `/templates`、`/case`；`templates = "*"`（6 个预设 I.surplus 都含 `bess.charge`）通过。
-- 39g ✏️ 曲线行数（问题 20，提醒）：`examples/day2` 48 行、horizon 48 h → `ok`；horizon 改 72 h → `short`，消息 `profiles have 48 rows, horizon needs 72 (72 h at step 1 h)`（与 `engine.run` 报错相同），`valid` 仍为真、可保存为正式文件；`schema validate` 退出码 0，输出 `profiles_check.status = short`，stderr 有 `warning:`；`run` 仍拒绝。行数多于所需（24 h）为 `ok`；未指定、目录外、文件缺失分别为 `no_profiles`、`outside_dir`、`read_error`，均不影响 `valid`；`m5_batch/base_case.json` 为 `no_profiles`；第 1 层不通过时不给出该项。
+- 39f 循环充电与孤网盈余链（问题 20，错误）：`examples/day2`（3 + 1 台柴发）改用内联模板（预设 `storage_first__load_following`，I.surplus 置空）、`gen.policy_I = cycle_charging` → 第 2 层报 `template 'no_island_charge': cycle_charging needs bess.charge in I.surplus (otherwise the committed gen output is curtailed against RE)`，与 `engine.run` 的报错逐字相同，指向 `/gen/policy_I`、`/template/chain/I/surplus`、`/gen/n_duty`；策略写在模板 `gen_policy_I` 时首个位置为 `/template/gen_policy_I`；模板为 template.json 引用时指向 `/template`；`schema validate` 退出码 1，正式文件保存 422；柴发台数为 0 时通过（无柴发出力可弃）。batch 引用该模板时 `enumerate_combinations` 在运行前拒绝，指向 `/templates`、`/case`；`templates = "*"`（6 个预设 I.surplus 都含 `bess.charge`）通过。
+- 39g 曲线行数（问题 20，提醒）：`examples/day2` 48 行、horizon 48 h → `ok`；horizon 改 72 h → `short`，消息 `profiles have 48 rows, horizon needs 72 (72 h at step 1 h)`（与 `engine.run` 报错相同），`valid` 仍为真、可保存为正式文件；`schema validate` 退出码 0，输出 `profiles_check.status = short`，stderr 有 `warning:`；`run` 仍拒绝。行数多于所需（24 h）为 `ok`；未指定、目录外、文件缺失分别为 `no_profiles`、`outside_dir`、`read_error`，均不影响 `valid`；`m5_batch/base_case.json` 为 `no_profiles`；第 1 层不通过时不给出该项。
 
-**例 40 路径与写入规则**（10.6，`tests/test_m8_api.py`、`tests/test_m8_server.py`）🆕
+**例 40 路径与写入规则**（10.6，`tests/test_m8_api.py`、`tests/test_m8_server.py`）
 - 40a `../x.json`、`a/../../x.json`、`/etc/passwd`、`C:\x.json`、`c:x.json`、UNC、反斜杠 `..`、NUL、空串一律拒绝；URL 编码的 `..%2F`、`%2e%2e/` 同样拒绝；指向目录外的符号链接（文件与目录）拒绝，且不出现在文件列表中。
 - 40b 只写 `.json`；交付包目录、batch 不写；`etag` 过期 409（`conflict`）；`etag` 为空而文件已存在 409（`exists`）；内容未改动时不写盘、`etag` 不变。
 - 40c `soc_min` = 0.99 时保存正式文件 422、文件字节不变；另存草稿成功（`schema validate` 判不合格）；改到 0.15 后转正：正式文件通过校验，草稿删除。
 - 40d 项目目录经符号链接给出时（模拟 Windows 8.3 短路径）读、写、校验正常。
 - 服务端：缺令牌或令牌错 403；`Host` 为其他域名、缺端口、端口不符 403；`text/plain` 415；坏 JSON 400；每个接口的正常返回；`run` / `results` / `jobs` 501；静态文件只提供 3 个白名单文件；目录不存在退出码 2，端口被占用退出码 1。
 
-**例 41 表单覆盖与状态机导出**（10.6，`tests/test_m8_api.py`）🆕
+**例 41 表单覆盖与状态机导出**（10.6，`tests/test_m8_api.py`）
 - 41a 从生成脚本 `_build.build()`（不是已提交的文件）独立枚举 case 与 template 的全部字段：case 89 个字段描述（含 6 种事件各自的字段与 8 个门槛键），template 16 个；与表单模型的（pointer, 事件类型）集合完全相同，标题、单位、上下限、枚举、默认值逐项相同。门槛键 `bess.charge_from_grid@I` 不出现（Schema 只允许 `@G`）。四条分配链带 `x-ordered`，`disabled_rules` 不带；契约版本仍为 2。
 - 41b `app.js` 的渲染器注册表恰好覆盖 11 种 widget；脚本中不出现 SOC 次序比较，也不出现动作名 `charge_from_grid`（链规则只在后端）。
 - 41c 导出的 4 个状态与 11 条转换与 `modes.TRANSITIONS` 逐条相同；带 `["M11", "M02"]` 时只标这两条；`fsm` 命令输出与 `/api/fsm` 相同。
 
-**例 42 往返**（10.6，`tests/test_m8_api.py`）🆕
+**例 42 往返**（10.6，`tests/test_m8_api.py`）
 - 42a examples 下 7 个文件：读入 → 模拟浏览器回传（把 `2.0` 改成 `2`）并加一个注释键 → 保存 → 回读：去掉该键后与原文件 JSON 相等，且数值形式相同（`2.0` 仍为 `2.0`）、键序相同、全部 `_` 键都在；保存的文件通过 `schema validate`。
 - 42b 只改 `_note` 与 `bess.soc0`（0.7 → 0.65）：改动清单恰好这两处，预览文本与写盘内容逐字相同；`examples/day2` 只改注释时 `timeseries.csv`、`summary.json`、`feasibility.csv`、`snapshots.json` 逐字节不变。
 - 42c 带 BOM、CRLF 的文件能读；不改动直接保存时不写盘；改动后写出无 BOM、LF、中文正常。
 - 42d 文件分类：batch 只读，交付包导出规格不当作 batch。42e、42f 输出格式与未改动值的保持；`pyproject.toml` 的打包清单含 `fsm_mg.ui` 与 `static/*`。
+
+**例 43 第 2 步输入扩展**（9.5.1，v0.22，`tests/test_p_curves_states.py`）🆕
+batch 同例 37（模板只取 `reserve_first__load_following`，`package.probability` 填 P90_re = 0.1、`export_top = 0`）；D / B 覆盖用 `examples/m3_blackstart`（48 h，离网 20 h，M11 停机进 D，黑启动 B，复网）。
+- 43a 每组 14 列（7 P + 7 状态），共 1 + 6 × 14 = 85 列；`checks` P1–P6 全部通过。
+- 43b hour + 7 P 列的投影与冻结的 v0.21 写出函数逐字节相同，`p_columns_sha256` 一致。
+- 43c `scenario_class / base_group / windows_h / probability`：三个年场景为 `year`、null、`[]`，概率 1.0、0.1、null；`TMY+low_re3d` 为 `window`、基准 `TMY`、窗口起点 = 场景 meta 的 `start_h`，终点不早于压力期结束；事件组 `windows_h = [window_h]`、基准 = 来源场景、概率 = 来源场景的值；`registry` 各项等于 base_case（DG 2.4 = 0.8 × 3）。
+- 43d 压力窗口终点等于同一 batch 导出的交付包 manifest 的 `recovery_end_min / 60`。
+- 43e `WORST_EVENT`：带该事件整年重算，按定义逐小时暴力求 STATE / MIXED / ON_* / SOC，与表一致（窗口前后各多 1 h）；运行方式的 duration_h 与按段暴力累计一致。
+- 43f 基准组与直接整年运行一致；year 组 duration_h 之和 = 8760、`n_segments` 之和 = 引擎段数；每行代表时段 7 个 P 之和 < 4 × 10⁻⁶ MW。
+- 43g m3_blackstart：G、I、D、B 都出现；每个 MIXED = 0 的小时 STATE 与 ON_* 等于交付包同一小时的 `state` 前缀与 `on__PV / on__WIND / on__ESS / on__DG`；D 且 MIXED = 0 的小时 ON_* 与 7 个 P 全 0；清单有 D 方式且标志全 0；自检通过。
+- 43h 篡改一个 D 小时的 ON_BESS、SOC 与 P_GRID：P1、P2、P6 不通过。
+- 43i 自检不通过时 `write_batch` 置 `p_curves_passed = False`，`batch` 命令退出码 1；恢复后为 0。
+
+手算核对（示例 `examples/m5_batch/batch_p_curves.json`，气象 `make_weather.py` 默认 6 年；`WORST_EVENT` = P90_re，非计划离网 4217 h 起 8 h + 1 台柴发 4219 h 起故障 4 h，`window_h` = [4217, 4227)）：
+- **含离网的小时 4225**：引擎段 [4225, 4225.083333) I 态、柴发 ON（P_DG 1.5649 MW，再并网延时 5 min）；[4225.083333, 4226) G 态、柴发 OFF、储能 −2.0 MW 回充、下网 3.8649 MW、段末 SOC 0.317708。G 占 0.916667 h > I 占 0.083333 h → STATE = G；状态 I→G 且柴发 1→0 → MIXED = 1；取 G 下的组合 → ON = (PV 1, WT 1, BESS 1, DG 0)；小时末 = 段末 → SOC = 0.317708。表中一致。顺带：P_GRID = 3.8649 × 0.916667 = 3.542825，P_DG = 1.5649 × 0.083333 = 0.130408（即上面“MIXED = 1 时 P 与 ON_* 不自洽”的实例）。纯孤网小时 4218：一段 I、柴发 ON → STATE = I，MIXED = 0，ON = (1, 1, 1, 1)，SOC = 0.114289，P_GRID = 0。
+- **运行方式 duration_h**：`WORST_EVENT` 的 (I, 1, 1, 1, 1) 从 4217 到 4225.083333 = 8.083333 h，共 11 段（4217、4218、4219 两段（4219.111913 SOC 到 soc_min 切段）、4220 两段、4221–4224 四段、4225 首段）；(G, 1, 1, 1, 0) = 4225.083333→4227 = 1.916667 h，3 段；合计 10 h = 窗口长度。`MAX_IMPORT_EVENT`（[3947, 3958)）：(I, 柴发 0) 3947→3951.384287 = 4.384287 h（5 段），(I, 柴发 1) 3951.384287→3955.083333 = 3.699046 h（6 段），(G) 3955.083333→3958 = 2.916667 h（4 段），合计 11 h。表中一致。
 
 ## 13 标准依据
 
@@ -1247,7 +1323,7 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 | M6 | 前端契约（面板参数 → case.json / template.json 的 JSON Schema） | Schema 校验通过 | 完成（例 22–25；另加 batch.json 的 Schema；示例 `examples/m6_contract`） |
 | M7a | 交付包 balance-output.v1：`package.py`、`checks.py`、`run --package`；一周合成数据的 year 包与 window 包（10.5） | 两个包 10 项自检全部通过；交第 2 步联调 | 完成（v0.14，例 31；样例包 `examples/m7_package/out/`）；问题 10–14、17、18 均已答复（v0.21 关闭 10、13，14 移交第 2 步），默认值与结构未变 |
 | M7b | `batch` 按 9.3 的导出范围批量写包（`package.export_top`，问题 11 已确认）；全部场景全年 8760 h | 全部包自检通过；导出耗时与磁盘占用记录 | 完成（v0.16，例 33；全量 144 包、376 s、203.8 MiB，见下文） |
-| M8 🆕 | 前端参数配置工具第一版（10.6）：本地网页 + 标准库后端；编辑 case / template（含运行策略），状态机只读；`run` / `results` 预留 | 接口、路径穿越、表单覆盖 Schema 全部字段、保存后回读语义一致、examples 往返；现有测试全部通过 | 完成（v0.21，例 39–42）；M9 运行与结果查看待定 |
+| M8 | 前端参数配置工具第一版（10.6）：本地网页 + 标准库后端；编辑 case / template（含运行策略），状态机只读；`run` / `results` 预留 | 接口、路径穿越、表单覆盖 Schema 全部字段、保存后回读语义一致、examples 往返；现有测试全部通过 | 完成（v0.21，例 39–42）；M9 运行与结果查看待定 |
 
 性能记录：8760 h、Δt = 1 h、单次离网事件，单次运行约 0.15 s（约 9 250 段，纯 Python；M5 去掉逐段 `asdict` 并缓存模板门槛，提速约 1.8 倍）。含一次 30 h 离网、M11 + 黑启动的 8760 h 算例同样约 0.15–0.3 s。
 
@@ -1340,11 +1416,11 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 7. **窗口回归判据**：已确认维持精确拼接（v0.12），不提供容差选项。
 8. **前端契约的严格程度**：已确认保持严格（v0.8），防护见 10.4。
 9. **`hold_h` 的默认值**：已确认（v0.10），默认与 T_bs 绑定（1 h）。
-10. ✏️ **压力场景的 `probability`**：已确认（v0.21），维持默认（取 batch.json 中用户填写的权重，未填为 null，典型年 1.0），不按 Pxx 口径自动赋权；理由见 7.2。原文：是否要按 Pxx 口径自动给权重（例如 P10 / P90 年各 0.1）？
+10. **压力场景的 `probability`**：已确认（v0.21），维持默认（取 batch.json 中用户填写的权重，未填为 null，典型年 1.0），不按 Pxx 口径自动赋权；理由见 7.2。原文：是否要按 Pxx 口径自动给权重（例如 P10 / P90 年各 0.1）？
 11. **交付包的导出范围**：已确认（v0.15），按 9.3 的默认范围，`package.export_top` 默认 3。原文：默认按 9.3 导出“基准 + 确定性最恶劣 + 扫描前 3”，事件组合作为以基准为 base 的 window 包。全部组合都导出不可行（约 1.5 亿行），请确认这个范围，或给出第 2 步需要的组合。
 12. **新能源和负荷的 `rated_MW`**：已确认（v0.20）——铭牌值作为 case.json 必填输入 `rated`；PV 按交流侧，负荷按设计最大负荷（通用口径）；曲线超额定（容差 10⁻⁶ MW，同 C04）只警告（10.1、10.5）。
-13. ✏️ **states.json 第 2 层的划分**：已确认（v0.21），维持“第 1 层 + 生效设备事件”（20 个码），不合并；第 2 步按前缀自行归并（10.5）。原文：第 2 步按 state 分层时，第 2 层的区间可能很少，是否需要合并？
-14. ✏️ **新能源弃电的分摊**：已确认（v0.21）移交第 2 步“典型运行断面抽取”时按项目接线与调度 / 合同规则确定；Step 1 维持按可用出力比例分摊的默认与 `curtail_split` 参数，不在模板中加项。原文：默认按 PV / WIND 可用出力比例分摊。v0.14 起导出规格 `curtail_split` 可设固定次序（如 `["PV", "WIND"]` = 先弃光后弃风），只影响交付包的分电源列。若次序应由调度模板决定（并影响储能 / 电网分配），仍需在模板里加一项。
+13. **states.json 第 2 层的划分**：已确认（v0.21），维持“第 1 层 + 生效设备事件”（20 个码），不合并；第 2 步按前缀自行归并（10.5）。原文：第 2 步按 state 分层时，第 2 层的区间可能很少，是否需要合并？
+14. **新能源弃电的分摊**：已确认（v0.21）移交第 2 步“典型运行断面抽取”时按项目接线与调度 / 合同规则确定；Step 1 维持按可用出力比例分摊的默认与 `curtail_split` 参数，不在模板中加项。原文：默认按 PV / WIND 可用出力比例分摊。v0.14 起导出规格 `curtail_split` 可设固定次序（如 `["PV", "WIND"]` = 先弃光后弃风），只影响交付包的分电源列。若次序应由调度模板决定（并影响储能 / 电网分配），仍需在模板里加一项。
 15. **柴发在线、部分接管时，储能是否还守 SOC_bs**：已确认（v0.13），柴发在线时降到 `blackstart.soc_min`（第 4 节、例 28、9.4）。
 16. **M11 之后 M07 的首次判定时刻依赖步长**：已确认（v0.17），M11 之后在同一时刻判一次 M07（与 M05 → M07 一致），之后在 D 态内按段起点继续判（第 4 节、例 26、34）。实现确认的默认 / 推翻的默认：推翻 v0.16 默认（“到下一个段起点才判”）；确认“每个时刻至多一条主转换”的规则只需增加“M11 → M07 / M06”这一类接续例外；默认口径下现有示例与 CI 批算结果不变，只有 `k16_mode = off` 及 `hold_h` = 0 的夜间启动情形改变。原文：M11 提交后，M07 要到下一个段起点才判定（每个时刻至多一条主转换）。`k16_mode = off` 时，例 11 的数据下 1 h 步长 M07 在 2.0 h、15 min 步长在 1.5 h，与 v0.10 的 M05 是同一类问题（EENS 本例相同，但 B 起点和后续轨迹不同）。默认 `lookahead` 也只在段起点判定。
 17. **D 态与 B 态并入前的投运标志**：已确认（v0.15），维持 v0.14 口径。原文：v0.14 实现为 D 态所有电源 `on = 0`、B 态 T_enter 前新能源 `on = 0`（10.5 实现规则第 1 条）。另一种口径是“未处于脱网事件即为 1”（v0.11 写法），D 态新能源和 PCS 记在线、出力为 0。前者更贴近物理状态（防孤岛保护动作后逆变器停机），也让第 2 步的“投运标志”分层与 D 态不交叉；后者与设备可用性口径一致。需要你确认。
@@ -1359,4 +1435,6 @@ P_imp = 0.5，P_non = 0.2，模板 `reserve_first`（G 态不放到 SOC_isl = 0.
 | 无储能或储能不可用时离网 | M01 判定为“储能可放 **或** 柴发可用”，柴发可单独接岛 | (c) 没有在役的构网储能时只能 M03（柴发不能单独成岛） | 现有算例都有储能，不变；无储能配置会变 |
 | B 态 | 只由储能建压，柴发 M08 后参与 | 一致 | 不变 |
 
-20. ✏️ **运行时才做的两项检查是否并入第 2 层**（v0.21 关闭，已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` → 并入第 2 层，作为错误（只取决于配置本身，结论确定）；曲线行数不少于 horizon → 只作提醒（依赖外部文件，曲线常在 case 之后生成或替换，保存时拦截会妨碍“先配参数、后补曲线”）。两项在 `run` 时仍检查。不改计算结果；`cycle_charging` 与 I.surplus 矛盾的文件 `schema validate` 由通过变为不通过（示例与 6 个预设均不触发）。例 39f、39g。
+20. **运行时才做的两项检查是否并入第 2 层**（v0.21 关闭，已确认）：`cycle_charging` 须在 I.surplus 含 `bess.charge` → 并入第 2 层，作为错误（只取决于配置本身，结论确定）；曲线行数不少于 horizon → 只作提醒（依赖外部文件，曲线常在 case 之后生成或替换，保存时拦截会妨碍“先配参数、后补曲线”）。两项在 `run` 时仍检查。不改计算结果；`cycle_charging` 与 I.surplus 矛盾的文件 `schema validate` 由通过变为不通过（示例与 6 个预设均不触发）。例 39f、39g。
+21. 🆕 **p_curves 运行方式代表时段的选取**（v0.22，待确认）：现按需求取 P_BESS 最大 → |P_GRID| 大 → 最早（9.5.1）。只充不放的方式选到 P_BESS = 0 的段而非下网峰值段，且可能选到秒级切分段。是否改为每种方式两个代表（放电最大、充电 / 下网最大），或加最短时长门槛？
+22. 🆕 **事件组的 `probability` 与柴发在线台数**（v0.22，待确认）：事件组沿用来源场景的概率（与交付包事件窗口包一致）；`ON_DG` 只表示有无机组在线。第 2 步是否需要事件组单独的权重（或固定 null），以及每小时在线台数 / 第 2 层设备事件码列？

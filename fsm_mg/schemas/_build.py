@@ -285,8 +285,9 @@ def batch_schema() -> dict:
                 {"const": "pro_rata", "title": "按可用出力比例"},
                 {"type": "array", "items": {"enum": ["PV", "WIND"]}, "minItems": 2, "maxItems": 2, "uniqueItems": True,
                  "title": "固定次序（先弃第一个）"}]},
-        }, description="存在即输出 <out>/p_curves.csv：每小时一行，每个场景一组 7 列有功功率，发出为正、吸收为负；"
-                       "不写则输出与 v0.19 相同"),
+        }, description="存在即输出 <out>/p_curves.csv：每小时一行，每组 7 列有功功率（发出为正、吸收为负）"
+                       "+ 7 列状态（STATE、MIXED、ON_PV/WT/BESS/DG、SOC，v0.22），另出运行方式清单 "
+                       "p_curves_modes.csv（v0.22）；不写则输出与 v0.19 相同"),
     }
     return {"$schema": D, "$id": BASE + "batch.schema.json", "title": "fsm-mg batch.json（M5 组合枚举）",
             **obj("batch", props, ["case"]), "$defs": defs}

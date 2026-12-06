@@ -16,7 +16,7 @@ import pytest
 from fsm_mg.batch import BatchError, enumerate_combinations, run_batch, write_batch
 from fsm_mg.engine import run
 from fsm_mg.events import event_plan
-from fsm_mg.pcurves import ELEMENTS, hourly
+from fsm_mg.pcurves import ELEMENTS, STATE_COLS, hourly
 from fsm_mg.templates import resolve_template
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,9 +62,10 @@ def _col(rows, group, el):
 def test_37a_shape_8760_rows_one_group_per_scenario_plus_worst(batch):
     _, rows, summary = batch
     assert len(rows) == 8760 and [int(r["hour"]) for r in rows[:3]] == [0, 1, 2]
-    assert list(rows[0]) == ["hour"] + [f"{g}__{e}" for g in GROUPS for e in ELEMENTS]
+    # v0.22: each group's 7 P columns are followed by its 7 state columns (case 43)
+    assert list(rows[0]) == ["hour"] + [f"{g}__{e}" for g in GROUPS for e in ELEMENTS + STATE_COLS]
     pc = summary["p_curves"]
-    assert pc["rows"] == 8760 and pc["columns"] == 1 + 6 * 7 and pc["template"] == TPL
+    assert pc["rows"] == 8760 and pc["columns"] == 1 + 6 * 14 and pc["template"] == TPL
     assert [g["name"] for g in pc["groups"]] == GROUPS
 
 

@@ -76,6 +76,12 @@ python -m fsm_mg batch examples/m5_batch/batch_ci_package.json --out out/m5_ci_p
 python -m fsm_mg batch examples/m5_batch/batch_p_curves.json --out out/p_curves --workers 4
 ```
 
+v0.22：p_curves 产物是**第 2 步（典型运行断面提取）的唯一输入**（设计稿 §9.5.1）。在不改变原 7 列（逐字节相同）的前提下：
+
+- `p_curves.csv` 每组 7 个 P 列之后加 7 列：`STATE`（小时内占时最长的第 1 层状态 G / I / D / B）、`MIXED`（小时内状态或投运标志有变化为 1）、`ON_PV`、`ON_WT`、`ON_BESS`、`ON_DG`（与交付包 `on__X` 同口径）、`SOC`（小时末全站 SOC）。
+- 新文件 `p_curves_modes.csv`：按引擎原始分段，每组每种（第 1 层状态, 4 个投运标志）组合一行——累计时长 `duration_h`、段数、代表时段（P_BESS 最大）的 7 个 P 与 SOC；window 组只计窗口内。
+- `batch_summary.json` 的 `p_curves`：各组加 `scenario_class`、`base_group`、`windows_h`、`probability`；另加元件额定值表 `registry`、`modes_file`、自检 `checks`（P1–P6）。任一自检不通过，`batch` 退出码为 1。
+
 从 v0.19 升级或新建项目，先读 [docs/upgrade-v0.20.md](docs/upgrade-v0.20.md)（输入要求与处理清单）。case.json 须填铭牌额定值 `rated`（v0.20，必填；`pv_mw` 为交流侧额定，负荷为设计最大负荷，0 = 未安装）：交付包 elements.json 的额定功率取自这里；曲线最大值超过额定值即警告（`rated_check`，容差与交付包自检 C04 相同，10⁻⁶ MW；这时交付包 C04 不通过）。
 
 ## 参数配置界面（M8，v0.21）
@@ -102,7 +108,7 @@ python -m fsm_mg ui --dir examples
 python -m fsm_mg fsm --out fsm.json --case examples/day2/case.json
 ```
 
-## 状态（v0.21）
+## 状态（v0.22）
 
 已实现：case 校验、6 个预设模板与模板校验、L1 单段分配（含整块切非重要负荷、过切回退）、非计划离网（M01/M03/M04/M06，含再并网延时）、计划离网 M02（预充窗口、SOC 不足顺延；`grid_available_during` 必填）、M05（同刻提交）、M11（黑启动预留；提交后同刻再判 M07）、黑启动 B 与 M07–M10（固定时长 + 线性恢复、重试；M11 之后按前瞻判断准入，可选简化 K16；黑启动成功后预留门槛降为 blackstart.soc_min；柴发容量不足时部分接管、记缺供；柴发在线时储能放到 blackstart.soc_min）、柴发启停守卫（按 SOC / 缺额启机、启动延时、最小运行时间、按 SOC 停机）、load_following / cycle_charging、`bess.charge_from_grid`、储能降额能量守恒、SOC 到限与门槛穿越按实际时刻切段、设备事件、非重要负荷恢复守卫、可行域 B（SOC 可达带前向 / 反向递推，输出 `feasibility.csv` 并核对 A 是否越界，记义务中断 `obligation_break`）、事件窗口所需 SOC（轻量版全局可行集：每个离网事件的 `soc_req` 与裕度，进 `summary.json` 与批算 `combos.csv`）、场景集（Pxx 选年、TMY-FS、风光同枯 / 极热压力窗口）、事件生成（确定性最恶劣、全时刻先粗后细扫描）、组合枚举与上限、精确窗口拼接、包络、分布、断面标签、多进程批算；前端契约（case / template / batch 的 JSON Schema、无依赖校验器、Schema 单字段 + Python 跨字段两层校验、template.json 文件引用；契约版本、停用键迁移 `schema migrate`、与 Ajv 的一致性夹具）；交付包 balance-output.v1（M7a：列映射、元件登记、状态码、事件与 PRE / POST 快照、窗口级恢复段、10 项自检 + 4 项附加，一周样例包）；批量导出交付包（M7b：基准 + 确定性 / 扫描最差组合，精确窗口拼接，逐包自检）；构网储能 + 跟网柴发（`bess.gf_headroom_mw` 构网功率裕度，默认 0）；8760 h 有功功率表 `p_curves.csv`、Pxx 选年 `outward`（契约 2）、铭牌额定值 `rated`（v0.20）；前端参数配置工具第一版（M8，v0.21：case / template 编辑、运行策略、状态机只读、草稿与转正）。
 

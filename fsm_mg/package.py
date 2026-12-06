@@ -113,6 +113,19 @@ def _el(tid, kind, mw, unit, n, rated_src=None, **extra) -> dict:
 
 
 # ------------------------------------------------------------------ column mapping
+def on_flags(r: dict, case: Case, dev: list) -> tuple[int, int, int]:
+    """on__PV / on__WIND (shared), on__ESS, on__DG of one engine row; dev = parsed device events of the run.
+    D: all 0; B before T_enter: renewables 0 (question 17). Also used by p_curves (§9.5, v0.22)."""
+    mode, t0 = r["mode"], r["t_h"]
+    re_on = mode in ("G", "I") or (mode == "B" and r["b_re_available"])
+    re_k0 = any(e.kind == "re_drop" and e.k <= EPS for e in dev if e.on(t0))
+    on_re = int(re_on and not re_k0)
+    # PCS in service (not the dispatchable P: the grid-forming headroom may leave 0 MW to dispatch)
+    on_ess = int(mode != "D" and case.bess.p_mw > 0 and r["b_bess_e_mwh"] > EPS)
+    on_dg = int(r["gen_state"] == "ON" or r["p_gen"] > EPS)
+    return on_re, on_ess, on_dg
+
+
 def check_curtail_split(split) -> None:
     if split != "pro_rata" and (isinstance(split, str) or sorted(split) != ["PV", "WIND"]):
         raise PackageError(f"curtail_split must be 'pro_rata' or an order of ['PV', 'WIND'], got {split!r}")
@@ -271,12 +284,7 @@ def build(case: Case, res: RunResult, *, scenario_id: str, elements_: list[dict]
         t0 = r["t_h"]
         pv_av, wt_av = r["p_pv"], r["p_wt"]
         c_pv, c_wt = _split_curtail(pv_av, wt_av, r["p_curt"], curtail_split)
-        re_on = mode in ("G", "I") or (mode == "B" and r["b_re_available"])
-        re_k0 = any(e.kind == "re_drop" and e.k <= EPS for e in dev if e.on(t0))
-        on_re = int(re_on and not re_k0)
-        # PCS in service (not the dispatchable P: the grid-forming headroom may leave 0 MW to dispatch)
-        on_ess = int(mode != "D" and case.bess.p_mw > 0 and r["b_bess_e_mwh"] > EPS)
-        on_dg = int(r["gen_state"] == "ON" or r["p_gen"] > EPS)
+        on_re, on_ess, on_dg = on_flags(r, case, dev)
         # off-grid the ESS in service is the only grid-forming source, gen units run grid-following; only
         # without an ESS in service may the gen units form the island alone (item 19 (c), v0.16)
         ref = "GRID" if mode == "G" else ("ESS" if on_ess else "DG" if (mode == "I" and on_dg) else "") \

@@ -86,7 +86,7 @@ def test_path_traversal_refused(srv, q):
 
 def test_every_endpoint(srv):
     st, v, _ = req(srv, "GET", "/api/version")
-    assert st == 200 and v["contract_version"] == 2 and v["program"] == "0.21.0"
+    assert st == 200 and v["contract_version"] == 2 and v["program"] == "0.22.0"
     for k in ("case", "template", "batch"):
         st, s, _ = req(srv, "GET", f"/api/schema/{k}")
         assert st == 200 and s["$id"].endswith(f"/{k}.schema.json")

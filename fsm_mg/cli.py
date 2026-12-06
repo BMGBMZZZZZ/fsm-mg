@@ -118,8 +118,11 @@ def main(argv=None) -> int:
         out = write_batch(res, a.out)
         _warn_rated(res.rated_check)
         print(json.dumps({"out": str(out), **res.timing}, ensure_ascii=False))
-        # a failed package self-check disqualifies the delivery (balance-output.v1): non-zero exit
-        return 0 if res.timing.get("package", {}).get("all_passed", True) else 1
+        # a failed package self-check disqualifies the delivery (balance-output.v1): non-zero exit;
+        # likewise a failed p_curves self-check (§9.5, v0.22)
+        if not res.p_curves_passed:
+            print("p_curves self-check failed: see batch_summary.json p_curves.checks", file=sys.stderr)
+        return 0 if res.timing.get("package", {}).get("all_passed", True) and res.p_curves_passed else 1
     case = load_case(a.case)
     if not case.profiles:
         print("case.profiles is required", file=sys.stderr)

@@ -209,6 +209,15 @@ def _run_pair(args) -> dict:
         pc_hours = int(round(n_steps * dt))
         pc_base = pcurves.hourly(base_rows, pc_hours, pc["curtail_split"])
         pc_peak = pcurves.ImportPeak(base_rows, pc_base, pc["curtail_split"]) if pc["max_import_event"] else None
+        # v0.22: layer-1 state, on flags, SOC per hour and the operating modes (windows only for window classes)
+        pc_info = pc["scen_info"][scen_name]
+        pc_soc0 = base.e_stored0_mwh / cb.bess.e_mwh if cb.bess.e_mwh > 0 else 0.0
+        pc_segs = pcurves.segments(base_rows, cb, [], pc["curtail_split"])
+        pc_win = _stress_windows_h(cb, base, tpl, pc_info, pc["profiles"][pc_info["base_scenario"]][:n_steps]) \
+            if pc_info["class"] == "window" else []
+        pc_base_st = {"states": pcurves.hour_states(pc_segs, pc_hours, pc_soc0),
+                      "modes": pcurves.modes(pc_segs, pc_win if pc_info["class"] == "window" else None),
+                      "windows_h": pc_win}
     if exp:
         combos[0]["package_id"] = exp.base_id
     mode = ev_spec.get("mode", "none")
@@ -280,10 +289,16 @@ def _run_pair(args) -> dict:
         exp.flush_sweep()
     p_curves = None
     if pc:
-        p_curves = {"scenario": scen_name, "template": tpl.id, "base": pc_base, "events": {}}
+        p_curves = {"scenario": scen_name, "template": tpl.id, "base": pc_base, "base_st": pc_base_st,
+                    "events": {}}
         for grp, (key, label, events, w, extra) in pc_best.items():
+            rows = splice(base_rows, w)
+            segs = pcurves.segments(rows, cb, events, pc["curtail_split"])
+            win = [[w.t0, w.t_conv]]
             p_curves["events"][grp] = {"key": key, "plan": label, "window_h": [w.t0, w.t_conv], **extra,
-                                       "cols": pcurves.hourly(splice(base_rows, w), pc_hours, pc["curtail_split"])}
+                                       "cols": pcurves.hourly(rows, pc_hours, pc["curtail_split"]),
+                                       "_st": {"states": pcurves.hour_states(segs, pc_hours, pc_soc0),
+                                               "modes": pcurves.modes(segs, win), "windows_h": win}}
     return {"combos": combos, "env": env, "sections": secs, "p_curves": p_curves,
             "timing": {"base_s": t_base, "window_s": win_time, "window_runs": win_runs,
                        "package_s": exp.seconds if exp else 0.0, "packages": exp.written if exp else []}}
@@ -372,20 +387,12 @@ class _PairExport:
         self.top = []
 
 
-def package_plan(spec: dict, base_dir: Path, e: dict, out: Path) -> dict:
-    """Static part of the export shared by all pairs: classes / pools / windows per scenario,
-    the element registry over all scenario profiles (one registry per batch), hashes."""
-    import hashlib
-
-    from .package import elements as elements_
-    ps = spec.get("package") or {}
-    scen = e["scenarios"]
-    dt = e["case"].horizon.step_h
-    n = int(round(e["case"].horizon.hours / dt))
-    profiles = {k: v["profile"][:n] for k, v in scen.items()}
+def scenario_info(spec: dict, scen: dict) -> dict:
+    """Class / pool / base scenario / windows / probability per scenario, as the packages label them (§9.3);
+    shared by the package export and the p_curves groups (v0.22)."""
     stress = {f"{st.get('into', 'TMY')}+{st['kind']}{st['days']:g}d": st for st in spec.get("stress") or []}
     labels = {"low_re": "风光同枯", "heat": "极热周"}
-    prob = ps.get("probability") or {}
+    prob = (spec.get("package") or {}).get("probability") or {}
     info = {}
     for name, sc in scen.items():
         st = stress.get(name)
@@ -402,6 +409,34 @@ def package_plan(spec: dict, base_dir: Path, e: dict, out: Path) -> dict:
     unknown = set(prob) - set(scen)
     if unknown:
         raise BatchError(f"package.probability names unknown scenarios {sorted(unknown)}")
+    return info
+
+
+def _stress_windows_h(cb: Case, base, tpl: Template, info: dict, into_profile: list[dict]) -> list[list[float]]:
+    """[[start_h, recovery_end_h)] of a stress-window scenario, recovery end by the package rule
+    (package.recovery_ends against the year base of the embedding scenario, same template)."""
+    from .package import build, elements, recovery_ends
+    into = run(cb, into_profile, tpl)
+    el = elements(cb)
+    pk = build(cb, base, scenario_id="s", elements_=el)
+    pb = build(cb, into, scenario_id="b", elements_=el)
+    wins = sorted((dict(w) for w in info["windows"]), key=lambda w: w["start_min"])
+    ends = recovery_ends(pk.timeseries, pb.timeseries, wins, pk.manifest["horizon_min"])
+    return [[w["start_min"] / 60.0, e / 60.0] for w, e in zip(wins, ends)]
+
+
+def package_plan(spec: dict, base_dir: Path, e: dict, out: Path) -> dict:
+    """Static part of the export shared by all pairs: classes / pools / windows per scenario,
+    the element registry over all scenario profiles (one registry per batch), hashes."""
+    import hashlib
+
+    from .package import elements as elements_
+    ps = spec.get("package") or {}
+    scen = e["scenarios"]
+    dt = e["case"].horizon.step_h
+    n = int(round(e["case"].horizon.hours / dt))
+    profiles = {k: v["profile"][:n] for k, v in scen.items()}
+    info = scenario_info(spec, scen)
     hashes = {"batch.json (canonical)": hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()}
     for key in ("case", "weather"):
         if spec.get(key):
@@ -434,8 +469,13 @@ def _collect_p_curves(parts: list[dict], pc: dict, scen_order: list[str]) -> dic
              IMPORT_GROUP: "max hourly P_GRID (import) peak over the year, then max import energy, then max EENS, "
                            "then earliest"}
     got = {p["p_curves"]["scenario"]: p["p_curves"] for p in parts if p.get("p_curves")}
-    groups = [{"name": s, "scenario": s, "template": pc["template"], "plan": "base", "cols": got[s]["base"]}
-              for s in scen_order]
+    info = pc["scen_info"]
+    groups = []
+    for s in scen_order:
+        win = info[s]["class"] == "window"
+        groups.append({"name": s, "scenario": s, "template": pc["template"], "plan": "base",
+                       "scenario_class": info[s]["class"], "base_group": info[s]["base_scenario"] if win else None,
+                       "probability": info[s]["probability"], "cols": got[s]["base"], **got[s]["base_st"]})
     for grp in (WORST_GROUP, IMPORT_GROUP):
         cand = [(got[s]["events"][grp]["key"], i, s) for i, s in enumerate(scen_order) if grp in got[s]["events"]]
         if cand:
@@ -443,10 +483,12 @@ def _collect_p_curves(parts: list[dict], pc: dict, scen_order: list[str]) -> dic
             w = got[s]["events"][grp]
             groups.append({"name": grp, "scenario": s, "template": pc["template"], "plan": w["plan"],
                            "window_h": w["window_h"], "rule": rules[grp],
-                           **{k: v for k, v in w.items() if k not in ("key", "plan", "window_h", "cols")},
-                           "cols": w["cols"]})
+                           **{k: v for k, v in w.items() if k not in ("key", "plan", "window_h", "cols", "_st")},
+                           "scenario_class": "window", "base_group": s, "probability": info[s]["probability"],
+                           "cols": w["cols"], **w["_st"]})
     hours = len(groups[0]["cols"])
-    return {"groups": groups, "hours": hours, "template": pc["template"], "curtail_split": pc["curtail_split"]}
+    return {"groups": groups, "hours": hours, "template": pc["template"], "curtail_split": pc["curtail_split"],
+            "registry": pc["registry"]}
 
 
 # ------------------------------------------------------------------ enumeration
@@ -528,6 +570,7 @@ class BatchResult:
     timing: dict = field(default_factory=dict)
     p_curves: dict | None = None      # v0.20: {"groups": [...], "hours": n, "template", "curtail_split"}
     rated_check: dict | None = None   # v0.20: nameplate vs curve maxima of every scenario (warnings only)
+    p_curves_passed: bool = True      # v0.22: p_curves self-checks (set by write_batch); False -> batch exit code 1
 
     def distributions(self) -> dict:
         out = {}
@@ -561,6 +604,15 @@ def run_batch(spec: dict, base_dir: Path | str = ".", workers: int = 1,
     pc = pcurves.config(spec, [t.id for t in e["templates"]])
     if pc and abs(case.horizon.hours - round(case.horizon.hours)) > 1e-9:
         raise BatchError(f"p_curves needs a whole number of hours, horizon is {case.horizon.hours:g} h")
+    if pc:     # v0.22: group classes / probabilities as the packages label them; embedding years of stress windows
+        info = scenario_info(spec, e["scenarios"])
+        n_st = int(round(case.horizon.hours / case.horizon.step_h))
+        into = {i["base_scenario"] for i in info.values() if i["class"] == "window"}
+        miss = sorted(into - set(e["scenarios"]))
+        if miss:
+            raise BatchError(f"p_curves: stress windows embed into scenarios that are not in the batch: {miss}")
+        pc = {**pc, "scen_info": info, "registry": pcurves.registry(case),
+              "profiles": {k: e["scenarios"][k]["profile"][:n_st] for k in into}}
     jobs = [(case, s, sc["profile"], t, e["events"], min_w, pk, pc)
             for s, sc in e["scenarios"].items() for t in e["templates"]]
     if workers > 1:
@@ -628,13 +680,18 @@ def write_batch(res: BatchResult, out_dir: str | Path) -> Path:
     if res.p_curves is not None:     # v0.20, §9.5: only when the batch spec has a p_curves block
         from . import pcurves
         pcv = res.p_curves
-        chk = pcurves.write(pcv["groups"], pcv["hours"], out / "p_curves.csv")
+        b = pcv["registry"]["BESS"]
+        chk = pcurves.write(pcv["groups"], pcv["hours"], out / "p_curves.csv", (b["soc_min"], b["soc_max"]))
+        checks = chk.pop("checks")
+        res.p_curves_passed = checks["passed"]
         summary["p_curves"] = {
             **chk, "template": pcv["template"], "curtail_split": pcv["curtail_split"],
             "rated_mw": (res.rated_check or {}).get("rated_mw"),
             "sign": "+ delivers into the system, - absorbs; P_BESS discharge +, P_GRID import +, loads -",
-            "elements": list(pcurves.ELEMENTS),
-            "groups": [{k: v for k, v in g.items() if k != "cols"} for g in pcv["groups"]]}
+            "elements": list(pcurves.ELEMENTS), "state_columns": list(pcurves.STATE_COLS),
+            "registry": pcv["registry"],
+            "groups": [{k: v for k, v in g.items() if k not in ("cols", "states", "modes")} for g in pcv["groups"]],
+            "checks": checks}
     (out / "batch_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return out
 
