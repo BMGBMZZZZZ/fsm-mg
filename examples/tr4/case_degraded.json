@@ -1,0 +1,55 @@
+{
+ "_note": "TR4 微电网（Kolwezi, DRC）老化对比 case：光伏 104 MWac（PVsyst 老化年（文件名 Y5_Degraded，标注考虑 10 年老化，年份待确认），按 104 MW 削峰）+ 储能 100 MW / 400 MWh + 负荷 v0.2（8760 h，最大 23.49 MW）+ 柴发 2×33.75 MVA（PF 0.8 → 27 MW，1 用 1 备，多台聚合）；电网 25 MVA（PF 0.9 → 22.5 MW 下网，不上网）；叠加 24 h 非计划离网于最恶劣时刻 2026-02-12 18:00（t_h = 1026）。曲线由 make_profiles.py 生成，假设与来源见 README.md。项目资料，非合成数据。",
+ "horizon": {
+  "step_h": 1.0,
+  "hours": 8760
+ },
+ "profiles": "profiles_degraded.csv",
+ "bess": {
+  "_note": "效率、SOC 窗口、孤网预留为程序默认值（暂定，待储能技术规格书替换）；构网裕度 gf_headroom_mw 暂取 0",
+  "p_mw": 100.0,
+  "e_mwh": 400.0,
+  "soc0": 0.5,
+  "soc_min": 0.1,
+  "soc_max": 0.95,
+  "soc_isl": 0.5,
+  "eta_ch": 0.95,
+  "eta_dis": 0.95
+ },
+ "grid": {
+  "_note": "PCC 25 MVA × PF 0.9 = 22.5 MW；不允许上网；再并网延时取默认 300 s",
+  "p_import_max_mw": 22.5,
+  "p_export_max_mw": 0.0,
+  "allow_export": false
+ },
+ "rated": {
+  "_note": "pv_mw = 并网限值 104 MWac（曲线已削峰）；负荷为曲线最大值向上取整（暂定，待负荷计算书替换）：重要 = 2 组电动机（每组 2.5 MVA）+ 2 组重要负荷（每组 3 MVA）；非重要 = 2 组（每组 7 MVA）",
+  "pv_mw": 104.0,
+  "wt_mw": 0.0,
+  "load_imp_mw": 10.9,
+  "load_non_mw": 12.6
+ },
+ "gen": {
+  "_note": "33.75 MVA × PF 0.8 = 27 MW；多台聚合等效，最小负载率暂不考虑（p_min_pu = 0）；启停 SOC、最小运行时间、启动延时为程序默认值",
+  "p_unit_mw": 27.0,
+  "n_duty": 1,
+  "n_standby": 1,
+  "p_min_pu": 0.0,
+  "allow_in_G": true,
+  "policy_I": "load_following"
+ },
+ "loads": {
+  "soc_restore": 0.6,
+  "soc_shed": 0.2,
+  "t_off_min_h": 1.0
+ },
+ "template": "reserve_first__load_following",
+ "events": [
+  {
+   "_note": "最恶劣 24 h 窗口（18:00 起点中净缺额最大，398.5 MWh），见 make_profiles.py",
+   "kind": "unplanned_islanding",
+   "t_h": 1026,
+   "dur_h": 24
+  }
+ ]
+}
