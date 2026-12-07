@@ -1,9 +1,11 @@
 # TR4 微电网标准 case（v0.1）
 
+放在 `projects/` 而不是 `examples/`：`tests/test_m8_api.py` 固定 `examples/` 下 json 文件数为 7，新增示例会使该测试失败。
+
 项目资料改造成 fsm-mg 标准输入，**程序未做任何改动**（`fsm_mg/` 无变更）。项目资料，不是合成数据。
 
 ```bash
-python -m fsm_mg run examples/tr4/case.json --out out/tr4 --package
+python -m fsm_mg run projects/tr4/case.json --out out/tr4 --package
 ```
 
 ## 1 文件
@@ -19,7 +21,7 @@ python -m fsm_mg run examples/tr4/case.json --out out/tr4 --package
 重新生成曲线：
 
 ```bash
-python examples/tr4/make_profiles.py --pv examples/tr4/source/TR4_Project_VC0_HourlyRes_Y1.CSV --load examples/tr4/source/TR4_load_8760_v0_2.csv --out examples/tr4/profiles_y1.csv
+python projects/tr4/make_profiles.py --pv projects/tr4/source/TR4_Project_VC0_HourlyRes_Y1.CSV --load projects/tr4/source/TR4_load_8760_v0_2.csv --out projects/tr4/profiles_y1.csv
 ```
 
 ## 2 参数映射（已与项目方确认）
