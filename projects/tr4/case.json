@@ -18,10 +18,11 @@
   "gf_headroom_mw": 27.0
  },
  "grid": {
-  "_note": "PCC 25 MVA × PF 0.9 = 22.5 MW；不允许上网；再并网延时取默认 300 s",
+  "_note": "PCC 25 MVA × PF 0.9 = 22.5 MW；不允许上网；再并网延时 450 s（0.125 h，IEEE 1547-2018 可调范围 0–600 s 内）。不用默认 300 s 是因为 1/12 h 在二进制下不能精确表示，恢复并网处会切出 10⁻⁶ h 的碎片段，使 p_curves 自检 P4 / P7 不通过（v0.7）",
   "p_import_max_mw": 22.5,
   "p_export_max_mw": 0.0,
-  "allow_export": false
+  "allow_export": false,
+  "t_enter_h": 0.125
  },
  "rated": {
   "_note": "pv_mw = 并网限值 104 MWac（曲线已削峰）；负荷为曲线最大值向上取整（暂定，待负荷计算书替换）：重要 = 2 组电动机（每组 2.5 MVA）+ 2 组重要负荷（每组 3 MVA）；非重要 = 2 组（每组 7 MVA）",
