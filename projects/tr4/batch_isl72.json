@@ -1,0 +1,34 @@
+{
+ "_note": "TR4 离网时刻扫描 + 柴发 N-1，离网时长 72 h（典型值扫描 4 / 8 / 24 / 72 h 之一，24 h 见 batch.json；72 h 参照 NFPA 110 Class 72 燃料时长）。运行第 1 年（Y0001）与第 10 年（Y0010），模板 reserve_first__load_following；离网后 2 h 起 1 台常用柴发故障至离网结束（备用替补）；24 h 粗扫、最恶劣 3 处 1 h 细扫。用于 fuel_reserve.py 求窗口内柴发电量与燃料储备。",
+ "case": "case.json",
+ "weather": "weather.csv",
+ "scenarios": [
+  "Y0001",
+  "Y0010"
+ ],
+ "templates": [
+  "reserve_first__load_following"
+ ],
+ "events": {
+  "mode": "sweep",
+  "islanding": {
+   "kind": "unplanned_islanding",
+   "dur_h": 72
+  },
+  "device": {
+   "kind": "gen_unit_failure",
+   "units": 1,
+   "offset_h": 2,
+   "dur_h": 70
+  },
+  "sweep": {
+   "coarse_step_h": 24,
+   "fine_step_h": 1,
+   "refine_top": 3
+  }
+ },
+ "max_combinations": 5000,
+ "package": {
+  "export_top": 3
+ }
+}
