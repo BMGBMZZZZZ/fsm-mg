@@ -9,7 +9,7 @@
  "horizon_min": 10080.0,
  "step_min": 60.0,
  "sign_convention": "gen/discharge/import positive; load positive as consumption",
- "code_version": "d210064ef00c51530eb736623369d120529aedd4-dirty",
+ "code_version": "3f4fef575af3a8343d460ff930d9fcbea58be7d4",
  "input_hashes": {
   "package.json": "f2516e7d8cec8727e14b4dbb8637a25f95a0440194c78846dfdd7748fdcce7ea",
   "case.json": "01f4ddc7808764b45802e5f1d7f66d8da0f3f5ebdd2894e72f69a782e6bb04ca",

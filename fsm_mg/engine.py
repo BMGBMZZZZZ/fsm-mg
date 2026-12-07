@@ -20,6 +20,9 @@ shortfall is recorded (GEN_PARTIAL_SUPPLY) without M05.
 v0.12: M05 is committed at the instant the critical shortfall starts (segment start), the I allocation
 is dropped and the same instant is evaluated again in D (M06 / M07 may follow at once). Each run also
 reports the event-window required SOC per islanding event (RunResult.event_soc, docs §9.4).
+v0.23: an on-demand emergency start (GEN_START_DEFICIT, t_start = 0) re-allocates its own segment with the
+units committed (gen policy first, minimum load p_min_pu included, BESS the slack), so that the result no
+longer depends on the step size (docs §5.1).
 """
 from __future__ import annotations
 
@@ -398,9 +401,13 @@ def run(case: Case, profiles: list[dict], template: Template | None = None) -> R
         if fsm.mode == Mode.I and gen.state == "OFF" and a.p_gen > EPS:
             gen.state, gen.t_on = "ON", t           # on-demand emergency start (t_start = 0)
             codes.append("GEN_START_DEFICIT")
-            if set_limits() != rsv:                 # v0.13: unit online -> reserve lowered at the same instant
-                rsv = _reserve(case, bs, fsm.mode, gen, n_avail)
-                t1, a, cut = alloc_cut(t1_seg)
+            # v0.23: the units are online from this instant, so the same segment is allocated again with the
+            # committed-unit bounds (gen policy first, BESS the slack) and the lowered reserve (v0.13). Before,
+            # it kept the chain order (BESS first, gen fills the gap, no minimum load) until the next segment
+            # start, so the result depended on the step size (docs §5.1, case 44).
+            b = _bounds(case, fsm.mode, active, non_on, gen, f_now)
+            rsv = set_limits()
+            t1, a, cut = alloc_cut(t1_seg)
         if cut:
             codes.append("SOC_LIMIT_CUT")
         tx = _threshold_crossing(case, tpl, fsm.mode, gen, non_on, t_shed, events, plan_state, idx,

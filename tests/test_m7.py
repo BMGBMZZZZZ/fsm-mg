@@ -85,13 +85,21 @@ def test_31b_manifest_and_recovery(pkg):
 
 
 def test_31c_hand_check_soc_cut_and_partial_takeover(pkg):
-    """Window package, 116 h: one gen unit fails, BESS at 0.12533 discharges 1.7084 MW until SOC_min.
-    tau = (0.1253289 - 0.1) x 8 MWh x 0.95 / 1.7084 MW = 0.112679 h -> next interval starts at 6966.7607 min;
+    """Window package, 116 h: one gen unit fails, BESS at 0.260158 discharges 1.7084 MW until SOC_min.
+    v0.23: the emergency start at 114 h commits 2 units at once (gen 2.0 MW, BESS 0.9753 MW, not BESS 2.0 +
+    gen 0.9753), so SOC(116 h) = 0.5 - (0.9753 + 0.8475) / (0.95 x 8) = 0.260158;
+    tau = (0.260158 - 0.1) x 8 MWh x 0.95 / 1.7084 MW = 0.712480 h -> next interval starts at 7002.7488 min;
     then 1 unit (1 MW) holds the island, non-critical shed, critical shortfall 2.1335 - 1.0 - 0.2251 = 0.9084 MW."""
     out, _ = pkg
     rows = {round(float(r["t_start_min"]), 4): r for r in _ts(out / WIN)}
+    s0 = rows[6840.0]
+    assert float(s0["P__DG__MW"]) == 2.0 and float(s0["P__ESS__MW"]) == pytest.approx(0.9753, abs=1e-9)
+    assert s0["ext__dg_units_on"] == "2" and "GEN_BELOW_MIN" not in s0["ext__flags"]
+    soc116 = 0.5 - (0.9753 + 0.8475) / (0.95 * 8)
+    assert float(rows[6900.0]["SOC__ESS"]) == pytest.approx(soc116, abs=1e-9)
     a = rows[6960.0]
-    tau = (0.1253289473684211 - 0.1) * 8 * 0.95 / 1.7084
+    tau = (soc116 - 0.1) * 8 * 0.95 / 1.7084
+    assert tau == pytest.approx(0.712480, abs=1e-6)
     assert float(a["duration_h"]) == pytest.approx(tau, abs=1e-9)
     assert a["state"] == "I_DG_N1" and a["event_id"] == "EV02" and a["reference_source"] == "ESS"
     assert set(a["binding"].split(";")) >= {"SOC_MIN", "DG_P_LIMIT"}
