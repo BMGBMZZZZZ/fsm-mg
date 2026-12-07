@@ -1,0 +1,34 @@
+{
+ "_note": "TR4 第 2 步（典型运行断面提取）交付批算：8760 h 有功功率表 p_curves（设计稿 §9.5 / §9.5.1）。场景 Y0001（运行第 1 年，基准，probability 1.0）与 Y0010（第 10 年老化，敏感性，probability null）；模板 reserve_first__load_following；事件为确定性最恶劣：非计划离网 24 h，起点取基准运行 SOC 最低时刻（并列取净负荷大者），离网后 2 h 起 1 台常用柴发故障至离网结束。不用 sweep：本项目 sweep 全部组合 EENS = 0、最低 SOC 均为 0.30，WORST_EVENT 只由 1e-16 级差别决定，且该组触发 P7 数值边界（README 第 9 节）。",
+ "case": "case.json",
+ "weather": "weather.csv",
+ "scenarios": [
+  "Y0001",
+  "Y0010"
+ ],
+ "templates": [
+  "reserve_first__load_following"
+ ],
+ "events": {
+  "mode": "deterministic",
+  "islanding": {
+   "kind": "unplanned_islanding",
+   "dur_h": 24
+  },
+  "device": {
+   "kind": "gen_unit_failure",
+   "units": 1,
+   "offset_h": 2,
+   "dur_h": 22
+  }
+ },
+ "max_combinations": 5000,
+ "package": {
+  "export_top": 0,
+  "probability": {
+   "Y0001": 1.0,
+   "Y0010": null
+  }
+ },
+ "p_curves": {}
+}

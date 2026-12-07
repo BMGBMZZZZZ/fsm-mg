@@ -1,0 +1,307 @@
+{
+  "timing": {
+    "total_s": 1.7709763989999914,
+    "pairs": 2,
+    "combinations": 4,
+    "upper_bound": 4,
+    "workers": 4,
+    "base_runs_s": 0.3508977819999899,
+    "window_runs": 2,
+    "window_runs_s": 0.003977708999983065,
+    "package": {
+      "dir": "out/tr4_pc_day/package",
+      "packages": 4,
+      "export_cpu_s": 1.3942737419999958,
+      "check_s": 0.5302805270000022,
+      "bytes": 6044976,
+      "mb": 5.8,
+      "all_passed": true,
+      "failed": []
+    }
+  },
+  "distributions": {
+    "eens_mwh": {
+      "min": 0.0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "max": 0.0
+    },
+    "shed_non_mwh": {
+      "min": 0.0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "max": 0.0
+    },
+    "curtail_mwh": {
+      "min": 45353.168501607084,
+      "p50": 49629.56897511369,
+      "p90": 53905.969448620286,
+      "max": 53905.96944862029
+    },
+    "gen_mwh": {
+      "min": 13.132753763991808,
+      "p50": 14.129876139678789,
+      "p90": 15.12699851536577,
+      "max": 15.12699851536577
+    },
+    "grid_import_mwh": {
+      "min": 15587.412374624046,
+      "p50": 16614.50781691637,
+      "p90": 17641.603259208696,
+      "max": 17641.603259208696
+    },
+    "grid_export_mwh": {
+      "min": 0.0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "max": 0.0
+    },
+    "island_h": {
+      "min": 0.0,
+      "p50": 12.0625,
+      "p90": 24.125,
+      "max": 24.125
+    },
+    "dead_h": {
+      "min": 0.0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "max": 0.0
+    },
+    "blackstart_h": {
+      "min": 0.0,
+      "p50": 0.0,
+      "p90": 0.0,
+      "max": 0.0
+    },
+    "min_soc": {
+      "min": 0.3,
+      "p50": 0.3,
+      "p90": 0.3,
+      "max": 0.3
+    },
+    "soc_margin": {
+      "min": 0.4097958150852879,
+      "p10": 0.41541830609275054,
+      "p50": 0.43790827012260125,
+      "max": 0.4660207251599146,
+      "n": 2,
+      "n_negative": 0
+    },
+    "event_status": {
+      "OK": 2
+    }
+  },
+  "scenarios": {
+    "Y0001": {
+      "year": 1
+    },
+    "Y0010": {
+      "year": 10
+    }
+  },
+  "rated_check": {
+    "rated_mw": {
+      "pv_mw": 104.0,
+      "wt_mw": 0.0,
+      "load_imp_mw": 10.9,
+      "load_non_mw": 12.6
+    },
+    "tolerance_mw": 1e-06,
+    "warnings": []
+  },
+  "p_curves": {
+    "file": "p_curves.csv",
+    "rows": 8760,
+    "columns": 57,
+    "max_abs_row_sum_mw": 1.509903313490213e-14,
+    "modes_file": "p_curves_modes.csv",
+    "reps_file": "p_curves_mode_reps.csv",
+    "template": "reserve_first__load_following",
+    "curtail_split": "pro_rata",
+    "rated_mw": {
+      "pv_mw": 104.0,
+      "wt_mw": 0.0,
+      "load_imp_mw": 10.9,
+      "load_non_mw": 12.6
+    },
+    "sign": "+ delivers into the system, - absorbs; P_BESS discharge +, P_GRID import +, loads -",
+    "elements": [
+      "P_PV",
+      "P_WT",
+      "P_BESS",
+      "P_DG",
+      "P_GRID",
+      "P_LOAD_IMP",
+      "P_LOAD_NON"
+    ],
+    "state_columns": [
+      "STATE",
+      "MIXED",
+      "ON_PV",
+      "ON_WT",
+      "ON_BESS",
+      "ON_DG",
+      "SOC"
+    ],
+    "registry": {
+      "PV": {
+        "rated_MW": 104.0,
+        "source": "nameplate"
+      },
+      "WT": {
+        "rated_MW": 0.0,
+        "source": "nameplate"
+      },
+      "BESS": {
+        "rated_MW": 100.0,
+        "E_MWh": 400.0,
+        "soc_min": 0.05,
+        "soc_max": 0.95
+      },
+      "DG": {
+        "rated_MW": 54.0,
+        "unit_MW": 27.0,
+        "n_units": 2
+      },
+      "GRID": {
+        "import_max_MW": 22.5,
+        "export_max_MW": 0.0
+      },
+      "LOAD_IMP": {
+        "rated_MW": 10.9,
+        "source": "nameplate"
+      },
+      "LOAD_NON": {
+        "rated_MW": 12.6,
+        "source": "nameplate"
+      }
+    },
+    "rep_min_dt_h": null,
+    "groups": [
+      {
+        "name": "Y0001",
+        "scenario": "Y0001",
+        "template": "reserve_first__load_following",
+        "plan": "base",
+        "scenario_class": "year",
+        "base_group": null,
+        "probability": 1.0,
+        "windows_h": []
+      },
+      {
+        "name": "Y0010",
+        "scenario": "Y0010",
+        "template": "reserve_first__load_following",
+        "plan": "base",
+        "scenario_class": "year",
+        "base_group": null,
+        "probability": null,
+        "windows_h": []
+      },
+      {
+        "name": "WORST_EVENT",
+        "scenario": "Y0001",
+        "template": "reserve_first__load_following",
+        "plan": "case:unplanned_islanding@6462h/24h+gen_unit_failure@6464h/22h",
+        "window_h": [
+          6462.0,
+          6487.0
+        ],
+        "rule": "max EENS, then max shed_non, then min SOC, then earliest",
+        "scenario_class": "window",
+        "base_group": "Y0001",
+        "probability": null,
+        "windows_h": [
+          [
+            6462.0,
+            6487.0
+          ]
+        ]
+      },
+      {
+        "name": "MAX_IMPORT_EVENT",
+        "scenario": "Y0010",
+        "template": "reserve_first__load_following",
+        "plan": "case:unplanned_islanding@6462h/24h+gen_unit_failure@6464h/22h",
+        "window_h": [
+          6462.0,
+          6487.0
+        ],
+        "rule": "max hourly P_GRID (import) peak over the year, then max import energy, then max EENS, then earliest",
+        "p_grid_peak_mw": 22.5,
+        "scenario_class": "window",
+        "base_group": "Y0010",
+        "probability": null,
+        "windows_h": [
+          [
+            6462.0,
+            6487.0
+          ]
+        ]
+      }
+    ],
+    "checks": {
+      "passed": true,
+      "items": [
+        {
+          "id": "P1",
+          "desc": "new columns: no empty cell; STATE in {G,I,D,B}; MIXED, ON_* in {0,1}; SOC in [soc_min, soc_max]",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        },
+        {
+          "id": "P2",
+          "desc": "STATE = D and MIXED = 0: all ON_* = 0 and all 7 P = 0",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        },
+        {
+          "id": "P3",
+          "desc": "STATE in {I, B} and MIXED = 0: P_GRID = 0",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        },
+        {
+          "id": "P4",
+          "desc": "p_curves_modes.csv: sum of duration_h = 8760 (year) / window hours (window) per group",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        },
+        {
+          "id": "P5",
+          "desc": "p_curves_modes.csv: |sum of the 7 rep_P| <= 1e-6 MW on every row (before rounding)",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        },
+        {
+          "id": "P6",
+          "desc": "the hour + 7 P columns, projected out of p_curves.csv, equal the v0.21 table byte for byte",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        },
+        {
+          "id": "P7",
+          "desc": "p_curves_mode_reps.csv: every mode of p_curves_modes.csv has >= 1 row and no other mode; kinds known, each at most once per mode, P in the kind's direction",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        },
+        {
+          "id": "P8",
+          "desc": "p_curves_mode_reps.csv: |sum of the 7 P| <= 1e-6 MW on every row (before rounding)",
+          "passed": true,
+          "n_fail": 0,
+          "first": []
+        }
+      ],
+      "p_columns_sha256": "6923797d57a37f23d4a40334ef7dc868cfc98ce4728be7c465434197e84794e2"
+    }
+  }
+}

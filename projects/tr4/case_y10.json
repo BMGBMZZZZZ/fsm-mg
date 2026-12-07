@@ -1,0 +1,57 @@
+{
+ "_note": "TR4 微电网（Kolwezi, DRC）第 10 年老化对比 case：光伏 104 MWac（PVsyst 第 10 年，按 104 MW 削峰）+ 储能 100 MW / 400 MWh（典型值）+ 负荷 v0.2（8760 h，最大 23.49 MW）+ 柴发 2×33.75 MVA（PF 0.8 → 27 MW，1 用 1 备，多台聚合）；电网 25 MVA（PF 0.9 → 22.5 MW 下网，不上网）；叠加 24 h 非计划离网于 2026-02-12 18:00（t_h = 1026，按净缺额规则）。离网时刻扫描与柴发 N-1 见 batch.json。曲线由 make_profiles.py 生成，假设与来源见 README.md。项目资料，非合成数据。",
+ "horizon": {
+  "step_h": 1.0,
+  "hours": 8760
+ },
+ "profiles": "profiles_y10.csv",
+ "bess": {
+  "_note": "典型值（LFP 4 h 系统，待规格书替换）：系统往返效率 RTE 88%（并网点口径，含 PCS 与升压变）→ 单向 √0.88 = 0.938；SOC 窗口 5%–95%（DoD 90%）；孤网预留 0.30（120 MWh，约 5 h 全负荷峰值 / 11 h 重要负荷峰值；柴发 27 MW 可独立带全部负荷，预留只需覆盖柴发启动前与故障替补的过渡）；构网裕度 27 MW = 最大单台柴发（N-1 跳机）",
+  "p_mw": 100.0,
+  "e_mwh": 400.0,
+  "soc0": 0.5,
+  "soc_min": 0.05,
+  "soc_max": 0.95,
+  "soc_isl": 0.3,
+  "eta_ch": 0.938,
+  "eta_dis": 0.938,
+  "gf_headroom_mw": 27.0
+ },
+ "grid": {
+  "_note": "PCC 25 MVA × PF 0.9 = 22.5 MW；不允许上网；再并网延时 450 s（0.125 h，IEEE 1547-2018 可调范围 0–600 s 内）。不用默认 300 s 是因为 1/12 h 在二进制下不能精确表示，恢复并网处会切出 10⁻⁶ h 的碎片段，使 p_curves 自检 P4 / P7 不通过（v0.7）",
+  "p_import_max_mw": 22.5,
+  "p_export_max_mw": 0.0,
+  "allow_export": false,
+  "t_enter_h": 0.125
+ },
+ "rated": {
+  "_note": "pv_mw = 并网限值 104 MWac（曲线已削峰）；负荷为曲线最大值向上取整（暂定，待负荷计算书替换）：重要 = 2 组电动机（每组 2.5 MVA）+ 2 组重要负荷（每组 3 MVA）；非重要 = 2 组（每组 7 MVA）",
+  "pv_mw": 104.0,
+  "wt_mw": 0.0,
+  "load_imp_mw": 10.9,
+  "load_non_mw": 12.6
+ },
+ "gen": {
+  "_note": "33.75 MVA × PF 0.8 = 27 MW；多台聚合等效，最小负载率暂不考虑（p_min_pu = 0）；启停 SOC、最小运行时间、启动延时为程序默认值",
+  "p_unit_mw": 27.0,
+  "n_duty": 1,
+  "n_standby": 1,
+  "p_min_pu": 0.0,
+  "allow_in_G": true,
+  "policy_I": "load_following"
+ },
+ "loads": {
+  "soc_restore": 0.6,
+  "soc_shed": 0.2,
+  "t_off_min_h": 1.0
+ },
+ "template": "reserve_first__load_following",
+ "events": [
+  {
+   "_note": "最恶劣 24 h 窗口（18:00 起点中净缺额最大，398.5 MWh），见 make_profiles.py",
+   "kind": "unplanned_islanding",
+   "t_h": 1026,
+   "dur_h": 24
+  }
+ ]
+}

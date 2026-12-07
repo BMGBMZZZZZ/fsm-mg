@@ -1,0 +1,34 @@
+{
+ "_note": "TR4 边界校核：离网 24 h 全程无柴发（case_gen_out.json：1 用 0 备 + 1 台故障覆盖整个离网窗口，等效原配置两台同时不可用），只靠储能 + 光伏；扫描方式同 batch.json。",
+ "case": "case_gen_out.json",
+ "weather": "weather.csv",
+ "scenarios": [
+  "Y0001",
+  "Y0010"
+ ],
+ "templates": [
+  "reserve_first__load_following"
+ ],
+ "events": {
+  "mode": "sweep",
+  "islanding": {
+   "kind": "unplanned_islanding",
+   "dur_h": 24
+  },
+  "device": {
+   "kind": "gen_unit_failure",
+   "units": 1,
+   "offset_h": 0,
+   "dur_h": 24
+  },
+  "sweep": {
+   "coarse_step_h": 24,
+   "fine_step_h": 1,
+   "refine_top": 3
+  }
+ },
+ "max_combinations": 5000,
+ "package": {
+  "export_top": 3
+ }
+}

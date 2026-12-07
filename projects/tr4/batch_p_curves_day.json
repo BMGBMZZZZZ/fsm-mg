@@ -1,0 +1,24 @@
+{
+ "_note": "TR4 第 2 步补充交付（v0.9）：白天离网事件组。事件取 case_isl_day.json 中的事件（mode = case）：2026-09-27 06:00 起非计划离网 24 h + 1 台柴发故障。场景、模板、probability 同 batch_p_curves.json；两个 year 组与主交付 delivery/ 完全相同，第 2 步只取本批的事件组（窗口内）。",
+ "case": "case_isl_day.json",
+ "weather": "weather.csv",
+ "scenarios": [
+  "Y0001",
+  "Y0010"
+ ],
+ "templates": [
+  "reserve_first__load_following"
+ ],
+ "events": {
+  "mode": "case"
+ },
+ "max_combinations": 5000,
+ "package": {
+  "export_top": 0,
+  "probability": {
+   "Y0001": 1.0,
+   "Y0010": null
+  }
+ },
+ "p_curves": {}
+}
