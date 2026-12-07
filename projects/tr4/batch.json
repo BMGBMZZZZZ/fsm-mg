@@ -1,0 +1,15 @@
+{
+ "_note": "TR4 离网时刻扫描 + 柴发 N-1：运行第 1 年（Y0001）与第 10 年老化（Y0010）两条光伏曲线，负荷同为 v0.2；模板 reserve_first__load_following；非计划离网 24 h，离网后 2 h 起 1 台常用柴发故障至离网结束（有 1 台备用替补）；先按 24 h 粗扫全年，再在最恶劣 3 处按 1 h 细扫。weather.csv 由 profiles_y1.csv / profiles_y10.csv 拼成，year 列为运行年。基准运行不含 case.json 的事件。",
+ "case": "case.json",
+ "weather": "weather.csv",
+ "scenarios": ["Y0001", "Y0010"],
+ "templates": ["reserve_first__load_following"],
+ "events": {
+  "mode": "sweep",
+  "islanding": {"kind": "unplanned_islanding", "dur_h": 24},
+  "device": {"kind": "gen_unit_failure", "units": 1, "offset_h": 2, "dur_h": 22},
+  "sweep": {"coarse_step_h": 24, "fine_step_h": 1, "refine_top": 3}
+ },
+ "max_combinations": 5000,
+ "package": {"export_top": 3}
+}
